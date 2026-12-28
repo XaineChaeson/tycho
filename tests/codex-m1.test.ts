@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { InstalledDriver, NativeEvent } from '../src/contracts/native.ts'
 import { codex, codexAdapter, normalizeCodexUsage, open } from '../src/drivers/codex.ts'
-import { requests, resolveReadOnlyProfile, turnOptions } from '../src/drivers/codex-controls.ts'
+import { catalog, probeCodexControls, requests, resolveReadOnlyProfile, turnOptions } from '../src/drivers/codex-controls.ts'
 import { findRolloutTurnByClientId, listRolloutThreads, readRolloutPreview } from '../src/drivers/codex-rollout.ts'
 import { Rejected, connect, isActiveWriterError } from '../src/drivers/codex-rpc.ts'
 import { fixture } from './codex-provider.ts'
@@ -152,6 +152,141 @@ test('codexAdapter contract: signInArgs, sparse configureGateway, normalizeUsage
   assert.equal(match.status, 'completed')
   assert.equal(match.answer, 'Build is green.')
   assert.equal(match.durationMs, 2100)
+})
+
+test('codex pre-chat controls: model meta.efforts/defaultEffort, catalog probing without thread/start, and single-RPC discover', async (t) => {
+  const seenMethods: string[] = []
+  const fakeClient = {
+    async call(method: string, params: Record<string, unknown> = {}) {
+      seenMethods.push(method)
+      if (method === 'model/list') {
+        return {
+          data: [
+            {
+              model: 'gpt-5.4',
+              displayName: 'GPT-5.4',
+              isDefault: true,
+              defaultReasoningEffort: 'medium',
+              supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+            },
+            {
+              model: 'gpt-5.4-mini',
+              displayName: 'GPT-5.4 Mini',
+              defaultReasoningEffort: 'low',
+              supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+            },
+            { model: 'hidden-model', hidden: true },
+          ],
+        }
+      }
+      if (method === 'permissionProfile/list') {
+        return {
+          data: [
+            { id: ':read-only', allowed: true, description: 'Read only' },
+            { id: ':danger-full-access', allowed: true },
+            { id: ':blocked', allowed: false },
+          ],
+          cwd: params.cwd,
+        }
+      }
+      if (method === 'configRequirements/read') {
+        return { requirements: { allowedApprovalPolicies: ['untrusted', 'on-request', 'never'] } }
+      }
+      throw new Error(`unexpected method ${method}`)
+    },
+  } as any
+
+  const probed = await probeCodexControls(fakeClient, '/repo')
+  assert.equal(seenMethods.includes('thread/start'), false)
+  const modelCtrl = probed.find((c) => c.id === 'model')
+  const effortCtrl = probed.find((c) => c.id === 'effort')
+  const permCtrl = probed.find((c) => c.id === 'permissions')
+  const approvalCtrl = probed.find((c) => c.id === 'approvalPolicy')
+  assert.ok(modelCtrl && effortCtrl && permCtrl && approvalCtrl)
+  for (const ctrl of probed) {
+    assert.equal(ctrl.source, 'catalog')
+    assert.equal(ctrl.current, undefined)
+    assert.equal(ctrl.actual, undefined)
+  }
+  assert.deepEqual(modelCtrl.options.map((o) => o.id), ['gpt-5.4', 'gpt-5.4-mini'])
+  assert.equal(modelCtrl.options[0].meta?.defaultEffort, 'medium')
+  assert.deepEqual(modelCtrl.options[0].meta?.efforts?.map((e) => e.id), ['low', 'medium', 'high'])
+  assert.equal(modelCtrl.options[1].meta?.defaultEffort, 'low')
+  assert.deepEqual(modelCtrl.options[1].meta?.efforts?.map((e) => e.id), ['low', 'medium'])
+  assert.deepEqual(effortCtrl.options.map((o) => o.id), ['low', 'medium', 'high'])
+  assert.equal(permCtrl.options.find((o) => o.id === ':danger-full-access')?.risky, true)
+  assert.equal(approvalCtrl.options.find((o) => o.id === 'never')?.risky, true)
+
+  // Live session catalog() also attaches meta.efforts/defaultEffort on model options
+  const emitted: NativeEvent[] = []
+  const updater = await catalog(fakeClient, '/repo', (e) => emitted.push(e))
+  updater({ model: 'gpt-5.4-mini', effort: 'low' })
+  const liveModel = emitted.at(-1)?.controls?.find((c) => c.id === 'model')
+  assert.equal(liveModel?.source, 'session')
+  assert.deepEqual(liveModel?.options[1].meta?.efforts?.map((e) => e.id), ['low', 'medium'])
+
+  // End-to-end mock Codex binary: verify discover() uses ONE app-server spawn (zero extra spawn, zero thread/start)
+  const dir = await mkdtemp(join(tmpdir(), 'tycho-codex-probe-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }))
+  const rpcLog = join(dir, 'rpc-log.jsonl')
+  const scriptPath = join(dir, 'mock-codex.cjs')
+  await writeFile(
+    scriptPath,
+    `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0); }
+if (args[0] === 'app-server') {
+  fs.appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify({ event: 'spawn', pid: process.pid }) + '\\n');
+  const rl = require('node:readline').createInterface({ input: process.stdin });
+  const send = (m) => console.log(JSON.stringify(m));
+  rl.on('line', (line) => {
+    const m = JSON.parse(line);
+    if (m.id == null) return;
+    fs.appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify({ method: m.method, params: m.params }) + '\\n');
+    if (m.method === 'initialize') return send({ id: m.id, result: {} });
+    if (m.method === 'account/read') return send({ id: m.id, result: { account: { type: 'apiKey' } } });
+    if (m.method === 'account/rateLimits/read') return send({ id: m.id, result: { window: '5h' } });
+    if (m.method === 'model/list') return send({ id: m.id, result: { data: [{ model: 'gpt-5.5', displayName: 'GPT-5.5', defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }] } });
+    if (m.method === 'permissionProfile/list') return send({ id: m.id, result: { data: [{ id: ':read-only', allowed: true }, { id: ':workspace', allowed: true }] } });
+    if (m.method === 'configRequirements/read') return send({ id: m.id, result: { requirements: { allowedApprovalPolicies: ['on-request', 'never'] } } });
+    send({ id: m.id, error: { code: -32601, message: 'unexpected ' + m.method } });
+  });
+}
+`,
+  )
+  const wrapper = process.platform === 'win32' ? join(dir, 'codex.cmd') : join(dir, 'codex.sh')
+  await writeFile(
+    wrapper,
+    process.platform === 'win32'
+      ? `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`,
+    { mode: 0o755 },
+  )
+  const installed: InstalledDriver = { id: 'codex', label: 'Codex', adapter: 'codex', command: wrapper }
+  const disc = await codexAdapter.discover(installed)
+  assert.equal(disc.available, true)
+  assert.equal(disc.version, '0.179.0')
+  assert.equal(disc.login, true)
+  assert.equal(disc.canSignIn, true)
+  assert.equal(disc.controls?.find((c) => c.id === 'model')?.options[0]?.meta?.defaultEffort, 'high')
+  assert.equal(disc.controls?.every((c) => c.source === 'catalog' && c.actual === undefined && c.current === undefined), true)
+
+  const logEntries = (await (await import('node:fs/promises')).readFile(rpcLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(logEntries.filter((e) => e.event === 'spawn').length, 1, 'discover() must reuse the single withRpc session')
+  assert.equal(logEntries.some((e) => e.method === 'thread/start'), false, 'discover() must never call thread/start')
+
+  // Gateway-configured codex sets canSignIn: false
+  const gwDisc = await codexAdapter.discover({ ...installed, gateway: { id: 'gw', origin: 'https://gw.example', api: 'openai-responses' } })
+  assert.equal(gwDisc.canSignIn, false)
+  assert.ok(gwDisc.controls?.length)
+
+  // probeControls forwards cwd to permissionProfile/list
+  const cwdControls = await codexAdapter.probeControls!(installed, dir)
+  assert.equal(cwdControls.find((c) => c.id === 'permissions')?.options.length, 2)
+  const allLogs = (await (await import('node:fs/promises')).readFile(rpcLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(allLogs.some((e) => e.method === 'permissionProfile/list' && e.params?.cwd === dir), true)
+  assert.equal(allLogs.some((e) => e.method === 'thread/start'), false)
 })
 
 const command = process.env.TYCHO_CODEX_TEST_BIN || process.env.TYCHO_TEST_CODEX

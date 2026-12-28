@@ -9,6 +9,7 @@ import { acpAdapter, normalizeAcpUsage, openACP, probeCli } from '../src/drivers
 import { AGY_TURBO_FLAG, agy, agyAdapter, parseAgyConversations } from '../src/drivers/agy.ts'
 import { buildDshMcpPatch, headless } from '../src/drivers/dsh-headless.ts'
 import { dsh, dshAdapter, dshCommand, readPersistedDshPermission } from '../src/drivers/dsh.ts'
+import { prepareNodeDrivers } from '../src/cli/main.ts'
 import { getAdapter } from '../src/drivers/registry.ts'
 
 function writeMockScript(dir: string, name: string, source: string): string {
@@ -734,4 +735,95 @@ test('Safe read-only CLI discovery & zero-secret patch checks against local agy 
     output: 8,
     cached: 2,
   })
+})
+
+test('Stage 11B pre-chat probeControls, canSignIn, and prepareNodeDrivers for agy & dsh', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-p11-drivers-'))
+  t.after(() => cleanDir(dir))
+
+  const mockAgy = writeMockScript(
+    dir,
+    'mock-agy-p11.cjs',
+    `
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('1.6.5'); process.exit(0); }
+if (args.includes('acp') && args.includes('--help')) {
+  console.log('Usage: agy acp\\n  --dangerously-skip-permissions  Auto-approve');
+  process.exit(0);
+}
+if (args.includes('--help')) {
+  console.log('Usage: agy\\n  --mode  Execution mode (accept-edits, auto, plan)');
+  process.exit(0);
+}
+process.exit(0);
+`,
+  )
+  const mockDsh = writeMockScript(
+    dir,
+    'mock-dsh-p11.cjs',
+    `
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('0.2.3'); process.exit(0); }
+if (args.includes('--dump-default-config')) {
+  console.log([
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-flash',
+    '- id: sandbox-policy',
+    '  config:',
+    '    mode: !!js process.env.DSH_PERMISSION_MODE',
+    '- id: permission',
+    '  name: "@deepseek-ai/dsh-permission-presets"',
+    '  config:',
+    '    presets:',
+    '      read-only:',
+    '      workspace-write:',
+    '      danger-full-access:',
+    '- id: acp',
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-v4-flash',
+  ].join('\\n'));
+  process.exit(0);
+}
+process.exit(0);
+`,
+  )
+
+  const agyDisc = await agyAdapter.discover({ id: 'agy', label: 'AGY', adapter: 'agy', command: process.execPath, args: [mockAgy] })
+  assert.equal(agyDisc.canSignIn, true)
+  const agyMode = agyDisc.controls?.find((c) => c.id === 'mode')
+  assert.ok(agyMode)
+  assert.equal(agyMode.source, 'catalog')
+  assert.equal(agyMode.actual, undefined)
+  assert.equal(agyMode.requiresConfirm, true)
+  assert.deepEqual(agyMode.options.map((o) => o.id), ['accept-edits', 'auto', 'plan', 'turbo'])
+  assert.equal(agyMode.options.find((o) => o.id === 'turbo')?.risky, true)
+  assert.deepEqual(await agyAdapter.probeControls!({ id: 'agy', label: 'AGY', command: process.execPath, args: [mockAgy] }), agyDisc.controls)
+  const agyGw = await agyAdapter.discover({ id: 'agy-gw', label: 'AGY GW', command: process.execPath, args: [mockAgy], gateway: { id: 'g', origin: 'https://g.example', api: 'gemini' } })
+  assert.equal(agyGw.canSignIn, false)
+
+  const dshDisc = await dshAdapter.discover({ id: 'dsh', label: 'DSH', adapter: 'dsh', command: process.execPath, args: [mockDsh], env: { DSH_HOME: dir } })
+  assert.equal(dshDisc.canSignIn, false)
+  const dshModels = dshDisc.controls?.find((c) => c.id === 'model')
+  const dshMode = dshDisc.controls?.find((c) => c.id === 'mode')
+  assert.deepEqual(dshModels?.options.map((o) => o.id), ['deepseek-v4-flash', 'deepseek-flash'])
+  assert.equal(dshModels?.source, 'catalog')
+  assert.equal(dshMode?.sticky, true)
+  assert.equal(dshMode?.source, 'catalog')
+  assert.equal(dshMode?.options.find((o) => o.id === 'danger-full-access')?.risky, true)
+  assert.ok(dshMode?.warning?.includes('session.v4.jsonl.zstd'))
+
+  const prepared = await prepareNodeDrivers([
+    { id: 'agy-1', label: 'AGY', adapter: 'agy', command: process.execPath, args: [mockAgy] },
+    { id: 'dsh-1', label: 'DSH', adapter: 'dsh', command: process.execPath, args: [mockDsh], env: { DSH_HOME: dir } },
+  ], dir)
+  assert.equal(prepared[0]?.canSignIn, true)
+  assert.ok(prepared[0]?.controls?.some((c) => c.id === 'mode'))
+  assert.equal(typeof prepared[0]?.updatePlan?.supported, 'boolean')
+  assert.equal(prepared[1]?.canSignIn, false)
+  assert.ok(prepared[1]?.controls?.some((c) => c.id === 'model'))
+  assert.ok(prepared[1]?.controls?.some((c) => c.id === 'mode'))
+  assert.equal(typeof prepared[1]?.updatePlan?.supported, 'boolean')
 })

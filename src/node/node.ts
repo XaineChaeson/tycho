@@ -83,7 +83,8 @@ export class AgentNode {
   link?: ActiveLink
   activeTransport?: 'ws' | 'http'
   hostWelcome?: { version: string; protocolVersion: number; versionMismatch: boolean }
-  inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }))
+  updatingDrivers = new Set<string>()
+  inspector: Inspector
   grants = new Map<string, string>()
   maxSeenJobs = 5000
   maxIdleSessions: number
@@ -96,6 +97,17 @@ export class AgentNode {
     this.config = config
     this.maxIdleSessions = config.maxIdleSessions ?? 4
     this.store = openNodeStore(join(config.data, 'node.db'))
+    this.inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }), {
+      isDriverBusy: (driverId) => this.isDriverBusy(driverId),
+      retireIdleDriverSessions: (driverId) => this.retireIdleDriverSessions(driverId),
+      onDriverUpdateStart: (driverId) => {
+        this.updatingDrivers.add(driverId)
+      },
+      onDriverUpdateEnd: (driverId) => {
+        this.updatingDrivers.delete(driverId)
+        this.resumeDriverWork(driverId)
+      },
+    })
 
     for (const item of this.store.listPreparedFolders()) {
       if (
@@ -139,7 +151,7 @@ export class AgentNode {
       version: this.config.version ?? TYCHO_VERSION,
       protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
       drivers: drivers.map(
-        ({ id, label, adapter, usage, account, identity, login, version, gateway, plan, note, available }) => ({
+        ({ id, label, adapter, usage, account, identity, login, version, gateway, plan, note, available, controls, canSignIn, updatePlan }) => ({
           id,
           label,
           adapter,
@@ -154,6 +166,9 @@ export class AgentNode {
           plan,
           note,
           available,
+          controls,
+          canSignIn,
+          updatePlan,
         }),
       ),
     }
@@ -250,6 +265,50 @@ export class AgentNode {
   private evictDeadNative(session: Session): void {
     if (!session.dead || session.starting || !session.native) return
     void this.resetNativeHandle(session)
+  }
+
+  isDriverBusy(driverId: string): boolean {
+    if (this.updatingDrivers.has(driverId)) return true
+    for (const [topicId, session] of this.sessions) {
+      if (session.driver !== driverId) continue
+      if (
+        session.starting ||
+        session.busy ||
+        session.owned.size > 0 ||
+        session.queued.size > 0 ||
+        session.pendingRequests.size > 0 ||
+        this.store.listActiveWork(topicId).length > 0
+      ) {
+        return true
+      }
+    }
+    return this.store
+      .listActiveWork()
+      .some((work) => work.topic.driver === driverId && (work.phase === 'started' || work.command.op === 'send'))
+  }
+
+  async retireIdleDriverSessions(driverId: string): Promise<void> {
+    const closing: Promise<void>[] = []
+    for (const [topicId, session] of [...this.sessions.entries()]) {
+      if (session.driver !== driverId) continue
+      if (this.isSessionIdle(topicId, session)) {
+        closing.push(this.closeSession(topicId, session))
+      }
+    }
+    if (closing.length) await Promise.allSettled(closing)
+  }
+
+  private resumeDriverWork(driverId: string): void {
+    if (this.stopped) return
+    const topics = new Set<string>()
+    for (const work of this.store.listActiveWork()) {
+      if (work.phase === 'ready' && work.topic.driver === driverId) {
+        topics.add(work.topic.id)
+      }
+    }
+    for (const topicId of topics) {
+      queueMicrotask(() => void this.pump(topicId))
+    }
   }
 
   /** Evict oldest idle sessions when above `maxIdleSessions`. Never evicts busy/pending/queued sessions. */
@@ -725,6 +784,7 @@ export class AgentNode {
       await this.control(job)
       return
     }
+    if (this.updatingDrivers.has(topic.driver)) return
     if (session?.busy && !session.queue) return
     if (!session) {
       session = {

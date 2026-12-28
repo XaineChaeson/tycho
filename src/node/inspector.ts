@@ -4,14 +4,46 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import type { InstalledDriver } from '../contracts/native.ts'
+import type { Control, DiscoverResult, InstalledDriver } from '../contracts/native.ts'
+import type {
+  DriverUpdateRunRequest,
+  DriverUpdateStatusRequest,
+  ProbeControlsRequest,
+} from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
 import { resolveSpawn } from '../drivers/stdio.ts'
 import { discover, signInArgs } from '../modules/identity/discover.ts'
 import { configureGateway } from '../modules/identity/gateway.ts'
 import { provider } from '../modules/identity/groups.ts'
 import { inside } from '../util/path.ts'
+import {
+  executeDriverUpdate,
+  readDriverUpdateReceipt,
+  resolveDriverUpdatePlan,
+  resolveDriverUpdatePlanInternal,
+  type CommandRunner,
+  type PlanResolveOptions,
+} from './driver-updater.ts'
 import type { Installed, NodeConfig } from './node.ts'
+
+export type InspectorHooks = {
+  isDriverBusy?: (driverId: string) => boolean
+  retireIdleDriverSessions?: (driverId: string) => Promise<void>
+  onDriverUpdateStart?: (driverId: string) => void
+  onDriverUpdateEnd?: (driverId: string) => void
+  updateRunner?: CommandRunner
+  updatePlanOpts?: PlanResolveOptions
+}
+
+const CONTROLS_CACHE_TTL_MS = 60_000
+
+function stripCatalogControls(controls: Control[] | undefined): Control[] | undefined {
+  if (!controls?.length) return controls
+  return controls.map((control) => {
+    const { current: _c, actual: _a, ...rest } = control
+    return rest
+  })
+}
 
 type LoginAttempt = {
   driver: string
@@ -81,10 +113,63 @@ function terminateChild(child: ChildProcess | undefined): void {
 
 export class Inspector {
   onChange: () => void
+  hooks?: InspectorHooks
   logins = new Map<string, LoginAttempt>()
+  controlsCache = new Map<string, { controls: Control[]; until: number }>()
+  updatingDrivers = new Set<string>()
+  activeUpdates = new Map<string, Promise<unknown>>()
 
-  constructor(onChange: () => void) {
+  constructor(onChange: () => void, hooks?: InspectorHooks) {
     this.onChange = onChange
+    this.hooks = hooks
+  }
+
+  private clearControlsCache(driverId?: string): void {
+    if (!driverId) {
+      this.controlsCache.clear()
+      return
+    }
+    const prefix = `${driverId}\0`
+    for (const key of this.controlsCache.keys()) {
+      if (key.startsWith(prefix)) this.controlsCache.delete(key)
+    }
+  }
+
+  private async refreshDriver(driver: Installed, defaultCwd?: string): Promise<void> {
+    if (driver.gateway) configureGateway(driver)
+    const runtime = withRuntimeEnv(driver)
+    const discovered: DiscoverResult = await discover(runtime).catch((): DiscoverResult => ({ available: false }))
+    const adapter = getAdapter(provider(driver))
+    let probedControls = discovered.controls
+    if (adapter?.probeControls) {
+      const probed = await adapter.probeControls(runtime, defaultCwd).catch(() => undefined)
+      if (probed?.length) probedControls = probed
+    }
+    const controls = stripCatalogControls(probedControls)
+    const canSignIn = discovered.canSignIn ?? Boolean(signInArgs(driver))
+    const updatePlan = resolveDriverUpdatePlan(runtime, this.hooks?.updatePlanOpts)
+    Object.assign(
+      driver,
+      {
+        account: driver.gateway ? driver.account : undefined,
+        identity: undefined,
+        login: undefined,
+        version: undefined,
+        plan: undefined,
+        note: undefined,
+        available: undefined,
+        controls: undefined,
+        canSignIn: undefined,
+        updatePlan: undefined,
+      },
+      discovered,
+      {
+        controls,
+        canSignIn,
+        updatePlan,
+      },
+    )
+    this.clearControlsCache(driver.id)
   }
 
   async run(cfg: NodeConfig, op: string, arg: string): Promise<any> {
@@ -188,69 +273,137 @@ export class Inspector {
       }
     }
 
-    if (op === 'list_threads') {
-      const payload = JSON.parse(arg) as { driver?: string; cwd?: string; limit?: number }
-      const driverId = required(payload.driver, '工具')
-      const installed = cfg.drivers.find((d) => d.id === driverId)
+    if (op === 'list_threads' || op === 'preview_thread') {
+      const payload = JSON.parse(arg) as { driver?: string; threadId?: string; cwd?: string; limit?: number }
+      const installed = cfg.drivers.find((d) => d.id === required(payload.driver, '工具'))
       ensure(installed, '机器没有该工具', 404)
       const cwd = await resolveRegisteredCwd(cfg.folders, payload.cwd)
-      const limit =
-        payload.limit === undefined ? undefined : Math.max(1, Math.min(200, Math.floor(Number(payload.limit) || 20)))
+      const limit = payload.limit === undefined ? undefined : Math.max(1, Math.min(200, Math.floor(Number(payload.limit) || 20)))
       const adapter = getAdapter(provider(installed))
-      if (!adapter?.listThreads) return []
-      return adapter.listThreads(withRuntimeEnv(installed), cwd, limit)
+      if (op === 'list_threads') return adapter?.listThreads ? adapter.listThreads(withRuntimeEnv(installed), cwd, limit) : []
+      const threadId = required(payload.threadId, '原生会话编号')
+      return adapter?.previewThread ? adapter.previewThread(withRuntimeEnv(installed), threadId, cwd, limit) : null
     }
 
-    if (op === 'preview_thread') {
-      const payload = JSON.parse(arg) as { driver?: string; threadId?: string; cwd?: string; limit?: number }
+    if (op === 'probe_controls') {
+      const payload = JSON.parse(arg) as ProbeControlsRequest
       const driverId = required(payload.driver, '工具')
-      const threadId = required(payload.threadId, '原生会话编号')
       const installed = cfg.drivers.find((d) => d.id === driverId)
       ensure(installed, '机器没有该工具', 404)
-      const cwd = await resolveRegisteredCwd(cfg.folders, payload.cwd)
-      const limit =
-        payload.limit === undefined ? undefined : Math.max(1, Math.min(200, Math.floor(Number(payload.limit) || 20)))
+      const cwd = payload.cwd ? await resolveRegisteredCwd(cfg.folders, payload.cwd) : cfg.folders[0]
+      const cacheKey = `${driverId}\0${cwd ?? ''}`
+      const now = Date.now()
+      const cached = this.controlsCache.get(cacheKey)
+      if (cached && cached.until > now) {
+        return cached.controls
+      }
       const adapter = getAdapter(provider(installed))
-      if (!adapter?.previewThread) return null
-      return adapter.previewThread(withRuntimeEnv(installed), threadId, cwd, limit)
+      let controls = stripCatalogControls(installed.controls) ?? []
+      if (adapter?.probeControls) {
+        const probed = await adapter.probeControls(withRuntimeEnv(installed), cwd).catch(() => undefined)
+        if (probed?.length) {
+          controls = stripCatalogControls(probed) ?? []
+        }
+      }
+      this.controlsCache.set(cacheKey, { controls, until: now + CONTROLS_CACHE_TTL_MS })
+      if ((!payload.cwd || cwd === cfg.folders[0]) && controls.length) {
+        installed.controls = controls
+      }
+      return controls
+    }
+
+    if (op === 'driver_update_status') {
+      const payload = JSON.parse(arg) as DriverUpdateStatusRequest
+      const attemptId = required(payload.attemptId, '升级任务编号', 128)
+      return readDriverUpdateReceipt(cfg.data, attemptId) ?? { attemptId, status: 'unknown' }
+    }
+
+    if (op === 'driver_update_run') {
+      const payload = JSON.parse(arg) as DriverUpdateRunRequest
+      const attemptId = required(payload.attemptId, '升级任务编号', 128)
+      const driverId = required(payload.driver, '工具')
+      const installed = cfg.drivers.find((d) => d.id === driverId)
+      ensure(installed, '机器没有该工具', 404)
+
+      const existing = readDriverUpdateReceipt(cfg.data, attemptId)
+      if (existing) return existing
+
+      const runtime = withRuntimeEnv(installed)
+      const resolved = resolveDriverUpdatePlanInternal(runtime, this.hooks?.updatePlanOpts)
+      if (payload.planKey && resolved.plan.key !== payload.planKey) {
+        throw new Fault('本地安装方式已变更，请先重新探测后再升级', 409, 'PLAN_MISMATCH')
+      }
+      if (!resolved.plan.supported) {
+        return executeDriverUpdate({
+          nodeDataDir: cfg.data,
+          attemptId,
+          installed: runtime,
+          planKey: payload.planKey,
+          beforeVersion: payload.beforeVersion ?? installed.version,
+          planOpts: this.hooks?.updatePlanOpts,
+          runner: this.hooks?.updateRunner,
+        })
+      }
+
+      if (this.updatingDrivers.has(driverId) || this.hooks?.isDriverBusy?.(driverId)) {
+        return {
+          attemptId,
+          driver: driverId,
+          method: resolved.plan.method,
+          planKey: resolved.plan.key,
+          status: 'busy',
+          busy: true,
+          startedAt: Date.now(),
+        }
+      }
+
+      this.updatingDrivers.add(driverId)
+      this.hooks?.onDriverUpdateStart?.(driverId)
+      try {
+        await this.hooks?.retireIdleDriverSessions?.(driverId)
+      } catch {
+        // best-effort retirement of idle handles
+      }
+
+      const jobPromise = executeDriverUpdate({
+        nodeDataDir: cfg.data,
+        attemptId,
+        installed: runtime,
+        planKey: payload.planKey,
+        beforeVersion: payload.beforeVersion ?? installed.version,
+        planOpts: this.hooks?.updatePlanOpts,
+        runner: this.hooks?.updateRunner,
+        onAfterSuccess: async () => {
+          await this.refreshDriver(installed, cfg.folders[0])
+          this.onChange()
+          return installed.version
+        },
+      }).finally(() => {
+        this.updatingDrivers.delete(driverId)
+        this.activeUpdates.delete(attemptId)
+        this.hooks?.onDriverUpdateEnd?.(driverId)
+      })
+      this.activeUpdates.set(attemptId, jobPromise)
+      return (
+        readDriverUpdateReceipt(cfg.data, attemptId) ?? {
+          attemptId,
+          driver: driverId,
+          method: resolved.plan.method,
+          planKey: resolved.plan.key,
+          status: 'running',
+          startedAt: Date.now(),
+        }
+      )
     }
 
     if (op === 'reprobe_drivers') {
       const targetId = arg.trim()
       const targets = targetId ? cfg.drivers.filter((d) => d.id === targetId) : cfg.drivers
       ensure(targets.length > 0 || !targetId, '机器没有该工具', 404)
-      await Promise.all(
-        targets.map(async (driver) => {
-          if (driver.gateway) configureGateway(driver)
-          const discovered = await discover(withRuntimeEnv(driver)).catch(() => ({ available: false }))
-          Object.assign(
-            driver,
-            {
-              account: driver.gateway ? driver.account : undefined,
-              identity: undefined,
-              login: undefined,
-              version: undefined,
-              plan: undefined,
-              note: undefined,
-              available: undefined,
-            },
-            discovered,
-          )
-        }),
-      )
+      await Promise.all(targets.map((driver) => this.refreshDriver(driver, cfg.folders[0])))
       this.onChange()
-      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, available, gateway }) => ({
-        id,
-        label,
-        adapter,
-        version,
-        login,
-        account,
-        identity,
-        plan,
-        note,
-        available,
-        gateway,
+      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, available, gateway, controls, canSignIn, updatePlan }) => ({
+        id, label, adapter, version, login, account, identity, plan, note, available, gateway, controls, canSignIn, updatePlan,
       }))
     }
 

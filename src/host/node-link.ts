@@ -70,6 +70,12 @@ export class NodeLinkServer {
     this.hub = hub
   }
 
+  evictGrants(topicIds: Iterable<string>): void {
+    for (const id of topicIds) {
+      this.grants.delete(id)
+    }
+  }
+
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const nodeId = this.auth.identifyNode(req, this.store)
     if (!nodeId || req.url !== '/link' || req.headers.origin) {
@@ -104,10 +110,10 @@ export class NodeLinkServer {
       deliver: (packet: ToNode) => {
         if (!channel.open) return
         let outgoing = packet
-        if (packet.type === 'job') {
+        if (packet.type === 'job' && packet.job.command.op !== 'unobserve') {
           const topic = packet.job.topic
-          const project = this.store.needProject(topic.project)
-          if (project.mcp) {
+          const project = this.store.getProject(topic.project)
+          if (project?.mcp) {
             const grant = ensureTopicGrant(this.store, this.grants, topic.id, topic.project, nodeId)
             outgoing = { ...packet, grant }
           }

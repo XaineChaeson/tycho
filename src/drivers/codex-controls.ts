@@ -40,12 +40,60 @@ export type CatalogUpdater = ((active: Row) => void) & {
   readonly approvalPolicies: readonly string[]
 }
 
-export async function catalog(client: Client, cwd: string, emit: Emit): Promise<CatalogUpdater> {
+function modelEfforts(m: Row | undefined): Option[] {
+  return menuOrder(
+    (m?.supportedReasoningEfforts ?? [])
+      .map((v: Row | string): Option | null => {
+        if (typeof v === 'string' && v) return { id: v, label: v }
+        if (v && typeof v === 'object' && typeof v.reasoningEffort === 'string' && v.reasoningEffort) {
+          return {
+            id: v.reasoningEffort,
+            label: v.reasoningEffort,
+            ...(v.description ? { description: v.description } : {}),
+          }
+        }
+        return null
+      })
+      .filter((v: Option | null): v is Option => v !== null),
+  )
+}
+
+function mapModelOption(m: Row): Option {
+  const efforts = modelEfforts(m)
+  const rawDefault = m.defaultReasoningEffort ?? m.defaultEffort
+  const defaultEffort = typeof rawDefault === 'string' && rawDefault ? rawDefault : undefined
+  const meta =
+    efforts.length || defaultEffort
+      ? { ...(efforts.length ? { efforts } : {}), ...(defaultEffort ? { defaultEffort } : {}) }
+      : undefined
+  return {
+    id: m.model,
+    label: m.displayName ?? m.model,
+    ...(m.description ? { description: m.description } : {}),
+    ...(meta ? { meta } : {}),
+  }
+}
+
+function mapPermissionOption(p: Row): Option {
+  const label = typeof p.id === 'string' ? p.id.replace(/^:+/, '') || p.id : p.id
+  return {
+    id: p.id,
+    label,
+    ...(p.description ? { description: p.description } : {}),
+    ...(typeof p.id === 'string' && /danger|full-access|yolo/i.test(p.id) ? { risky: true } : {}),
+  }
+}
+
+function mapApprovalOption(id: string): Option {
+  return { id, label: id, ...(id === 'never' ? { risky: true } : {}) }
+}
+
+async function fetchCatalogData(client: Client, cwd: string, timeoutMs?: number) {
   const list = async (method: string, params: Row = {}) => {
     const all: Row[] = []
     let cursor: string | undefined
     do {
-      const page = await client.call(method, { ...params, cursor })
+      const page = await client.call(method, { ...params, cursor }, timeoutMs)
       if (Array.isArray(page.data)) all.push(...page.data)
       cursor = page.nextCursor
     } while (cursor)
@@ -56,11 +104,64 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
     list('model/list').catch(() => []),
     list('permissionProfile/list', { cwd }).catch(() => []),
     client
-      .call('configRequirements/read')
+      .call('configRequirements/read', {}, timeoutMs)
       .then((r) => r.requirements?.allowedApprovalPolicies ?? ['untrusted', 'on-request', 'never'])
       .catch(() => []),
   ])
+  return { models, profiles, policy }
+}
 
+export async function probeCodexControls(client: Client, cwd: string, timeoutMs = 3500): Promise<Control[]> {
+  const { models, profiles, policy } = await fetchCatalogData(client, cwd, timeoutMs)
+  const visibleModels = models.filter((m) => !m.hidden && typeof m.model === 'string')
+  const defaultModel = visibleModels.find((m) => m.isDefault) ?? visibleModels[0]
+  let effortOptions = modelEfforts(defaultModel)
+  if (!effortOptions.length) {
+    const union = new Map<string, Option>()
+    for (const m of visibleModels) {
+      for (const opt of modelEfforts(m)) if (!union.has(opt.id)) union.set(opt.id, opt)
+    }
+    effortOptions = menuOrder([...union.values()])
+  }
+  const controls: Control[] = [
+    {
+      id: 'model',
+      label: '模型',
+      category: 'model',
+      scope: 'turn',
+      source: 'catalog',
+      options: visibleModels.map(mapModelOption),
+    },
+    {
+      id: 'effort',
+      label: '推理强度',
+      category: 'effort',
+      scope: 'turn',
+      source: 'catalog',
+      options: effortOptions,
+    },
+    {
+      id: 'permissions',
+      label: '权限',
+      category: 'permission',
+      scope: 'turn',
+      source: 'catalog',
+      options: profiles.filter((p) => p.allowed === true).map(mapPermissionOption),
+    },
+    {
+      id: 'approvalPolicy',
+      label: '命令审批',
+      category: 'permission',
+      scope: 'turn',
+      source: 'catalog',
+      options: policy.filter((p: unknown): p is string => typeof p === 'string').map(mapApprovalOption),
+    },
+  ]
+  return controls.filter((c) => c.options.length)
+}
+
+export async function catalog(client: Client, cwd: string, emit: Emit): Promise<CatalogUpdater> {
+  const { models, profiles, policy } = await fetchCatalogData(client, cwd)
   const actual: Record<string, string | undefined> = {}
 
   const update = ((active: Row) => {
@@ -95,9 +196,7 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
         actual: modelId,
         scope: 'turn',
         source: 'session',
-        options: models
-          .filter((m) => !m.hidden)
-          .map((m) => ({ id: m.model, label: m.displayName ?? m.model, description: m.description })),
+        options: models.filter((m) => !m.hidden).map(mapModelOption),
       },
       {
         id: 'effort',
@@ -107,13 +206,7 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
         actual: effortId,
         scope: 'turn',
         source: 'session',
-        options: menuOrder(
-          (model?.supportedReasoningEfforts ?? []).map((v: Row) => ({
-            id: v.reasoningEffort,
-            label: v.reasoningEffort,
-            description: v.description,
-          })),
-        ),
+        options: modelEfforts(model),
       },
       {
         id: 'permissions',
@@ -123,13 +216,7 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
         actual: permId,
         scope: 'turn',
         source: 'session',
-        options: profiles
-          .filter((p) => p.allowed === true)
-          .map((p) => ({
-            id: p.id,
-            label: typeof p.id === 'string' ? p.id.replace(/^:+/, '') || p.id : p.id,
-            description: p.description,
-          })),
+        options: profiles.filter((p) => p.allowed === true).map(mapPermissionOption),
       },
       {
         id: 'approvalPolicy',
@@ -139,7 +226,7 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
         actual: approvalId,
         scope: 'turn',
         source: 'session',
-        options: policy.filter((p: unknown) => typeof p === 'string').map((id: string) => ({ id, label: id })),
+        options: policy.filter((p: unknown): p is string => typeof p === 'string').map(mapApprovalOption),
       },
     ]
 

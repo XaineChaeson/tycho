@@ -45,8 +45,27 @@ export type InspectOp =
   | 'list_threads'
   | 'preview_thread'
   | 'reprobe_drivers'
+  | 'probe_controls'
+  | 'driver_update_run'
+  | 'driver_update_status'
   | 'sync_skills'
   | 'rollback_skill'
+
+export type ProbeControlsRequest = {
+  driver: string
+  cwd?: string
+}
+
+export type DriverUpdateRunRequest = {
+  attemptId: string
+  driver: string
+  planKey?: string
+  beforeVersion?: string
+}
+
+export type DriverUpdateStatusRequest = {
+  attemptId: string
+}
 
 export type ToNode =
   | { type: 'welcome'; version: string; protocolVersion: number; versionMismatch: boolean }

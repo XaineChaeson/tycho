@@ -10,7 +10,8 @@ import { Store, type StoredFile } from '../store/store.ts'
 import { inside } from '../util/path.ts'
 import { AuthManager } from './auth.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
-import { Hub } from './hub.ts'
+import { DriverUpdateManager } from './driver-updates.ts'
+import { Hub, overlayDriverControls } from './hub.ts'
 import { NodeLinkServer, type NodeVersionMeta } from './node-link.ts'
 import { SseBroker } from './sse.ts'
 
@@ -164,6 +165,7 @@ export class Host {
   auth: AuthManager
   sse = new SseBroker()
   nodeLink: NodeLinkServer
+  driverUpdates: DriverUpdateManager
   server = createServer((req, res) => void this.http(req, res))
   proxyServer?: Server
   proxyUrl?: string
@@ -187,6 +189,8 @@ export class Host {
     }
     this.hub = new Hub(this.store)
     this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub)
+    this.hub.onTopicsDeleted = (topicIds) => this.nodeLink.evictGrants(topicIds)
+    this.driverUpdates = new DriverUpdateManager(this.hub)
 
     this.server.on('upgrade', (req, socket, head) => {
       this.nodeLink.handleUpgrade(req, socket, head)
@@ -246,6 +250,7 @@ export class Host {
       fn()
     }
     clearInterval(this.pulse)
+    this.driverUpdates.close()
     this.sse.closeAll()
     this.nodeLink.closeAll()
     if (this.proxyServer) {
@@ -336,7 +341,7 @@ export class Host {
         path === '/api/admissions/claim' ||
         path === '/api/desktop/bind' ||
         path === '/link/send'
-      if (method === 'POST' && !maintenanceBypass) {
+      if ((method === 'POST' || method === 'PUT') && !maintenanceBypass) {
         ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
         writing = true
         hub.activeWrites++
@@ -457,10 +462,15 @@ export class Host {
         }
       }
 
-      ensure(method === 'GET' || (method === 'POST' && req.headers['x-tycho'] === '1'), '请求来源无效', 403)
+      ensure(
+        method === 'GET' || ((method === 'POST' || method === 'PUT') && req.headers['x-tycho'] === '1'),
+        '请求来源无效',
+        403,
+      )
       this.auth.verifyOrigin(req)
 
       const isPost = method === 'POST'
+      const isPut = method === 'PUT'
       if (isPost && path === '/api/login') {
         const ip = this.auth.clientIp(req)
         this.auth.checkRateLimit(`login:${ip}`)
@@ -591,10 +601,16 @@ export class Host {
         this.sse.stream(res, login, after, hub)
         return
       }
-      if (!isPost && path === '/api/state') {
+      if (!isPost && !isPut && path === '/api/state') {
         return json(res, this.enrichedState())
       }
-      if (!isPost && path === '/api/entries') {
+      if (!isPost && !isPut && path === '/api/project/delete-impact') {
+        return json(res, hub.getProjectDeleteImpact(param('id')))
+      }
+      if (!isPost && !isPut && path === '/api/drivers/updates') {
+        return json(res, await this.driverUpdates.getSnapshot())
+      }
+      if (!isPost && !isPut && path === '/api/entries') {
         const topicId = param('topic')
         const beforeRaw = url.searchParams.get('before')
         const limitRaw = url.searchParams.get('limit')
@@ -612,10 +628,66 @@ export class Host {
         )
       }
 
+      if (isPut && path === '/api/drivers/updates/policy') {
+        const body = (request.body = await this.parseJsonBody(req))
+        return json(res, { policy: this.driverUpdates.setPolicy(body) })
+      }
+
       if (isPost) {
         const body = (request.body = await this.parseJsonBody(req))
         if (path === '/api/project') return json(res, store.write(() => hub.project(body)))
+        if (path === '/api/project/delete') {
+          return json(
+            res,
+            hub.deleteProject({
+              id: required(body.id, '项目'),
+              confirmName: typeof body.confirmName === 'string' ? body.confirmName : undefined,
+              includeSubprojects: Boolean(body.includeSubprojects),
+              cascadeIm: Boolean(body.cascadeIm),
+              dataDir: config.data,
+            }),
+          )
+        }
         if (path === '/api/topic') return json(res, store.write(() => hub.topic(body)))
+        if (path === '/api/topic/delete') {
+          return json(
+            res,
+            hub.deleteTopic({
+              id: required(body.id, '话题'),
+              cascadeIm: Boolean(body.cascadeIm),
+              dataDir: config.data,
+            }),
+          )
+        }
+        if (path === '/api/driver/controls') {
+          const nodeId = required(body.node, '机器')
+          const driverId = required(body.driver, '工具')
+          const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+          const machine = store.needMachine(nodeId)
+          const driverObj = machine.drivers.find((d) => d.id === driverId)
+          ensure(driverObj, '机器没有该工具', 404)
+          if (hub.live.has(nodeId) && !hub.paused) {
+            try {
+              const live = await hub.query(nodeId, 'probe_controls', JSON.stringify({ driver: driverId, cwd }))
+              if (Array.isArray(live)) {
+                return json(res, { controls: overlayDriverControls(store, nodeId, driverId, live) })
+              }
+            } catch {
+              // fallback cleanly to cached controls if node goes offline or probe fails
+            }
+          }
+          return json(res, { controls: overlayDriverControls(store, nodeId, driverId, driverObj.controls) })
+        }
+        if (path === '/api/drivers/updates/check') {
+          return json(res, await this.driverUpdates.checkUpdates({ reprobe: body.reprobe !== false }))
+        }
+        if (path === '/api/drivers/updates/run') {
+          const targets = Array.isArray(body.targets) ? body.targets : []
+          return json(res, { jobs: await this.driverUpdates.runUpdates(targets) })
+        }
+        if (path === '/api/drivers/updates/policy') {
+          return json(res, { policy: this.driverUpdates.setPolicy(body) })
+        }
         if (path === '/api/observe') return json(res, { observing: hub.observe(required(body.topic)) })
         if (path === '/api/send') {
           const desktopOrigin = verifyDesktopRequestHeaders(store, req, path)
@@ -666,9 +738,11 @@ export class Host {
         return
       }
       res.statusCode = err instanceof Fault ? err.status : 500
+      const detail = err instanceof Fault && 'detail' in err ? (err as { detail?: unknown }).detail : undefined
       json(res, {
         error: err instanceof Fault ? err.message : '请求处理失败',
         ...(err instanceof Fault && err.code ? { code: err.code } : {}),
+        ...(detail !== undefined ? { detail } : {}),
       })
     } finally {
       if (writing) hub.activeWrites--

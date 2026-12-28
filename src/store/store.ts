@@ -19,28 +19,71 @@ export type ChangeEvent = { type: 'entry'; entry: Entry } | { type: 'state'; seq
 export type NodeWorkRecord = Job & { phase: 'ready' | 'started' }
 export type OpsReceiptRecord<T = unknown> = { id: string; digest: string; result: T; at: number }
 
+export type DeleteImpactCounts = {
+  topics: number; files: number; imBindings: number; imSources: number; wikis: number
+  detachedWikis: Array<{ id: string; name: string }>
+  inflight: number; runningOperations: number; unconfirmedTransfers: number
+  blockers: { inflight: number; runningOperations: number; unconfirmedTransfers: number }
+}
+
+export type ProjectDeleteImpact = DeleteImpactCounts & {
+  id: string; name: string; subprojects: Array<{ id: string; name: string }>
+  direct: DeleteImpactCounts; withSubprojects: DeleteImpactCounts
+}
+
+export type ProjectDeleteCascadeResult = {
+  deletedProjects: number; deletedTopics: number; detachedWikis: number; deletedTopicSnapshots: Topic[]
+  filesToUnlink: { files: string[]; imSecrets: string[]; captures: string[]; checkpoints: string[] }
+}
+
+export type TopicDeleteCascadeResult = {
+  topicSnapshot: Topic; unboundWorkItems: number; disabledRules: number
+  filesToUnlink: { imSecrets: string[]; captures: string[]; checkpoints: string[] }
+}
+
+export function faultWithDetail(message: string, status: number, code: string, detail: unknown): Fault {
+  return Object.assign(new Fault(message, status, code), { detail })
+}
+
+const PROJECT_META_NAMESPACES = [
+  'project-pinned', 'project-meta', 'lead-meta', 'project-logins', 'projectNativeMachines',
+  'projectIdentity', 'router-model', 'legacy-entry-grant', 'legacy-node-grant', 'im-dnd',
+  'im-digest', 'im-external-queue', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
+  'schedule-cursor', 'proposal-meta', 'action-card', 'review-queue', 'mail-meta', 'transfer-meta',
+  'checkpoint', 'handoff-copy', 'legacy-usage', 'legacy-front-desk', 'legacy-unassigned-message',
+  'legacy-run', 'legacy-approval', 'taskSource', 'nativeWorkspace', 'nativeWork',
+  'topic-permission', 'topic-permission-report', 'priorThread', 'inbound-state',
+] as const
+
+const TOPIC_META_KEY_NAMESPACES = [
+  'priorThread', 'checkpoint', 'nativeWorkspace', 'nativeWork', 'topic-permission', 'topic-permission-report',
+] as const
+
+const TOPIC_META_SCOPE_NAMESPACES = ['legacy-turn', 'dead-letter'] as const
+
 type SqlRow = Record<string, any>
 
-function boolToInt(value: boolean | undefined): number | null {
-  return value === undefined ? null : value ? 1 : 0
+const placeholders = (count: number) => Array.from({ length: count }, () => '?').join(', ')
+const boolToInt = (value: boolean | undefined): number | null => (value === undefined ? null : value ? 1 : 0)
+const intToBool = (value: unknown): boolean | undefined => (value === null || value === undefined ? undefined : Boolean(value))
+const parseJson = <T>(raw: unknown): T => JSON.parse(String(raw)) as T
+const parseOptionalJson = <T>(raw: unknown): T | undefined => (raw === null || raw === undefined ? undefined : (JSON.parse(String(raw)) as T))
+
+function chunksOf<T>(items: readonly T[], size = 400): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
+  return out
 }
 
-function intToBool(value: unknown): boolean | undefined {
-  return value === null || value === undefined ? undefined : Boolean(value)
-}
-
-function parseJson<T>(raw: unknown): T {
-  return JSON.parse(String(raw)) as T
-}
-
-function parseOptionalJson<T>(raw: unknown): T | undefined {
-  return raw === null || raw === undefined ? undefined : (JSON.parse(String(raw)) as T)
+function extractFilePathFromJson(raw: unknown): string | undefined {
+  try {
+    const parsed = JSON.parse(String(raw)) as { filePath?: unknown } | null
+    return typeof parsed?.filePath === 'string' && parsed.filePath ? parsed.filePath : undefined
+  } catch { return undefined }
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
-  for (const key of Object.keys(obj)) {
-    if (obj[key] === undefined) delete obj[key]
-  }
+  for (const key of Object.keys(obj)) if (obj[key] === undefined) delete obj[key]
   return obj
 }
 
@@ -51,559 +94,263 @@ export class SqliteBase {
   #stmts = new Map<string, StatementSync>()
 
   constructor(file: string, init: (db: DatabaseSync) => void) {
-    if (file !== ':memory:') {
-      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    }
+    if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(file)
     init(this.db)
   }
 
   stmt(sql: string): StatementSync {
     let cached = this.#stmts.get(sql)
-    if (!cached) {
-      cached = this.db.prepare(sql)
-      this.#stmts.set(sql, cached)
-    }
+    if (!cached) { cached = this.db.prepare(sql); this.#stmts.set(sql, cached) }
     return cached
   }
 
+  protected upsert(table: string, cols: readonly string[], values: any[], conflict = 'id'): void {
+    const keys = new Set(conflict.split(',').map((c) => c.trim()))
+    const updates = cols.filter((c) => !keys.has(c)).map((c) => `${c} = excluded.${c}`).join(', ')
+    const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders(cols.length)}) ON CONFLICT(${conflict}) DO UPDATE SET ${updates}`
+    this.stmt(sql).run(...values)
+  }
+
   after(fn: () => void): void {
-    if (this.#depth > 0) {
-      this.#after.push(fn)
-      return
-    }
-    try {
-      fn()
-    } catch (err) {
-      console.error('[tycho:store] post-commit hook failed:', err)
-    }
+    if (this.#depth > 0) { this.#after.push(fn); return }
+    try { fn() } catch (err) { console.error('[tycho:store] post-commit hook failed:', err) }
   }
 
   write<T>(fn: () => T): T {
     const depth = this.#depth
     const afterMark = this.#after.length
-    if (depth === 0) {
-      this.db.exec('BEGIN IMMEDIATE')
-    } else {
-      this.db.exec(`SAVEPOINT sp_${depth}`)
-    }
+    this.db.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT sp_${depth}`)
     this.#depth++
     let result: T
     try {
       result = fn()
-      if (result instanceof Promise) {
-        throw new Error('Asynchronous transaction')
-      }
-      if (depth === 0) {
-        this.db.exec('COMMIT')
-      } else {
-        this.db.exec(`RELEASE SAVEPOINT sp_${depth}`)
-      }
+      if (result instanceof Promise) throw new Error('Asynchronous transaction')
+      this.db.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT sp_${depth}`)
     } catch (err) {
       this.#after.length = afterMark
-      if (depth === 0) {
-        this.db.exec('ROLLBACK')
-      } else {
-        this.db.exec(`ROLLBACK TO SAVEPOINT sp_${depth}`)
-        this.db.exec(`RELEASE SAVEPOINT sp_${depth}`)
-      }
+      if (depth === 0) this.db.exec('ROLLBACK')
+      else { this.db.exec(`ROLLBACK TO SAVEPOINT sp_${depth}`); this.db.exec(`RELEASE SAVEPOINT sp_${depth}`) }
       throw err
     } finally {
       this.#depth--
     }
     if (depth === 0) {
       for (const notify of this.#after.splice(0)) {
-        try {
-          notify()
-        } catch (err) {
-          console.error('[tycho:store] post-commit hook failed:', err)
-        }
+        try { notify() } catch (err) { console.error('[tycho:store] post-commit hook failed:', err) }
       }
     }
     return result
   }
 
-  checkpoint(): void {
-    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-  }
-
-  close(): void {
-    this.#stmts.clear()
-    this.db.close()
-  }
+  checkpoint(): void { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)') }
+  close(): void { this.#stmts.clear(); this.db.close() }
 }
 
-function mapProject(row: SqlRow): Project {
-  return stripUndefined<Project>({
-    id: String(row.id),
-    parent: row.parent_id ?? undefined,
-    name: String(row.name),
-    order: row.sort_order ?? undefined,
-    icon: row.icon ?? undefined,
-    group: row.group_name ?? undefined,
-    note: row.note ?? undefined,
-    node: row.node ?? undefined,
-    driver: row.driver ?? undefined,
-    cwd: row.cwd ?? undefined,
-    archived: intToBool(row.archived),
-    mcp: intToBool(row.mcp),
-    chat: intToBool(row.chat),
-    machines: parseOptionalJson<string[]>(row.machines_json),
-    contacts: parseOptionalJson<string[]>(row.contacts_json),
-    settings: parseOptionalJson<Record<string, string>>(row.settings_json),
-  })
-}
+const mapProject = (r: SqlRow): Project => stripUndefined<Project>({
+  id: String(r.id), parent: r.parent_id ?? undefined, name: String(r.name), order: r.sort_order ?? undefined,
+  icon: r.icon ?? undefined, group: r.group_name ?? undefined, note: r.note ?? undefined,
+  node: r.node ?? undefined, driver: r.driver ?? undefined, cwd: r.cwd ?? undefined,
+  archived: intToBool(r.archived), mcp: intToBool(r.mcp), chat: intToBool(r.chat),
+  machines: parseOptionalJson<string[]>(r.machines_json), contacts: parseOptionalJson<string[]>(r.contacts_json),
+  settings: parseOptionalJson<Record<string, string>>(r.settings_json),
+})
 
-function mapMachine(row: SqlRow): Machine {
-  return stripUndefined<Machine>({
-    id: String(row.id),
-    user: row.user_name ?? undefined,
-    name: String(row.name),
-    online: Boolean(row.online),
-    drivers: parseJson<Driver[]>(row.drivers_json),
-    folders: parseJson<string[]>(row.folders_json),
-    platform: String(row.platform ?? ''),
-  })
-}
+const mapMachine = (r: SqlRow): Machine => stripUndefined<Machine>({
+  id: String(r.id), user: r.user_name ?? undefined, name: String(r.name), online: Boolean(r.online),
+  drivers: parseJson<Driver[]>(r.drivers_json), folders: parseJson<string[]>(r.folders_json), platform: String(r.platform ?? ''),
+})
 
-function mapTopic(row: SqlRow): Topic {
-  return stripUndefined<Topic>({
-    id: String(row.id),
-    project: String(row.project_id),
-    from: row.from_topic_id ?? undefined,
-    revision: row.revision ?? undefined,
-    name: String(row.name),
-    node: String(row.node ?? ''),
-    driver: String(row.driver ?? ''),
-    cwd: String(row.cwd ?? ''),
-    thread: row.thread ?? undefined,
-    settings: parseJson<Record<string, string>>(row.settings_json),
-    updated: Number(row.updated),
-    archived: intToBool(row.archived),
-  })
-}
+const mapTopic = (r: SqlRow): Topic => stripUndefined<Topic>({
+  id: String(r.id), project: String(r.project_id), from: r.from_topic_id ?? undefined, revision: r.revision ?? undefined,
+  name: String(r.name), node: String(r.node ?? ''), driver: String(r.driver ?? ''), cwd: String(r.cwd ?? ''),
+  thread: r.thread ?? undefined, settings: parseJson<Record<string, string>>(r.settings_json),
+  updated: Number(r.updated), archived: intToBool(r.archived),
+})
 
-function mapEventEntry(row: SqlRow): Entry {
-  return {
-    ...parseJson<NativeEvent>(row.data_json),
-    seq: Number(row.seq),
-    time: Number(row.time),
-    topic: String(row.topic_id),
-  }
-}
+const mapEventEntry = (r: SqlRow): Entry => ({ ...parseJson<NativeEvent>(r.data_json), seq: Number(r.seq), time: Number(r.time), topic: String(r.topic_id) })
+const mapReceipt = (r: SqlRow): ReceiptRecord => stripUndefined<ReceiptRecord>({ id: String(r.id), topic: String(r.topic_id), digest: r.digest ?? undefined, state: String(r.state), at: Number(r.at) })
+const mapPendingRequest = (r: SqlRow): PendingRequestRecord => stripUndefined<PendingRequestRecord>({ topic: String(r.topic_id), request: String(r.request_id), turn: r.turn_id ?? undefined, choices: parseOptionalJson<string[]>(r.choices_json) })
+const mapFile = (r: SqlRow): StoredFile => stripUndefined<StoredFile>({ path: String(r.path), project: String(r.project_id), name: String(r.name), size: Number(r.size), mime: r.mime ?? undefined })
+const mapSession = (r: SqlRow): BrowserSessionRecord => ({ id: String(r.id), expires: Number(r.expires), device: String(r.device) })
+const mapScope = (r: SqlRow): ScopeRecord => stripUndefined<ScopeRecord>({ tokenHash: String(r.token_hash), projectId: String(r.project_id), topicId: r.topic_id ?? undefined, nodeId: r.node_id ?? undefined, actor: r.actor ?? undefined })
+const mapMail = (r: SqlRow): MailRecord => ({ id: String(r.id), from: String(r.from_project_id), to: String(r.to_project_id), text: String(r.text), at: Number(r.at) })
 
-function mapReceipt(row: SqlRow): ReceiptRecord {
-  return stripUndefined<ReceiptRecord>({
-    id: String(row.id),
-    topic: String(row.topic_id),
-    digest: row.digest ?? undefined,
-    state: String(row.state),
-    at: Number(row.at),
-  })
-}
+const mapWorkItem = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), project: String(r.project_id), topic: r.topic_id ?? undefined, name: String(r.name),
+  state: String(r.state), version: Number(r.version), at: Number(r.at), holder: r.holder ?? undefined, notes: parseJson(r.notes_json),
+}) as T
 
-function mapWorkItem<T>(row: SqlRow): T {
-  return stripUndefined({
-    id: String(row.id),
-    project: String(row.project_id),
-    topic: row.topic_id ?? undefined,
-    name: String(row.name),
-    state: String(row.state),
-    version: Number(row.version),
-    at: Number(row.at),
-    holder: row.holder ?? undefined,
-    notes: parseJson(row.notes_json),
-  }) as T
-}
+const mapRule = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), project: String(r.project_id), work: r.work_id ?? undefined, topic: r.topic_id ?? undefined,
+  title: String(r.title), text: String(r.text), mode: r.mode ?? undefined, binding: String(r.binding),
+  next: r.next_at === null || r.next_at === undefined ? null : Number(r.next_at), cron: r.cron ?? undefined,
+  tz: String(r.tz), missed: String(r.missed), enabled: Boolean(r.enabled), error: r.error ?? undefined,
+}) as T
 
-function mapRule<T>(row: SqlRow): T {
-  return stripUndefined({
-    id: String(row.id),
-    project: String(row.project_id),
-    work: row.work_id ?? undefined,
-    topic: row.topic_id ?? undefined,
-    title: String(row.title),
-    text: String(row.text),
-    mode: row.mode ?? undefined,
-    binding: String(row.binding),
-    next: row.next_at === null || row.next_at === undefined ? null : Number(row.next_at),
-    cron: row.cron ?? undefined,
-    tz: String(row.tz),
-    missed: String(row.missed),
-    enabled: Boolean(row.enabled),
-    error: row.error ?? undefined,
-  }) as T
-}
+const mapFire = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), rule: String(r.rule_id), project: String(r.project_id), topic: r.topic_id ?? undefined,
+  at: Number(r.at), status: String(r.status), result: r.result ?? undefined,
+}) as T
 
-function mapFire<T>(row: SqlRow): T {
-  return stripUndefined({
-    id: String(row.id),
-    rule: String(row.rule_id),
-    project: String(row.project_id),
-    topic: row.topic_id ?? undefined,
-    at: Number(row.at),
-    status: String(row.status),
-    result: row.result ?? undefined,
-  }) as T
-}
+const mapProposal = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), project: String(r.project_id), actor: String(r.actor), origin: String(r.origin), at: Number(r.at),
+  state: String(r.state), action: String(r.action), reason: String(r.reason), key: r.idempotency_key ?? undefined,
+  params: parseJson(r.params_json), base: String(r.base_snapshot),
+}) as T
 
-function mapProposal<T>(row: SqlRow): T {
-  return stripUndefined({
-    id: String(row.id),
-    project: String(row.project_id),
-    actor: String(row.actor),
-    origin: String(row.origin),
-    at: Number(row.at),
-    state: String(row.state),
-    action: String(row.action),
-    reason: String(row.reason),
-    key: row.idempotency_key ?? undefined,
-    params: parseJson(row.params_json),
-    base: String(row.base_snapshot),
-  }) as T
-}
+const mapUsage = <T>(r: SqlRow): T => ({
+  node: String(r.node_id), driver: String(r.driver_id), project: String(r.project_id), turns: Number(r.turns),
+  billed: Number(r.billed), input: Number(r.input_tokens), output: Number(r.output_tokens), cached: Number(r.cached_tokens),
+  written: Number(r.written_tokens), cost: Number(r.cost), priced: Number(r.priced), duration: Number(r.duration_ms),
+  durations: Number(r.durations), failed: Number(r.failed),
+}) as T
 
-function mapUsage<T>(row: SqlRow): T {
-  return {
-    node: String(row.node_id),
-    driver: String(row.driver_id),
-    project: String(row.project_id),
-    turns: Number(row.turns),
-    billed: Number(row.billed),
-    input: Number(row.input_tokens),
-    output: Number(row.output_tokens),
-    cached: Number(row.cached_tokens),
-    written: Number(row.written_tokens),
-    cost: Number(row.cost),
-    priced: Number(row.priced),
-    duration: Number(row.duration_ms),
-    durations: Number(row.durations),
-    failed: Number(row.failed),
-  } as T
-}
+const mapOperation = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), project: String(r.project_id), origin: parseJson(r.origin_json), request_id: String(r.request_id),
+  action: parseJson(r.action_json), state: String(r.state), at: Number(r.at), decided: r.decided ?? undefined,
+  result: parseOptionalJson(r.result_json),
+}) as T
 
-function mapOperation<T>(row: SqlRow): T {
-  return stripUndefined({
-    id: String(row.id),
-    project: String(row.project_id),
-    origin: parseJson(row.origin_json),
-    request_id: String(row.request_id),
-    action: parseJson(row.action_json),
-    state: String(row.state),
-    at: Number(row.at),
-    decided: row.decided ?? undefined,
-    result: parseOptionalJson(row.result_json),
-  }) as T
-}
+const mapVault = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), name: String(r.name), branch: String(r.branch), remote: r.remote ?? undefined,
+  projects: parseJson<string[]>(r.projects_json), writePrefixes: parseOptionalJson<string[]>(r.write_prefixes_json),
+}) as T
 
-function mapVault<T>(row: SqlRow): T {
-  return stripUndefined({
-    id: String(row.id),
-    name: String(row.name),
-    branch: String(row.branch),
-    remote: row.remote ?? undefined,
-    projects: parseJson<string[]>(row.projects_json),
-    writePrefixes: parseOptionalJson<string[]>(row.write_prefixes_json),
-  }) as T
-}
+const mapSkillSource = <T>(r: SqlRow): T => ({
+  id: String(r.id), name: String(r.name), remote: String(r.remote), branch: String(r.branch),
+  subpath: String(r.subpath), commit: String(r.commit_sha), updated: Number(r.updated), skills: parseJson(r.skills_json),
+}) as T
 
-function mapSkillSource<T>(row: SqlRow): T {
-  return {
-    id: String(row.id),
-    name: String(row.name),
-    remote: String(row.remote),
-    branch: String(row.branch),
-    subpath: String(row.subpath),
-    commit: String(row.commit_sha),
-    updated: Number(row.updated),
-    skills: parseJson(row.skills_json),
-  } as T
-}
+const mapSkillGrant = <T>(r: SqlRow): T => ({
+  source: String(r.source_id), slug: String(r.slug), revision: String(r.revision), machines: parseJson<string[]>(r.machines_json),
+}) as T
 
-function mapSkillGrant<T>(row: SqlRow): T {
-  return {
-    source: String(row.source_id),
-    slug: String(row.slug),
-    revision: String(row.revision),
-    machines: parseJson<string[]>(row.machines_json),
-  } as T
-}
+const mapImBinding = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), topic: String(r.topic_id), project: String(r.project_id), bot: String(r.bot),
+  chat: String(r.chat), actor: String(r.actor), group: Boolean(r.is_group), channel: r.channel ?? undefined,
+}) as T
+
+const mapImSource = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), project: String(r.project_id), topic: String(r.topic_id), binding: r.binding_id ?? undefined,
+  name: String(r.name), kind: String(r.kind), mode: String(r.mode), file: String(r.file_path),
+  repo: r.repo ?? undefined, instruction: r.instruction ?? undefined, reply: intToBool(r.reply),
+}) as T
+
+const mapImFire = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), source: String(r.source_id), project: String(r.project_id), topic: String(r.topic_id),
+  code: r.code ?? undefined, event: String(r.event_id), digest: String(r.digest), at: Number(r.at), run: r.run_id ?? undefined,
+}) as T
+
+const mapImOutbox = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), state: String(r.state), binding: String(r.binding_id), at: Number(r.at),
+  text: String(r.text), reply: r.reply_id ?? undefined, code: r.code ?? undefined, menu: r.menu_owner ?? undefined,
+}) as T
+
+const mapImReply = <T>(r: SqlRow): T => stripUndefined({
+  id: String(r.id), topic: String(r.topic_id), binding: String(r.binding_id), req: String(r.req_id),
+  channel: String(r.channel), actor: String(r.actor), external: String(r.external_id), at: Number(r.at),
+  alert: r.alert_id ?? undefined, answer: r.answer ?? undefined, complete: intToBool(r.complete),
+}) as T
 
 export class Store extends SqliteBase {
-  constructor(file: string) {
-    super(file, initHostSchema)
-  }
+  constructor(file: string) { super(file, initHostSchema) }
 
   private needRow<T>(value: T | undefined): T {
     ensure(value !== undefined, '记录不存在', 404, 'NOT_FOUND')
     return value
   }
 
-  // --- Projects ---
-
-  getProject(id: string): Project | undefined {
-    const row = this.stmt('SELECT * FROM projects WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapProject(row) : undefined
+  private selectOne<T>(table: string, col: string, value: any, map: (row: SqlRow) => T): T | undefined {
+    const row = this.stmt(`SELECT * FROM ${table} WHERE ${col} = ?`).get(value) as SqlRow | undefined
+    return row ? map(row) : undefined
   }
 
-  needProject(id: string): Project {
-    return this.needRow(this.getProject(id))
+  private selectList<T>(table: string, map: (row: SqlRow) => T, filterCol?: string, filterVal?: any): T[] {
+    const rows = (
+      filterCol && filterVal !== undefined
+        ? this.stmt(`SELECT * FROM ${table} WHERE ${filterCol} = ? ORDER BY rowid`).all(filterVal)
+        : this.stmt(`SELECT * FROM ${table} ORDER BY rowid`).all()
+    ) as SqlRow[]
+    return rows.map(map)
   }
 
+  // --- Projects, Machines, Topics ---
+
+  getProject(id: string): Project | undefined { return this.selectOne('projects', 'id', id, mapProject) }
+  needProject(id: string): Project { return this.needRow(this.getProject(id)) }
+  listProjects(): Project[] { return this.selectList('projects', mapProject) }
   putProject(p: Project): Project {
-    this.stmt(`
-      INSERT INTO projects (
-        id, parent_id, name, sort_order, icon, group_name, note,
-        node, driver, cwd, archived, mcp, chat,
-        machines_json, contacts_json, settings_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        parent_id = excluded.parent_id,
-        name = excluded.name,
-        sort_order = excluded.sort_order,
-        icon = excluded.icon,
-        group_name = excluded.group_name,
-        note = excluded.note,
-        node = excluded.node,
-        driver = excluded.driver,
-        cwd = excluded.cwd,
-        archived = excluded.archived,
-        mcp = excluded.mcp,
-        chat = excluded.chat,
-        machines_json = excluded.machines_json,
-        contacts_json = excluded.contacts_json,
-        settings_json = excluded.settings_json
-    `).run(
-      p.id,
-      p.parent ?? null,
-      p.name,
-      p.order ?? null,
-      p.icon ?? null,
-      p.group ?? null,
-      p.note ?? null,
-      p.node ?? null,
-      p.driver ?? null,
-      p.cwd ?? null,
-      boolToInt(p.archived),
-      boolToInt(p.mcp),
-      boolToInt(p.chat),
-      p.machines !== undefined ? JSON.stringify(p.machines) : null,
-      p.contacts !== undefined ? JSON.stringify(p.contacts) : null,
-      p.settings !== undefined ? JSON.stringify(p.settings) : null,
+    this.upsert(
+      'projects',
+      ['id', 'parent_id', 'name', 'sort_order', 'icon', 'group_name', 'note', 'node', 'driver', 'cwd', 'archived', 'mcp', 'chat', 'machines_json', 'contacts_json', 'settings_json'],
+      [p.id, p.parent ?? null, p.name, p.order ?? null, p.icon ?? null, p.group ?? null, p.note ?? null, p.node ?? null, p.driver ?? null, p.cwd ?? null, boolToInt(p.archived), boolToInt(p.mcp), boolToInt(p.chat), p.machines !== undefined ? JSON.stringify(p.machines) : null, p.contacts !== undefined ? JSON.stringify(p.contacts) : null, p.settings !== undefined ? JSON.stringify(p.settings) : null],
     )
     return p
   }
 
-  listProjects(): Project[] {
-    return (this.stmt('SELECT * FROM projects ORDER BY rowid').all() as SqlRow[]).map(mapProject)
-  }
-
-  // --- Machines ---
-
-  getMachine(id: string): Machine | undefined {
-    const row = this.stmt('SELECT * FROM machines WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapMachine(row) : undefined
-  }
-
-  needMachine(id: string): Machine {
-    return this.needRow(this.getMachine(id))
-  }
-
+  getMachine(id: string): Machine | undefined { return this.selectOne('machines', 'id', id, mapMachine) }
+  needMachine(id: string): Machine { return this.needRow(this.getMachine(id)) }
+  listMachines(): Machine[] { return this.selectList('machines', mapMachine) }
   putMachine(m: Pick<Machine, 'id' | 'name'> & Partial<Machine>): Machine {
-    const normalized: Machine = stripUndefined<Machine>({
-      id: m.id,
-      name: m.name,
-      user: m.user,
-      online: Boolean(m.online),
-      platform: m.platform ?? '',
-      drivers: m.drivers ?? [],
-      folders: m.folders ?? [],
-    })
-    this.stmt(`
-      INSERT INTO machines (id, name, user_name, online, platform, drivers_json, folders_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        user_name = excluded.user_name,
-        online = excluded.online,
-        platform = excluded.platform,
-        drivers_json = excluded.drivers_json,
-        folders_json = excluded.folders_json
-    `).run(
-      normalized.id,
-      normalized.name,
-      normalized.user ?? null,
-      normalized.online ? 1 : 0,
-      normalized.platform,
-      JSON.stringify(normalized.drivers),
-      JSON.stringify(normalized.folders),
-    )
+    const normalized: Machine = stripUndefined<Machine>({ id: m.id, name: m.name, user: m.user, online: Boolean(m.online), platform: m.platform ?? '', drivers: m.drivers ?? [], folders: m.folders ?? [] })
+    this.upsert('machines', ['id', 'name', 'user_name', 'online', 'platform', 'drivers_json', 'folders_json'], [normalized.id, normalized.name, normalized.user ?? null, normalized.online ? 1 : 0, normalized.platform, JSON.stringify(normalized.drivers), JSON.stringify(normalized.folders)])
     return normalized
   }
 
-  listMachines(): Machine[] {
-    return (this.stmt('SELECT * FROM machines ORDER BY rowid').all() as SqlRow[]).map(mapMachine)
-  }
-
-  // --- Topics ---
-
-  getTopic(id: string): Topic | undefined {
-    const row = this.stmt('SELECT * FROM topics WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapTopic(row) : undefined
-  }
-
-  needTopic(id: string): Topic {
-    return this.needRow(this.getTopic(id))
-  }
-
+  getTopic(id: string): Topic | undefined { return this.selectOne('topics', 'id', id, mapTopic) }
+  needTopic(id: string): Topic { return this.needRow(this.getTopic(id)) }
+  listTopics(projectId?: string): Topic[] { return this.selectList('topics', mapTopic, 'project_id', projectId) }
   findTopicByThread(node: string, driver: string, thread: string): Topic | undefined {
-    const row = this.stmt(
-      'SELECT * FROM topics WHERE node = ? AND driver = ? AND thread = ?',
-    ).get(node, driver, thread) as SqlRow | undefined
+    const row = this.stmt('SELECT * FROM topics WHERE node = ? AND driver = ? AND thread = ?').get(node, driver, thread) as SqlRow | undefined
     return row ? mapTopic(row) : undefined
   }
-
   putTopic(t: Topic): Topic {
-    this.stmt(`
-      INSERT INTO topics (
-        id, project_id, from_topic_id, revision, name,
-        node, driver, cwd, thread, settings_json, updated, archived
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        from_topic_id = excluded.from_topic_id,
-        revision = excluded.revision,
-        name = excluded.name,
-        node = excluded.node,
-        driver = excluded.driver,
-        cwd = excluded.cwd,
-        thread = excluded.thread,
-        settings_json = excluded.settings_json,
-        updated = excluded.updated,
-        archived = excluded.archived
-    `).run(
-      t.id,
-      t.project,
-      t.from ?? null,
-      t.revision ?? null,
-      t.name,
-      t.node,
-      t.driver,
-      t.cwd,
-      t.thread ?? null,
-      JSON.stringify(t.settings ?? {}),
-      t.updated,
-      boolToInt(t.archived),
+    this.upsert(
+      'topics',
+      ['id', 'project_id', 'from_topic_id', 'revision', 'name', 'node', 'driver', 'cwd', 'thread', 'settings_json', 'updated', 'archived'],
+      [t.id, t.project, t.from ?? null, t.revision ?? null, t.name, t.node, t.driver, t.cwd, t.thread ?? null, JSON.stringify(t.settings ?? {}), t.updated, boolToInt(t.archived)],
     )
     return t
   }
 
-  listTopics(projectId?: string): Topic[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM topics ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM topics WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map(mapTopic)
-  }
-
   // --- Events & FTS5 Search ---
 
-  maxEventSeq(): number {
-    const row = this.stmt('SELECT COALESCE(MAX(seq), 0) AS n FROM events').get() as SqlRow
-    return Number(row.n)
-  }
-
-  insertStateEvent(time: number): number {
-    const res = this.stmt('INSERT INTO events (time) VALUES (?)').run(time)
-    return Number(res.lastInsertRowid)
-  }
-
+  maxEventSeq(): number { return Number((this.stmt('SELECT COALESCE(MAX(seq), 0) AS n FROM events').get() as SqlRow).n) }
+  insertStateEvent(time: number): number { return Number(this.stmt('INSERT INTO events (time) VALUES (?)').run(time).lastInsertRowid) }
   insertEntryEvent(topicId: string, event: NativeEvent, time: number, source?: string): number | null {
-    const res = this.stmt(`
-      INSERT OR IGNORE INTO events (
-        topic_id, time, event_type, event_id, turn_id, request_id, state, text_body, data_json, source
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      topicId,
-      time,
-      event.type,
-      event.id ?? null,
-      event.turn ?? null,
-      event.request ?? null,
-      event.state ?? null,
-      event.text ?? null,
-      JSON.stringify(event),
-      source ?? null,
+    const res = this.stmt('INSERT OR IGNORE INTO events (topic_id, time, event_type, event_id, turn_id, request_id, state, text_body, data_json, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      topicId, time, event.type, event.id ?? null, event.turn ?? null, event.request ?? null, event.state ?? null, event.text ?? null, JSON.stringify(event), source ?? null,
     )
     return res.changes ? Number(res.lastInsertRowid) : null
   }
-
   readEvents(afterSeq: number, topicId?: string): ChangeEvent[] {
     const rows = (
       topicId === undefined
         ? this.stmt('SELECT seq, topic_id, time, data_json FROM events WHERE seq > ? ORDER BY seq').all(afterSeq)
-        : this.stmt('SELECT seq, topic_id, time, data_json FROM events WHERE seq > ? AND topic_id = ? ORDER BY seq').all(
-            afterSeq,
-            topicId,
-          )
+        : this.stmt('SELECT seq, topic_id, time, data_json FROM events WHERE seq > ? AND topic_id = ? ORDER BY seq').all(afterSeq, topicId)
     ) as SqlRow[]
-    return rows.map((row) =>
-      row.data_json
-        ? { type: 'entry', entry: mapEventEntry(row) }
-        : { type: 'state', seq: Number(row.seq) },
-    )
+    return rows.map((row) => (row.data_json ? { type: 'entry', entry: mapEventEntry(row) } : { type: 'state', seq: Number(row.seq) }))
   }
-
   findTopicRequestEvent(topicId: string, requestId: string): Entry | undefined {
-    const row = this.stmt(`
-      SELECT seq, topic_id, time, data_json FROM events
-      WHERE topic_id = ? AND event_type = 'request' AND request_id = ?
-      ORDER BY seq DESC LIMIT 1
-    `).get(topicId, requestId) as SqlRow | undefined
+    const row = this.stmt("SELECT seq, topic_id, time, data_json FROM events WHERE topic_id = ? AND event_type = 'request' AND request_id = ? ORDER BY seq DESC LIMIT 1").get(topicId, requestId) as SqlRow | undefined
     return row ? mapEventEntry(row) : undefined
   }
-
   listRecentTopicMessages(topicId: string, limit: number): Entry[] {
-    const rows = this.stmt(`
-      SELECT seq, topic_id, time, data_json FROM events
-      WHERE topic_id = ? AND event_type IN ('user', 'answer')
-      ORDER BY seq DESC LIMIT ?
-    `).all(topicId, limit) as SqlRow[]
-    return rows.reverse().map(mapEventEntry)
+    return (this.stmt("SELECT seq, topic_id, time, data_json FROM events WHERE topic_id = ? AND event_type IN ('user', 'answer') ORDER BY seq DESC LIMIT ?").all(topicId, limit) as SqlRow[]).reverse().map(mapEventEntry)
   }
-
   listEndEventsAfter(afterSeq: number): Entry[] {
-    const rows = this.stmt(`
-      SELECT seq, topic_id, time, data_json FROM events
-      WHERE seq > ? AND event_type = 'end'
-      ORDER BY seq
-    `).all(afterSeq) as SqlRow[]
-    return rows.map(mapEventEntry)
+    return (this.stmt("SELECT seq, topic_id, time, data_json FROM events WHERE seq > ? AND event_type = 'end' ORDER BY seq").all(afterSeq) as SqlRow[]).map(mapEventEntry)
   }
-
   listImEventsAfter(afterSeq: number): Entry[] {
-    const rows = this.stmt(`
-      SELECT seq, topic_id, time, data_json FROM events
-      WHERE seq > ? AND event_id LIKE 'we%-%'
-      ORDER BY seq
-    `).all(afterSeq) as SqlRow[]
-    return rows.map(mapEventEntry)
+    return (this.stmt("SELECT seq, topic_id, time, data_json FROM events WHERE seq > ? AND event_id LIKE 'we%-%' ORDER BY seq").all(afterSeq) as SqlRow[]).map(mapEventEntry)
   }
-
   findTopicAnswerById(topicId: string, eventId: string): Entry | undefined {
-    const row = this.stmt(`
-      SELECT seq, topic_id, time, data_json FROM events
-      WHERE topic_id = ? AND event_type = 'answer' AND event_id = ?
-      ORDER BY seq DESC LIMIT 1
-    `).get(topicId, eventId) as SqlRow | undefined
+    const row = this.stmt("SELECT seq, topic_id, time, data_json FROM events WHERE topic_id = ? AND event_type = 'answer' AND event_id = ? ORDER BY seq DESC LIMIT 1").get(topicId, eventId) as SqlRow | undefined
     return row ? mapEventEntry(row) : undefined
   }
-
   searchEvents(term: string, limit = 100): Entry[] {
-    const query = term.trim()
-    if (!query) return []
-    const tokens = [...new Set(query.split(/\s+/).filter(Boolean))].slice(0, 16)
+    const tokens = [...new Set(term.trim().split(/\s+/).filter(Boolean))].slice(0, 16)
     if (!tokens.length) return []
     const ftsTokens = tokens.filter((t) => [...t].length >= 3)
     const shortTokens = tokens.filter((t) => [...t].length < 3)
@@ -611,1440 +358,625 @@ export class Store extends SqliteBase {
     if (ftsTokens.length) {
       const matchExpr = ftsTokens.map((t) => `"${t.replaceAll('"', '""')}"`).join(' AND ')
       const extraWhere = shortTokens.map(() => ' AND instr(lower(e.text_body), lower(?)) > 0').join('')
-      rows = this.stmt(`
-        SELECT e.seq, e.topic_id, e.time, e.data_json
-        FROM events_fts f
-        JOIN events e ON e.seq = f.rowid
-        WHERE events_fts MATCH ?${extraWhere}
-        ORDER BY e.seq DESC LIMIT ?
-      `).all(matchExpr, ...shortTokens, limit) as SqlRow[]
+      rows = this.stmt(`SELECT e.seq, e.topic_id, e.time, e.data_json FROM events_fts f JOIN events e ON e.seq = f.rowid WHERE events_fts MATCH ?${extraWhere} ORDER BY e.seq DESC LIMIT ?`).all(matchExpr, ...shortTokens, limit) as SqlRow[]
     } else {
       const filters = shortTokens.map(() => 'instr(lower(text_body), lower(?)) > 0').join(' AND ')
-      rows = this.stmt(`
-        SELECT seq, topic_id, time, data_json FROM events
-        WHERE event_type IN ('user', 'answer') AND text_body IS NOT NULL AND ${filters}
-        ORDER BY seq DESC LIMIT ?
-      `).all(...shortTokens, limit) as SqlRow[]
+      rows = this.stmt(`SELECT seq, topic_id, time, data_json FROM events WHERE event_type IN ('user', 'answer') AND text_body IS NOT NULL AND ${filters} ORDER BY seq DESC LIMIT ?`).all(...shortTokens, limit) as SqlRow[]
     }
     return rows.map(mapEventEntry)
   }
 
   // --- Receipts, Outbox, Inflight, Pending Requests ---
 
-  getReceipt(id: string): ReceiptRecord | undefined {
-    const row = this.stmt('SELECT * FROM receipts WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapReceipt(row) : undefined
-  }
+  getReceipt(id: string): ReceiptRecord | undefined { return this.selectOne('receipts', 'id', id, mapReceipt) }
+  needReceipt(id: string): ReceiptRecord { return this.needRow(this.getReceipt(id)) }
+  putReceipt(r: ReceiptRecord): ReceiptRecord { this.upsert('receipts', ['id', 'topic_id', 'digest', 'state', 'at'], [r.id, r.topic, r.digest ?? null, r.state, r.at]); return r }
+  listReceipts(topicId?: string): ReceiptRecord[] { return this.selectList('receipts', mapReceipt, 'topic_id', topicId) }
+  listRecentReceipts(limit = 200): ReceiptRecord[] { return (this.stmt('SELECT * FROM receipts ORDER BY rowid DESC LIMIT ?').all(limit) as SqlRow[]).map(mapReceipt) }
 
-  needReceipt(id: string): ReceiptRecord {
-    return this.needRow(this.getReceipt(id))
-  }
-
-  putReceipt(r: ReceiptRecord): ReceiptRecord {
-    this.stmt(`
-      INSERT INTO receipts (id, topic_id, digest, state, at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        topic_id = excluded.topic_id,
-        digest = excluded.digest,
-        state = excluded.state,
-        at = excluded.at
-    `).run(r.id, r.topic, r.digest ?? null, r.state, r.at)
-    return r
-  }
-
-  listReceipts(topicId?: string): ReceiptRecord[] {
-    const rows = (
-      topicId === undefined
-        ? this.stmt('SELECT * FROM receipts ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM receipts WHERE topic_id = ? ORDER BY rowid').all(topicId)
-    ) as SqlRow[]
-    return rows.map(mapReceipt)
-  }
-
-  listRecentReceipts(limit = 200): ReceiptRecord[] {
-    return (this.stmt('SELECT * FROM receipts ORDER BY rowid DESC LIMIT ?').all(limit) as SqlRow[]).map(mapReceipt)
-  }
-
-  getOutbox(id: string): Job | undefined {
-    const row = this.stmt('SELECT job_json FROM outbox WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? parseJson<Job>(row.job_json) : undefined
-  }
-
-  putOutbox(job: Job): Job {
-    this.stmt(`
-      INSERT INTO outbox (id, node_id, topic_id, op, job_json)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        node_id = excluded.node_id,
-        topic_id = excluded.topic_id,
-        op = excluded.op,
-        job_json = excluded.job_json
-    `).run(job.id, job.topic.node, job.topic.id, job.command.op, JSON.stringify(job))
-    return job
-  }
-
+  getOutbox(id: string): Job | undefined { const r = this.stmt('SELECT job_json FROM outbox WHERE id = ?').get(id) as SqlRow | undefined; return r ? parseJson<Job>(r.job_json) : undefined }
+  putOutbox(job: Job): Job { this.upsert('outbox', ['id', 'node_id', 'topic_id', 'op', 'job_json'], [job.id, job.topic.node, job.topic.id, job.command.op, JSON.stringify(job)]); return job }
   listOutbox(nodeId?: string): Job[] {
-    const rows = (
-      nodeId === undefined
-        ? this.stmt('SELECT job_json FROM outbox ORDER BY rowid').all()
-        : this.stmt('SELECT job_json FROM outbox WHERE node_id = ? ORDER BY rowid').all(nodeId)
-    ) as SqlRow[]
+    const rows = (nodeId === undefined ? this.stmt('SELECT job_json FROM outbox ORDER BY rowid').all() : this.stmt('SELECT job_json FROM outbox WHERE node_id = ? ORDER BY rowid').all(nodeId)) as SqlRow[]
     return rows.map((row) => parseJson<Job>(row.job_json))
   }
+  removeOutbox(id: string): void { this.stmt('DELETE FROM outbox WHERE id = ?').run(id) }
+  countOutbox(): number { return Number((this.stmt('SELECT COUNT(*) AS n FROM outbox').get() as SqlRow).n) }
 
-  removeOutbox(id: string): void {
-    this.stmt('DELETE FROM outbox WHERE id = ?').run(id)
-  }
-
-  countOutbox(): number {
-    return Number((this.stmt('SELECT COUNT(*) AS n FROM outbox').get() as SqlRow).n)
-  }
-
-  putInflight(id: string, topicId: string, nodeId: string): void {
-    this.stmt(`
-      INSERT INTO inflight (id, topic_id, node_id) VALUES (?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET topic_id = excluded.topic_id, node_id = excluded.node_id
-    `).run(id, topicId, nodeId)
-  }
-
-  removeInflight(id: string): void {
-    this.stmt('DELETE FROM inflight WHERE id = ?').run(id)
-  }
-
-  countInflight(): number {
-    return Number((this.stmt('SELECT COUNT(*) AS n FROM inflight').get() as SqlRow).n)
-  }
+  putInflight(id: string, topicId: string, nodeId: string): void { this.upsert('inflight', ['id', 'topic_id', 'node_id'], [id, topicId, nodeId]) }
+  removeInflight(id: string): void { this.stmt('DELETE FROM inflight WHERE id = ?').run(id) }
+  countInflight(): number { return Number((this.stmt('SELECT COUNT(*) AS n FROM inflight').get() as SqlRow).n) }
 
   getPendingRequest(topicId: string, requestId: string): PendingRequestRecord | undefined {
-    const row = this.stmt('SELECT * FROM pending_requests WHERE topic_id = ? AND request_id = ?').get(
-      topicId,
-      requestId,
-    ) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined<PendingRequestRecord>({
-      topic: String(row.topic_id),
-      request: String(row.request_id),
-      turn: row.turn_id ?? undefined,
-      choices: parseOptionalJson<string[]>(row.choices_json),
-    })
+    const row = this.stmt('SELECT * FROM pending_requests WHERE topic_id = ? AND request_id = ?').get(topicId, requestId) as SqlRow | undefined
+    return row ? mapPendingRequest(row) : undefined
   }
-
   putPendingRequest(p: PendingRequestRecord): void {
-    this.stmt(`
-      INSERT INTO pending_requests (topic_id, request_id, turn_id, choices_json)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(topic_id, request_id) DO UPDATE SET
-        turn_id = excluded.turn_id,
-        choices_json = excluded.choices_json
-    `).run(p.topic, p.request, p.turn ?? null, p.choices ? JSON.stringify(p.choices) : null)
+    this.upsert('pending_requests', ['topic_id', 'request_id', 'turn_id', 'choices_json'], [p.topic, p.request, p.turn ?? null, p.choices ? JSON.stringify(p.choices) : null], 'topic_id, request_id')
   }
+  listPendingRequests(topicId?: string): PendingRequestRecord[] { return this.selectList('pending_requests', mapPendingRequest, 'topic_id', topicId) }
+  removePendingRequest(topicId: string, requestId: string): void { this.stmt('DELETE FROM pending_requests WHERE topic_id = ? AND request_id = ?').run(topicId, requestId) }
 
-  listPendingRequests(topicId?: string): PendingRequestRecord[] {
-    const rows = (
-      topicId === undefined
-        ? this.stmt('SELECT * FROM pending_requests ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM pending_requests WHERE topic_id = ? ORDER BY rowid').all(topicId)
-    ) as SqlRow[]
-    return rows.map((row) =>
-      stripUndefined<PendingRequestRecord>({
-        topic: String(row.topic_id),
-        request: String(row.request_id),
-        turn: row.turn_id ?? undefined,
-        choices: parseOptionalJson<string[]>(row.choices_json),
-      }),
-    )
-  }
+  // --- Files, Sessions, Scopes, Login Attempts ---
 
-  removePendingRequest(topicId: string, requestId: string): void {
-    this.stmt('DELETE FROM pending_requests WHERE topic_id = ? AND request_id = ?').run(topicId, requestId)
-  }
+  getFile(path: string): StoredFile | undefined { return this.selectOne('files', 'path', path, mapFile) }
+  needFile(path: string): StoredFile { return this.needRow(this.getFile(path)) }
+  putFile(f: StoredFile): StoredFile { this.upsert('files', ['path', 'project_id', 'name', 'size', 'mime'], [f.path, f.project, f.name, f.size, f.mime ?? null], 'path'); return f }
+  removeFile(path: string): boolean { return Number(this.stmt('DELETE FROM files WHERE path = ?').run(path).changes) > 0 }
+  listFiles(projectId?: string): StoredFile[] { return this.selectList('files', mapFile, 'project_id', projectId) }
 
-  // --- Files, Browser Sessions, Scopes, Login Attempts ---
+  getSession(id: string): BrowserSessionRecord | undefined { return this.selectOne('browser_sessions', 'id', id, mapSession) }
+  putSession(id: string, expires: number, device: string): void { this.upsert('browser_sessions', ['id', 'expires', 'device'], [id, expires, device]) }
+  removeSession(id: string): void { this.stmt('DELETE FROM browser_sessions WHERE id = ?').run(id) }
+  listActiveSessions(now: number): BrowserSessionRecord[] { return (this.stmt('SELECT * FROM browser_sessions WHERE expires > ? ORDER BY rowid').all(now) as SqlRow[]).map(mapSession) }
 
-  getFile(path: string): StoredFile | undefined {
-    const row = this.stmt('SELECT * FROM files WHERE path = ?').get(path) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined<StoredFile>({
-      path: String(row.path),
-      project: String(row.project_id),
-      name: String(row.name),
-      size: Number(row.size),
-      mime: row.mime ?? undefined,
-    })
-  }
+  getScope(tokenHash: string): ScopeRecord | undefined { return this.selectOne('scopes', 'token_hash', tokenHash, mapScope) }
+  putScope(r: ScopeRecord): void { this.upsert('scopes', ['token_hash', 'project_id', 'topic_id', 'node_id', 'actor'], [r.tokenHash, r.projectId, r.topicId ?? null, r.nodeId ?? null, r.actor ?? null], 'token_hash') }
+  listScopesByProject(projectId: string): ScopeRecord[] { return this.selectList('scopes', mapScope, 'project_id', projectId) }
+  deleteScopesByProject(projectId: string): void { this.stmt('DELETE FROM scopes WHERE project_id = ?').run(projectId) }
 
-  needFile(path: string): StoredFile {
-    return this.needRow(this.getFile(path))
-  }
-
-  putFile(file: StoredFile): StoredFile {
-    this.stmt(`
-      INSERT INTO files (path, project_id, name, size, mime) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(path) DO UPDATE SET
-        project_id = excluded.project_id,
-        name = excluded.name,
-        size = excluded.size,
-        mime = excluded.mime
-    `).run(file.path, file.project, file.name, file.size, file.mime ?? null)
-    return file
-  }
-
-  removeFile(path: string): boolean {
-    const res = this.stmt('DELETE FROM files WHERE path = ?').run(path)
-    return Number(res.changes) > 0
-  }
-
-  listFiles(projectId?: string): StoredFile[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM files ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM files WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map((row) =>
-      stripUndefined<StoredFile>({
-        path: String(row.path),
-        project: String(row.project_id),
-        name: String(row.name),
-        size: Number(row.size),
-        mime: row.mime ?? undefined,
-      }),
-    )
-  }
-
-  getSession(id: string): BrowserSessionRecord | undefined {
-    const row = this.stmt('SELECT * FROM browser_sessions WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? { id: String(row.id), expires: Number(row.expires), device: String(row.device) } : undefined
-  }
-
-  putSession(id: string, expires: number, device: string): void {
-    this.stmt(`
-      INSERT INTO browser_sessions (id, expires, device) VALUES (?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET expires = excluded.expires, device = excluded.device
-    `).run(id, expires, device)
-  }
-
-  removeSession(id: string): void {
-    this.stmt('DELETE FROM browser_sessions WHERE id = ?').run(id)
-  }
-
-  listActiveSessions(now: number): BrowserSessionRecord[] {
-    return (this.stmt('SELECT * FROM browser_sessions WHERE expires > ? ORDER BY rowid').all(now) as SqlRow[]).map(
-      (row) => ({ id: String(row.id), expires: Number(row.expires), device: String(row.device) }),
-    )
-  }
-
-  getScope(tokenHash: string): ScopeRecord | undefined {
-    const row = this.stmt('SELECT * FROM scopes WHERE token_hash = ?').get(tokenHash) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined<ScopeRecord>({
-      tokenHash: String(row.token_hash),
-      projectId: String(row.project_id),
-      topicId: row.topic_id ?? undefined,
-      nodeId: row.node_id ?? undefined,
-      actor: row.actor ?? undefined,
-    })
-  }
-
-  putScope(row: ScopeRecord): void {
-    this.stmt(`
-      INSERT INTO scopes (token_hash, project_id, topic_id, node_id, actor)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(token_hash) DO UPDATE SET
-        project_id = excluded.project_id,
-        topic_id = excluded.topic_id,
-        node_id = excluded.node_id,
-        actor = excluded.actor
-    `).run(row.tokenHash, row.projectId, row.topicId ?? null, row.nodeId ?? null, row.actor ?? null)
-  }
-
-  listScopesByProject(projectId: string): ScopeRecord[] {
-    return (this.stmt('SELECT * FROM scopes WHERE project_id = ? ORDER BY rowid').all(projectId) as SqlRow[]).map(
-      (row) =>
-        stripUndefined<ScopeRecord>({
-          tokenHash: String(row.token_hash),
-          projectId: String(row.project_id),
-          topicId: row.topic_id ?? undefined,
-          nodeId: row.node_id ?? undefined,
-          actor: row.actor ?? undefined,
-        }),
-    )
-  }
-
-  deleteScopesByProject(projectId: string): void {
-    this.stmt('DELETE FROM scopes WHERE project_id = ?').run(projectId)
-  }
-
-  putLoginAttempt(id: string, node: string, browser: string): void {
-    this.stmt(`
-      INSERT INTO login_attempts (id, node_id, browser_id) VALUES (?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET node_id = excluded.node_id, browser_id = excluded.browser_id
-    `).run(id, node, browser)
-  }
-
+  putLoginAttempt(id: string, node: string, browser: string): void { this.upsert('login_attempts', ['id', 'node_id', 'browser_id'], [id, node, browser]) }
   needLoginAttempt(id: string): LoginAttemptRecord {
-    const row = this.stmt('SELECT * FROM login_attempts WHERE id = ?').get(id) as SqlRow | undefined
-    const found = this.needRow(row)
-    return { id: String(found.id), node: String(found.node_id), browser: String(found.browser_id) }
+    const f = this.needRow(this.stmt('SELECT * FROM login_attempts WHERE id = ?').get(id) as SqlRow | undefined)
+    return { id: String(f.id), node: String(f.node_id), browser: String(f.browser_id) }
   }
 
   // --- Work Items, Schedule Rules & Fires ---
 
-  getWork<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM work_items WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapWorkItem<T>(row) : undefined
-  }
-
-  needWork<T>(id: string): T {
-    return this.needRow(this.getWork<T>(id))
-  }
-
-  putWork<T extends { id: string; project: string; topic?: string; name: string; state: string; version: number; at: number; holder?: string; notes: unknown[] }>(
-    w: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO work_items (id, project_id, topic_id, name, state, version, at, holder, notes_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        topic_id = excluded.topic_id,
-        name = excluded.name,
-        state = excluded.state,
-        version = excluded.version,
-        at = excluded.at,
-        holder = excluded.holder,
-        notes_json = excluded.notes_json
-    `).run(
-      w.id,
-      w.project,
-      w.topic ?? null,
-      w.name,
-      w.state,
-      w.version,
-      w.at,
-      w.holder ?? null,
-      JSON.stringify(w.notes),
-    )
+  getWork<T>(id: string): T | undefined { return this.selectOne('work_items', 'id', id, (r) => mapWorkItem<T>(r)) }
+  needWork<T>(id: string): T { return this.needRow(this.getWork<T>(id)) }
+  listWork<T>(projectId?: string): T[] { return this.selectList('work_items', (r) => mapWorkItem<T>(r), 'project_id', projectId) }
+  putWork<T extends { id: string; project: string; topic?: string; name: string; state: string; version: number; at: number; holder?: string; notes: unknown[] }>(w: T): T {
+    this.upsert('work_items', ['id', 'project_id', 'topic_id', 'name', 'state', 'version', 'at', 'holder', 'notes_json'], [w.id, w.project, w.topic ?? null, w.name, w.state, w.version, w.at, w.holder ?? null, JSON.stringify(w.notes)])
     return w
   }
 
-  listWork<T>(projectId?: string): T[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM work_items ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM work_items WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map((row) => mapWorkItem<T>(row))
-  }
-
-  getRule<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM schedule_rules WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapRule<T>(row) : undefined
-  }
-
-  needRule<T>(id: string): T {
-    return this.needRow(this.getRule<T>(id))
-  }
-
-  putRule<T extends { id: string; project: string; work?: string; topic?: string; title: string; text: string; mode?: string; binding: string; next: number | null; cron?: string; tz: string; missed: string; enabled: boolean; error?: string }>(
-    r: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO schedule_rules (
-        id, project_id, work_id, topic_id, title, text, mode, binding,
-        next_at, cron, tz, missed, enabled, error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        work_id = excluded.work_id,
-        topic_id = excluded.topic_id,
-        title = excluded.title,
-        text = excluded.text,
-        mode = excluded.mode,
-        binding = excluded.binding,
-        next_at = excluded.next_at,
-        cron = excluded.cron,
-        tz = excluded.tz,
-        missed = excluded.missed,
-        enabled = excluded.enabled,
-        error = excluded.error
-    `).run(
-      r.id,
-      r.project,
-      r.work ?? null,
-      r.topic ?? null,
-      r.title,
-      r.text,
-      r.mode ?? null,
-      r.binding,
-      r.next,
-      r.cron ?? null,
-      r.tz,
-      r.missed,
-      r.enabled ? 1 : 0,
-      r.error ?? null,
-    )
+  getRule<T>(id: string): T | undefined { return this.selectOne('schedule_rules', 'id', id, (r) => mapRule<T>(r)) }
+  needRule<T>(id: string): T { return this.needRow(this.getRule<T>(id)) }
+  listRules<T>(projectId?: string): T[] { return this.selectList('schedule_rules', (r) => mapRule<T>(r), 'project_id', projectId) }
+  listDueRules<T>(now: number): T[] { return (this.stmt('SELECT * FROM schedule_rules WHERE enabled = 1 AND next_at IS NOT NULL AND next_at <= ? ORDER BY rowid').all(now) as SqlRow[]).map((r) => mapRule<T>(r)) }
+  removeRule(id: string): void { this.stmt('DELETE FROM schedule_rules WHERE id = ?').run(id) }
+  putRule<T extends { id: string; project: string; work?: string; topic?: string; title: string; text: string; mode?: string; binding: string; next: number | null; cron?: string; tz: string; missed: string; enabled: boolean; error?: string }>(r: T): T {
+    this.upsert('schedule_rules', ['id', 'project_id', 'work_id', 'topic_id', 'title', 'text', 'mode', 'binding', 'next_at', 'cron', 'tz', 'missed', 'enabled', 'error'], [r.id, r.project, r.work ?? null, r.topic ?? null, r.title, r.text, r.mode ?? null, r.binding, r.next, r.cron ?? null, r.tz, r.missed, r.enabled ? 1 : 0, r.error ?? null])
     return r
   }
 
-  listRules<T>(projectId?: string): T[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM schedule_rules ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM schedule_rules WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map((row) => mapRule<T>(row))
-  }
-
-  listDueRules<T>(now: number): T[] {
-    const rows = this.stmt(
-      'SELECT * FROM schedule_rules WHERE enabled = 1 AND next_at IS NOT NULL AND next_at <= ? ORDER BY rowid',
-    ).all(now) as SqlRow[]
-    return rows.map((row) => mapRule<T>(row))
-  }
-
-  removeRule(id: string): void {
-    this.stmt('DELETE FROM schedule_rules WHERE id = ?').run(id)
-  }
-
-  getFire<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM schedule_fires WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapFire<T>(row) : undefined
-  }
-
-  putFire<T extends { id: string; rule: string; project: string; topic?: string; at: number; status: string; result?: string }>(
-    f: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO schedule_fires (id, rule_id, project_id, topic_id, at, status, result)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        rule_id = excluded.rule_id,
-        project_id = excluded.project_id,
-        topic_id = excluded.topic_id,
-        at = excluded.at,
-        status = excluded.status,
-        result = excluded.result
-    `).run(f.id, f.rule, f.project, f.topic ?? null, f.at, f.status, f.result ?? null)
+  getFire<T>(id: string): T | undefined { return this.selectOne('schedule_fires', 'id', id, (r) => mapFire<T>(r)) }
+  listFires<T>(projectId?: string): T[] { return this.selectList('schedule_fires', (r) => mapFire<T>(r), 'project_id', projectId) }
+  putFire<T extends { id: string; rule: string; project: string; topic?: string; at: number; status: string; result?: string }>(f: T): T {
+    this.upsert('schedule_fires', ['id', 'rule_id', 'project_id', 'topic_id', 'at', 'status', 'result'], [f.id, f.rule, f.project, f.topic ?? null, f.at, f.status, f.result ?? null])
     return f
   }
 
-  listFires<T>(projectId?: string): T[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM schedule_fires ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM schedule_fires WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map((row) => mapFire<T>(row))
-  }
+  // --- Proposals, Mail, Accounts, Usage, Operations ---
 
-  // --- Proposals & Mail ---
-
-  needProposal<T>(id: string): T {
-    const row = this.stmt('SELECT * FROM proposals WHERE id = ?').get(id) as SqlRow | undefined
-    return mapProposal<T>(this.needRow(row))
-  }
-
-  putProposal<T extends { id: string; project: string; actor: string; origin: string; at: number; state: string; action: string; reason: string; key?: string; params: Record<string, any>; base: string }>(
-    p: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO proposals (
-        id, project_id, actor, origin, at, state, action, reason, idempotency_key, params_json, base_snapshot
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        actor = excluded.actor,
-        origin = excluded.origin,
-        at = excluded.at,
-        state = excluded.state,
-        action = excluded.action,
-        reason = excluded.reason,
-        idempotency_key = excluded.idempotency_key,
-        params_json = excluded.params_json,
-        base_snapshot = excluded.base_snapshot
-    `).run(
-      p.id,
-      p.project,
-      p.actor,
-      p.origin,
-      p.at,
-      p.state,
-      p.action,
-      p.reason,
-      p.key ?? null,
-      JSON.stringify(p.params),
-      p.base,
-    )
+  needProposal<T>(id: string): T { return this.needRow(this.selectOne('proposals', 'id', id, (r) => mapProposal<T>(r))) }
+  listProposals<T>(projectId?: string): T[] { return this.selectList('proposals', (r) => mapProposal<T>(r), 'project_id', projectId) }
+  listPendingProposals<T>(): T[] { return (this.stmt("SELECT * FROM proposals WHERE state = 'pending' ORDER BY rowid DESC").all() as SqlRow[]).map((r) => mapProposal<T>(r)) }
+  putProposal<T extends { id: string; project: string; actor: string; origin: string; at: number; state: string; action: string; reason: string; key?: string; params: Record<string, any>; base: string }>(p: T): T {
+    this.upsert('proposals', ['id', 'project_id', 'actor', 'origin', 'at', 'state', 'action', 'reason', 'idempotency_key', 'params_json', 'base_snapshot'], [p.id, p.project, p.actor, p.origin, p.at, p.state, p.action, p.reason, p.key ?? null, JSON.stringify(p.params), p.base])
     return p
   }
 
-  listProposals<T>(projectId?: string): T[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM proposals ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM proposals WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map((row) => mapProposal<T>(row))
-  }
+  putMail(m: MailRecord): MailRecord { this.upsert('mail_messages', ['id', 'from_project_id', 'to_project_id', 'text', 'at'], [m.id, m.from, m.to, m.text, m.at]); return m }
+  listMail(toProjectId?: string): MailRecord[] { return this.selectList('mail_messages', mapMail, 'to_project_id', toProjectId) }
+  listRecentMail(limit = 100): MailRecord[] { return (this.stmt('SELECT * FROM mail_messages ORDER BY rowid DESC LIMIT ?').all(limit) as SqlRow[]).map(mapMail) }
 
-  listPendingProposals<T>(): T[] {
-    return (this.stmt("SELECT * FROM proposals WHERE state = 'pending' ORDER BY rowid DESC").all() as SqlRow[]).map(
-      (row) => mapProposal<T>(row),
-    )
-  }
-
-  putMail(m: MailRecord): MailRecord {
-    this.stmt(`
-      INSERT INTO mail_messages (id, from_project_id, to_project_id, text, at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        from_project_id = excluded.from_project_id,
-        to_project_id = excluded.to_project_id,
-        text = excluded.text,
-        at = excluded.at
-    `).run(m.id, m.from, m.to, m.text, m.at)
-    return m
-  }
-
-  listMail(toProjectId?: string): MailRecord[] {
-    const rows = (
-      toProjectId === undefined
-        ? this.stmt('SELECT * FROM mail_messages ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM mail_messages WHERE to_project_id = ? ORDER BY rowid').all(toProjectId)
-    ) as SqlRow[]
-    return rows.map((row) => ({
-      id: String(row.id),
-      from: String(row.from_project_id),
-      to: String(row.to_project_id),
-      text: String(row.text),
-      at: Number(row.at),
-    }))
-  }
-
-  listRecentMail(limit = 100): MailRecord[] {
-    return (this.stmt('SELECT * FROM mail_messages ORDER BY rowid DESC LIMIT ?').all(limit) as SqlRow[]).map(
-      (row) => ({
-        id: String(row.id),
-        from: String(row.from_project_id),
-        to: String(row.to_project_id),
-        text: String(row.text),
-        at: Number(row.at),
-      }),
-    )
-  }
-
-  // --- Accounts & Usage ---
-
-  getAccountRegistration<T>(key: string): T | undefined {
-    const row = this.stmt("SELECT data_json FROM accounts WHERE id = ? AND kind = 'registration'").get(key) as
-      | SqlRow
-      | undefined
-    return row ? parseJson<T>(row.data_json) : undefined
-  }
-
-  putAccountRegistration<T extends { adapter: string; identity: string; name: string; nodes: string[]; updated: number }>(
-    key: string,
-    reg: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO accounts (id, kind, adapter, identity, name, nodes_json, updated, data_json)
-      VALUES (?, 'registration', ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        kind = excluded.kind,
-        adapter = excluded.adapter,
-        identity = excluded.identity,
-        name = excluded.name,
-        nodes_json = excluded.nodes_json,
-        updated = excluded.updated,
-        data_json = excluded.data_json
-    `).run(
-      key,
-      reg.adapter,
-      reg.identity,
-      reg.name,
-      JSON.stringify(reg.nodes),
-      String(reg.updated),
-      JSON.stringify(reg),
-    )
+  getAccountRegistration<T>(key: string): T | undefined { const r = this.stmt("SELECT data_json FROM accounts WHERE id = ? AND kind = 'registration'").get(key) as SqlRow | undefined; return r ? parseJson<T>(r.data_json) : undefined }
+  removeAccountRegistration(key: string): void { this.stmt("DELETE FROM accounts WHERE id = ? AND kind = 'registration'").run(key) }
+  listAccountRegistrations<T>(): T[] { return (this.stmt("SELECT data_json FROM accounts WHERE kind = 'registration' ORDER BY rowid").all() as SqlRow[]).map((r) => parseJson<T>(r.data_json)) }
+  putAccountRegistration<T extends { adapter: string; identity: string; name: string; nodes: string[]; updated: number }>(key: string, reg: T): T {
+    this.upsert('accounts', ['id', 'kind', 'adapter', 'identity', 'name', 'nodes_json', 'updated', 'data_json'], [key, 'registration', reg.adapter, reg.identity, reg.name, JSON.stringify(reg.nodes), String(reg.updated), JSON.stringify(reg)])
     return reg
   }
-
-  removeAccountRegistration(key: string): void {
-    this.stmt("DELETE FROM accounts WHERE id = ? AND kind = 'registration'").run(key)
-  }
-
-  listAccountRegistrations<T>(): T[] {
-    return (
-      this.stmt("SELECT data_json FROM accounts WHERE kind = 'registration' ORDER BY rowid").all() as SqlRow[]
-    ).map((row) => parseJson<T>(row.data_json))
-  }
-
+  listImportedAccounts<T>(): T[] { return (this.stmt("SELECT data_json FROM accounts WHERE kind = 'imported' ORDER BY rowid").all() as SqlRow[]).map((r) => parseJson<T>(r.data_json)) }
   putImportedAccount<T extends { id: string; adapter: string; name: string; updated: string }>(acc: T): T {
-    this.stmt(`
-      INSERT INTO accounts (id, kind, adapter, identity, name, nodes_json, updated, data_json)
-      VALUES (?, 'imported', ?, NULL, ?, NULL, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        kind = excluded.kind,
-        adapter = excluded.adapter,
-        name = excluded.name,
-        updated = excluded.updated,
-        data_json = excluded.data_json
-    `).run(acc.id, acc.adapter, acc.name, acc.updated, JSON.stringify(acc))
+    this.upsert('accounts', ['id', 'kind', 'adapter', 'identity', 'name', 'nodes_json', 'updated', 'data_json'], [acc.id, 'imported', acc.adapter, null, acc.name, null, acc.updated, JSON.stringify(acc)])
     return acc
   }
 
-  listImportedAccounts<T>(): T[] {
-    return (
-      this.stmt("SELECT data_json FROM accounts WHERE kind = 'imported' ORDER BY rowid").all() as SqlRow[]
-    ).map((row) => parseJson<T>(row.data_json))
-  }
-
-  getAccountUsage<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM account_usage WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapUsage<T>(row) : undefined
-  }
-
-  putAccountUsage<T extends { node: string; driver: string; project: string; turns: number; billed: number; input: number; output: number; cached: number; written: number; cost: number; priced: number; duration: number; durations: number; failed: number }>(
-    id: string,
-    u: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO account_usage (
-        id, project_id, node_id, driver_id, turns, billed,
-        input_tokens, output_tokens, cached_tokens, written_tokens,
-        cost, priced, duration_ms, durations, failed
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        node_id = excluded.node_id,
-        driver_id = excluded.driver_id,
-        turns = excluded.turns,
-        billed = excluded.billed,
-        input_tokens = excluded.input_tokens,
-        output_tokens = excluded.output_tokens,
-        cached_tokens = excluded.cached_tokens,
-        written_tokens = excluded.written_tokens,
-        cost = excluded.cost,
-        priced = excluded.priced,
-        duration_ms = excluded.duration_ms,
-        durations = excluded.durations,
-        failed = excluded.failed
-    `).run(
-      id,
-      u.project,
-      u.node,
-      u.driver,
-      u.turns,
-      u.billed,
-      u.input,
-      u.output,
-      u.cached,
-      u.written,
-      u.cost,
-      u.priced,
-      u.duration,
-      u.durations,
-      u.failed,
-    )
+  getAccountUsage<T>(id: string): T | undefined { return this.selectOne('account_usage', 'id', id, (r) => mapUsage<T>(r)) }
+  listAccountUsage<T>(): T[] { return this.selectList('account_usage', (r) => mapUsage<T>(r)) }
+  putAccountUsage<T extends { node: string; driver: string; project: string; turns: number; billed: number; input: number; output: number; cached: number; written: number; cost: number; priced: number; duration: number; durations: number; failed: number }>(id: string, u: T): T {
+    this.upsert('account_usage', ['id', 'project_id', 'node_id', 'driver_id', 'turns', 'billed', 'input_tokens', 'output_tokens', 'cached_tokens', 'written_tokens', 'cost', 'priced', 'duration_ms', 'durations', 'failed'], [id, u.project, u.node, u.driver, u.turns, u.billed, u.input, u.output, u.cached, u.written, u.cost, u.priced, u.duration, u.durations, u.failed])
     return u
   }
 
-  listAccountUsage<T>(): T[] {
-    return (this.stmt('SELECT * FROM account_usage ORDER BY rowid').all() as SqlRow[]).map((row) => mapUsage<T>(row))
-  }
-
-  // --- Operations ---
-
-  needOperation<T>(id: string): T {
-    const row = this.stmt('SELECT * FROM operations WHERE id = ?').get(id) as SqlRow | undefined
-    return mapOperation<T>(this.needRow(row))
-  }
-
-  putOperation<T extends { id: string; project: string; origin: { actor: string }; request_id: string; action: unknown; state: string; at: number; decided?: number; result?: unknown }>(
-    op: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO operations (
-        id, project_id, request_id, actor, origin_json, action_json, state, at, decided, result_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        request_id = excluded.request_id,
-        actor = excluded.actor,
-        origin_json = excluded.origin_json,
-        action_json = excluded.action_json,
-        state = excluded.state,
-        at = excluded.at,
-        decided = excluded.decided,
-        result_json = excluded.result_json
-    `).run(
-      op.id,
-      op.project,
-      op.request_id,
-      op.origin.actor,
-      JSON.stringify(op.origin),
-      JSON.stringify(op.action),
-      op.state,
-      op.at,
-      op.decided ?? null,
-      op.result !== undefined ? JSON.stringify(op.result) : null,
-    )
+  needOperation<T>(id: string): T { return this.needRow(this.selectOne('operations', 'id', id, (r) => mapOperation<T>(r))) }
+  listOperations<T>(projectId?: string): T[] { return this.selectList('operations', (r) => mapOperation<T>(r), 'project_id', projectId) }
+  listRecentOperations<T>(limit = 100): T[] { return (this.stmt("SELECT * FROM operations ORDER BY (state = 'pending') DESC, rowid DESC LIMIT ?").all(limit) as SqlRow[]).map((r) => mapOperation<T>(r)) }
+  countRunningOperations(): number { return Number((this.stmt("SELECT COUNT(*) AS n FROM operations WHERE state = 'running'").get() as SqlRow).n) }
+  putOperation<T extends { id: string; project: string; origin: { actor: string }; request_id: string; action: unknown; state: string; at: number; decided?: number; result?: unknown }>(op: T): T {
+    this.upsert('operations', ['id', 'project_id', 'request_id', 'actor', 'origin_json', 'action_json', 'state', 'at', 'decided', 'result_json'], [op.id, op.project, op.request_id, op.origin.actor, JSON.stringify(op.origin), JSON.stringify(op.action), op.state, op.at, op.decided ?? null, op.result !== undefined ? JSON.stringify(op.result) : null])
     return op
   }
 
-  listOperations<T>(projectId?: string): T[] {
-    const rows = (
-      projectId === undefined
-        ? this.stmt('SELECT * FROM operations ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM operations WHERE project_id = ? ORDER BY rowid').all(projectId)
-    ) as SqlRow[]
-    return rows.map((row) => mapOperation<T>(row))
-  }
-
-  listRecentOperations<T>(limit = 100): T[] {
-    const rows = this.stmt(
-      "SELECT * FROM operations ORDER BY (state = 'pending') DESC, rowid DESC LIMIT ?",
-    ).all(limit) as SqlRow[]
-    return rows.map((row) => mapOperation<T>(row))
-  }
-
-  countRunningOperations(): number {
-    return Number((this.stmt("SELECT COUNT(*) AS n FROM operations WHERE state = 'running'").get() as SqlRow).n)
-  }
-
-  // --- Captures & Transfers ---
+  // --- Captures, Transfers, Wiki, Skills ---
 
   needCapture<T>(id: string): T {
-    const row = this.stmt('SELECT * FROM captures WHERE id = ?').get(id) as SqlRow | undefined
-    const found = this.needRow(row)
-    return {
-      snapshot: parseJson(found.snapshot_json),
-      scope: String(found.scope_stamp),
-      owner: String(found.owner),
-      expires: Number(found.expires),
-    } as T
+    const f = this.needRow(this.stmt('SELECT * FROM captures WHERE id = ?').get(id) as SqlRow | undefined)
+    return { snapshot: parseJson(f.snapshot_json), scope: String(f.scope_stamp), owner: String(f.owner), expires: Number(f.expires) } as T
   }
-
-  putCapture(id: string, topicId: string, snapshotId: string, data: { snapshot: unknown; scope: string; owner: string; expires: number }): void {
-    this.stmt(`
-      INSERT INTO captures (id, topic_id, snapshot_id, scope_stamp, owner, expires, snapshot_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        topic_id = excluded.topic_id,
-        snapshot_id = excluded.snapshot_id,
-        scope_stamp = excluded.scope_stamp,
-        owner = excluded.owner,
-        expires = excluded.expires,
-        snapshot_json = excluded.snapshot_json
-    `).run(id, topicId, snapshotId, data.scope, data.owner, data.expires, JSON.stringify(data.snapshot))
+  putCapture(id: string, topicId: string, snapshotId: string, d: { snapshot: unknown; scope: string; owner: string; expires: number }): void {
+    this.upsert('captures', ['id', 'topic_id', 'snapshot_id', 'scope_stamp', 'owner', 'expires', 'snapshot_json'], [id, topicId, snapshotId, d.scope, d.owner, d.expires, JSON.stringify(d.snapshot)])
   }
-
-  removeCapture(id: string): void {
-    this.stmt('DELETE FROM captures WHERE id = ?').run(id)
+  removeCapture(id: string): void { this.stmt('DELETE FROM captures WHERE id = ?').run(id) }
+  putTransfer(row: { id: string; project: string; topic: string; snapshotId: string; node: string; cwd: string; state: string; target?: string }): void {
+    this.upsert('transfers', ['id', 'project_id', 'topic_id', 'snapshot_id', 'node_id', 'cwd', 'state', 'target_topic_id'], [row.id, row.project, row.topic, row.snapshotId, row.node, row.cwd, row.state, row.target ?? null])
   }
+  countUnconfirmedTransfers(): number { return Number((this.stmt("SELECT COUNT(*) AS n FROM transfers WHERE state = 'unconfirmed'").get() as SqlRow).n) }
 
-  putTransfer(row: {
-    id: string
-    project: string
-    topic: string
-    snapshotId: string
-    node: string
-    cwd: string
-    state: string
-    target?: string
-  }): void {
-    this.stmt(`
-      INSERT INTO transfers (id, project_id, topic_id, snapshot_id, node_id, cwd, state, target_topic_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        topic_id = excluded.topic_id,
-        snapshot_id = excluded.snapshot_id,
-        node_id = excluded.node_id,
-        cwd = excluded.cwd,
-        state = excluded.state,
-        target_topic_id = excluded.target_topic_id
-    `).run(row.id, row.project, row.topic, row.snapshotId, row.node, row.cwd, row.state, row.target ?? null)
-  }
-
-  countUnconfirmedTransfers(): number {
-    return Number((this.stmt("SELECT COUNT(*) AS n FROM transfers WHERE state = 'unconfirmed'").get() as SqlRow).n)
-  }
-
-  // --- Wiki Vaults ---
-
-  putVault<T extends { id: string; name: string; branch: string; remote?: string; projects: string[]; writePrefixes?: string[] }>(
-    v: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO wiki_vaults (id, name, branch, remote, projects_json, write_prefixes_json)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        branch = excluded.branch,
-        remote = excluded.remote,
-        projects_json = excluded.projects_json,
-        write_prefixes_json = excluded.write_prefixes_json
-    `).run(
-      v.id,
-      v.name,
-      v.branch,
-      v.remote ?? null,
-      JSON.stringify(v.projects),
-      v.writePrefixes !== undefined ? JSON.stringify(v.writePrefixes) : null,
-    )
+  listVaults<T>(): T[] { return this.selectList('wiki_vaults', (r) => mapVault<T>(r)) }
+  putVault<T extends { id: string; name: string; branch: string; remote?: string; projects: string[]; writePrefixes?: string[] }>(v: T): T {
+    this.upsert('wiki_vaults', ['id', 'name', 'branch', 'remote', 'projects_json', 'write_prefixes_json'], [v.id, v.name, v.branch, v.remote ?? null, JSON.stringify(v.projects), v.writePrefixes !== undefined ? JSON.stringify(v.writePrefixes) : null])
     return v
   }
 
-  listVaults<T>(): T[] {
-    return (this.stmt('SELECT * FROM wiki_vaults ORDER BY rowid').all() as SqlRow[]).map((row) => mapVault<T>(row))
-  }
-
-  // --- Skills ---
-
-  getSkillSource<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM skill_sources WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? mapSkillSource<T>(row) : undefined
-  }
-
-  needSkillSource<T>(id: string): T {
-    return this.needRow(this.getSkillSource<T>(id))
-  }
-
-  putSkillSource<T extends { id: string; name: string; remote: string; branch: string; subpath: string; commit: string; updated: number; skills: unknown[] }>(
-    s: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO skill_sources (id, name, remote, branch, subpath, commit_sha, updated, skills_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        remote = excluded.remote,
-        branch = excluded.branch,
-        subpath = excluded.subpath,
-        commit_sha = excluded.commit_sha,
-        updated = excluded.updated,
-        skills_json = excluded.skills_json
-    `).run(s.id, s.name, s.remote, s.branch, s.subpath, s.commit, s.updated, JSON.stringify(s.skills))
+  getSkillSource<T>(id: string): T | undefined { return this.selectOne('skill_sources', 'id', id, (r) => mapSkillSource<T>(r)) }
+  needSkillSource<T>(id: string): T { return this.needRow(this.getSkillSource<T>(id)) }
+  listSkillSources<T>(): T[] { return this.selectList('skill_sources', (r) => mapSkillSource<T>(r)) }
+  removeSkillSource(id: string): void { this.stmt('DELETE FROM skill_sources WHERE id = ?').run(id) }
+  putSkillSource<T extends { id: string; name: string; remote: string; branch: string; subpath: string; commit: string; updated: number; skills: unknown[] }>(s: T): T {
+    this.upsert('skill_sources', ['id', 'name', 'remote', 'branch', 'subpath', 'commit_sha', 'updated', 'skills_json'], [s.id, s.name, s.remote, s.branch, s.subpath, s.commit, s.updated, JSON.stringify(s.skills)])
     return s
   }
-
-  listSkillSources<T>(): T[] {
-    return (this.stmt('SELECT * FROM skill_sources ORDER BY rowid').all() as SqlRow[]).map((row) =>
-      mapSkillSource<T>(row),
-    )
-  }
-
-  removeSkillSource(id: string): void {
-    this.stmt('DELETE FROM skill_sources WHERE id = ?').run(id)
-  }
-
+  listSkillGrants<T>(sourceId?: string): T[] { return this.selectList('skill_grants', (r) => mapSkillGrant<T>(r), 'source_id', sourceId) }
+  removeSkillGrant(id: string): void { this.stmt('DELETE FROM skill_grants WHERE id = ?').run(id) }
   putSkillGrant<T extends { source: string; slug: string; revision: string; machines: string[] }>(id: string, g: T): T {
-    this.stmt(`
-      INSERT INTO skill_grants (id, source_id, slug, revision, machines_json)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        source_id = excluded.source_id,
-        slug = excluded.slug,
-        revision = excluded.revision,
-        machines_json = excluded.machines_json
-    `).run(id, g.source, g.slug, g.revision, JSON.stringify(g.machines))
+    this.upsert('skill_grants', ['id', 'source_id', 'slug', 'revision', 'machines_json'], [id, g.source, g.slug, g.revision, JSON.stringify(g.machines)])
     return g
   }
 
-  listSkillGrants<T>(sourceId?: string): T[] {
-    const rows = (
-      sourceId === undefined
-        ? this.stmt('SELECT * FROM skill_grants ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM skill_grants WHERE source_id = ? ORDER BY rowid').all(sourceId)
-    ) as SqlRow[]
-    return rows.map((row) => mapSkillGrant<T>(row))
-  }
+  // --- IM Tables & Metadata ---
 
-  removeSkillGrant(id: string): void {
-    this.stmt('DELETE FROM skill_grants WHERE id = ?').run(id)
-  }
+  getImChannel<T>(id: string): T | undefined { const r = this.stmt('SELECT data_json FROM im_channels WHERE id = ?').get(id) as SqlRow | undefined; return r ? parseJson<T>(r.data_json) : undefined }
+  needImChannel<T>(id: string): T { return this.needRow(this.getImChannel<T>(id)) }
+  putImChannel<T>(id: string, data: T): T { this.upsert('im_channels', ['id', 'data_json'], [id, JSON.stringify(data)]); return data }
+  removeImChannel(id: string): void { this.stmt('DELETE FROM im_channels WHERE id = ?').run(id) }
 
-  // --- IM Tables ---
-
-  getImChannel<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT data_json FROM im_channels WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? parseJson<T>(row.data_json) : undefined
-  }
-
-  needImChannel<T>(id: string): T {
-    return this.needRow(this.getImChannel<T>(id))
-  }
-
-  putImChannel<T>(id: string, data: T): T {
-    this.stmt(`
-      INSERT INTO im_channels (id, data_json) VALUES (?, ?)
-      ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json
-    `).run(id, JSON.stringify(data))
-    return data
-  }
-
-  removeImChannel(id: string): void {
-    this.stmt('DELETE FROM im_channels WHERE id = ?').run(id)
-  }
-
-  getImBinding<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM im_bindings WHERE id = ?').get(id) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined({
-      id: String(row.id),
-      topic: String(row.topic_id),
-      project: String(row.project_id),
-      bot: String(row.bot),
-      chat: String(row.chat),
-      actor: String(row.actor),
-      group: Boolean(row.is_group),
-      channel: row.channel ?? undefined,
-    }) as T
-  }
-
-  needImBinding<T>(id: string): T {
-    return this.needRow(this.getImBinding<T>(id))
-  }
-
-  putImBinding<T extends { id: string; topic: string; project: string; bot: string; chat: string; actor: string; group: boolean; channel?: string }>(
-    b: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO im_bindings (id, topic_id, project_id, bot, chat, actor, is_group, channel)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        topic_id = excluded.topic_id,
-        project_id = excluded.project_id,
-        bot = excluded.bot,
-        chat = excluded.chat,
-        actor = excluded.actor,
-        is_group = excluded.is_group,
-        channel = excluded.channel
-    `).run(b.id, b.topic, b.project, b.bot, b.chat, b.actor, b.group ? 1 : 0, b.channel ?? null)
+  getImBinding<T>(id: string): T | undefined { return this.selectOne('im_bindings', 'id', id, (r) => mapImBinding<T>(r)) }
+  needImBinding<T>(id: string): T { return this.needRow(this.getImBinding<T>(id)) }
+  listImBindings<T>(topicId?: string): T[] { return this.selectList('im_bindings', (r) => mapImBinding<T>(r), 'topic_id', topicId) }
+  removeImBinding(id: string): void { this.stmt('DELETE FROM im_bindings WHERE id = ?').run(id) }
+  putImBinding<T extends { id: string; topic: string; project: string; bot: string; chat: string; actor: string; group: boolean; channel?: string }>(b: T): T {
+    this.upsert('im_bindings', ['id', 'topic_id', 'project_id', 'bot', 'chat', 'actor', 'is_group', 'channel'], [b.id, b.topic, b.project, b.bot, b.chat, b.actor, b.group ? 1 : 0, b.channel ?? null])
     return b
   }
 
-  listImBindings<T>(topicId?: string): T[] {
-    const rows = (
-      topicId === undefined
-        ? this.stmt('SELECT * FROM im_bindings ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM im_bindings WHERE topic_id = ? ORDER BY rowid').all(topicId)
-    ) as SqlRow[]
-    return rows.map(
-      (row) =>
-        stripUndefined({
-          id: String(row.id),
-          topic: String(row.topic_id),
-          project: String(row.project_id),
-          bot: String(row.bot),
-          chat: String(row.chat),
-          actor: String(row.actor),
-          group: Boolean(row.is_group),
-          channel: row.channel ?? undefined,
-        }) as T,
-    )
+  getImSource<T>(id: string): T | undefined { return this.selectOne('im_sources', 'id', id, (r) => mapImSource<T>(r)) }
+  needImSource<T>(id: string): T { return this.needRow(this.getImSource<T>(id)) }
+  listImSources<T>(): T[] { return this.selectList('im_sources', (r) => mapImSource<T>(r)) }
+  removeImSource(id: string): void { this.stmt('DELETE FROM im_sources WHERE id = ?').run(id) }
+  putImSource<T extends { id: string; project: string; topic: string; binding?: string; name: string; kind: string; mode: string; file: string; repo?: string; instruction?: string; reply?: boolean }>(s: T): T {
+    this.upsert('im_sources', ['id', 'project_id', 'topic_id', 'binding_id', 'name', 'kind', 'mode', 'file_path', 'repo', 'instruction', 'reply'], [s.id, s.project, s.topic, s.binding ?? null, s.name, s.kind, s.mode, s.file, s.repo ?? null, s.instruction ?? null, boolToInt(s.reply)])
+    return s
   }
 
-  removeImBinding(id: string): void {
-    this.stmt('DELETE FROM im_bindings WHERE id = ?').run(id)
-  }
-
-  getImSource<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM im_sources WHERE id = ?').get(id) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined({
-      id: String(row.id),
-      project: String(row.project_id),
-      topic: String(row.topic_id),
-      binding: row.binding_id ?? undefined,
-      name: String(row.name),
-      kind: String(row.kind),
-      mode: String(row.mode),
-      file: String(row.file_path),
-      repo: row.repo ?? undefined,
-      instruction: row.instruction ?? undefined,
-      reply: intToBool(row.reply),
-    }) as T
-  }
-
-  needImSource<T>(id: string): T {
-    return this.needRow(this.getImSource<T>(id))
-  }
-
-  putImSource<T extends { id: string; project: string; topic: string; binding?: string; name: string; kind: string; mode: string; file: string; repo?: string; instruction?: string; reply?: boolean }>(
-    src: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO im_sources (
-        id, project_id, topic_id, binding_id, name, kind, mode, file_path, repo, instruction, reply
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        project_id = excluded.project_id,
-        topic_id = excluded.topic_id,
-        binding_id = excluded.binding_id,
-        name = excluded.name,
-        kind = excluded.kind,
-        mode = excluded.mode,
-        file_path = excluded.file_path,
-        repo = excluded.repo,
-        instruction = excluded.instruction,
-        reply = excluded.reply
-    `).run(
-      src.id,
-      src.project,
-      src.topic,
-      src.binding ?? null,
-      src.name,
-      src.kind,
-      src.mode,
-      src.file,
-      src.repo ?? null,
-      src.instruction ?? null,
-      boolToInt(src.reply),
-    )
-    return src
-  }
-
-  listImSources<T>(): T[] {
-    return (this.stmt('SELECT * FROM im_sources ORDER BY rowid').all() as SqlRow[]).map(
-      (row) =>
-        stripUndefined({
-          id: String(row.id),
-          project: String(row.project_id),
-          topic: String(row.topic_id),
-          binding: row.binding_id ?? undefined,
-          name: String(row.name),
-          kind: String(row.kind),
-          mode: String(row.mode),
-          file: String(row.file_path),
-          repo: row.repo ?? undefined,
-          instruction: row.instruction ?? undefined,
-          reply: intToBool(row.reply),
-        }) as T,
-    )
-  }
-
-  removeImSource(id: string): void {
-    this.stmt('DELETE FROM im_sources WHERE id = ?').run(id)
-  }
-
-  getImFire<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM im_fires WHERE id = ?').get(id) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined({
-      id: String(row.id),
-      source: String(row.source_id),
-      project: String(row.project_id),
-      topic: String(row.topic_id),
-      code: row.code ?? undefined,
-      event: String(row.event_id),
-      digest: String(row.digest),
-      at: Number(row.at),
-      run: row.run_id ?? undefined,
-    }) as T
-  }
-
-  needImFire<T>(id: string): T {
-    return this.needRow(this.getImFire<T>(id))
-  }
-
-  putImFire<T extends { id: string; source: string; project: string; topic: string; code?: string; event: string; digest: string; at: number; run?: string }>(
-    f: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO im_fires (id, source_id, project_id, topic_id, code, event_id, digest, at, run_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        source_id = excluded.source_id,
-        project_id = excluded.project_id,
-        topic_id = excluded.topic_id,
-        code = excluded.code,
-        event_id = excluded.event_id,
-        digest = excluded.digest,
-        at = excluded.at,
-        run_id = excluded.run_id
-    `).run(f.id, f.source, f.project, f.topic, f.code ?? null, f.event, f.digest, f.at, f.run ?? null)
+  getImFire<T>(id: string): T | undefined { return this.selectOne('im_fires', 'id', id, (r) => mapImFire<T>(r)) }
+  needImFire<T>(id: string): T { return this.needRow(this.getImFire<T>(id)) }
+  listRecentImFires<T>(limit = 30): T[] { return (this.stmt('SELECT * FROM im_fires ORDER BY rowid DESC LIMIT ?').all(limit) as SqlRow[]).map((r) => mapImFire<T>(r)) }
+  putImFire<T extends { id: string; source: string; project: string; topic: string; code?: string; event: string; digest: string; at: number; run?: string }>(f: T): T {
+    this.upsert('im_fires', ['id', 'source_id', 'project_id', 'topic_id', 'code', 'event_id', 'digest', 'at', 'run_id'], [f.id, f.source, f.project, f.topic, f.code ?? null, f.event, f.digest, f.at, f.run ?? null])
     return f
   }
 
-  listRecentImFires<T>(limit = 30): T[] {
-    return (this.stmt('SELECT * FROM im_fires ORDER BY rowid DESC LIMIT ?').all(limit) as SqlRow[]).map(
-      (row) =>
-        stripUndefined({
-          id: String(row.id),
-          source: String(row.source_id),
-          project: String(row.project_id),
-          topic: String(row.topic_id),
-          code: row.code ?? undefined,
-          event: String(row.event_id),
-          digest: String(row.digest),
-          at: Number(row.at),
-          run: row.run_id ?? undefined,
-        }) as T,
-    )
-  }
-
-  putImOutbox<T extends { id: string; state: string; binding: string; at: number; text: string; reply?: string; code?: string; menu?: string }>(
-    job: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO im_outbox (id, state, binding_id, at, text, reply_id, code, menu_owner)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        state = excluded.state,
-        binding_id = excluded.binding_id,
-        at = excluded.at,
-        text = excluded.text,
-        reply_id = excluded.reply_id,
-        code = excluded.code,
-        menu_owner = excluded.menu_owner
-    `).run(
-      job.id,
-      job.state,
-      job.binding,
-      job.at,
-      job.text,
-      job.reply ?? null,
-      job.code ?? null,
-      job.menu ?? null,
-    )
-    return job
-  }
-
-  listImOutbox<T>(state?: string): T[] {
-    const rows = (
-      state === undefined
-        ? this.stmt('SELECT * FROM im_outbox ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM im_outbox WHERE state = ? ORDER BY rowid').all(state)
-    ) as SqlRow[]
-    return rows.map(
-      (row) =>
-        stripUndefined({
-          id: String(row.id),
-          state: String(row.state),
-          binding: String(row.binding_id),
-          at: Number(row.at),
-          text: String(row.text),
-          reply: row.reply_id ?? undefined,
-          code: row.code ?? undefined,
-          menu: row.menu_owner ?? undefined,
-        }) as T,
-    )
-  }
-
-  findImOutboxStateByCode(code: string): string | undefined {
-    const row = this.stmt('SELECT state FROM im_outbox WHERE code = ?').get(code) as SqlRow | undefined
-    return row ? String(row.state) : undefined
+  listImOutbox<T>(state?: string): T[] { return this.selectList('im_outbox', (r) => mapImOutbox<T>(r), 'state', state) }
+  findImOutboxStateByCode(code: string): string | undefined { const r = this.stmt('SELECT state FROM im_outbox WHERE code = ?').get(code) as SqlRow | undefined; return r ? String(r.state) : undefined }
+  putImOutbox<T extends { id: string; state: string; binding: string; at: number; text: string; reply?: string; code?: string; menu?: string }>(j: T): T {
+    this.upsert('im_outbox', ['id', 'state', 'binding_id', 'at', 'text', 'reply_id', 'code', 'menu_owner'], [j.id, j.state, j.binding, j.at, j.text, j.reply ?? null, j.code ?? null, j.menu ?? null])
+    return j
   }
 
   getImNotice<T>(code: string): T | undefined {
-    const row = this.stmt('SELECT * FROM im_notices WHERE code = ?').get(code) as SqlRow | undefined
-    if (!row) return undefined
-    return {
-      code: String(row.code),
-      topic: String(row.topic_id),
-      project: String(row.project_id),
-      binding: String(row.binding_id),
-      id: String(row.alert_id),
-      at: Number(row.at),
-      text: String(row.text),
-    } as T
+    const r = this.stmt('SELECT * FROM im_notices WHERE code = ?').get(code) as SqlRow | undefined
+    return r ? ({ code: String(r.code), topic: String(r.topic_id), project: String(r.project_id), binding: String(r.binding_id), id: String(r.alert_id), at: Number(r.at), text: String(r.text) } as T) : undefined
   }
-
-  needImNotice<T>(code: string): T {
-    return this.needRow(this.getImNotice<T>(code))
-  }
-
-  putImNotice<T extends { code: string; topic: string; project: string; binding: string; id: string; at: number; text: string }>(
-    n: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO im_notices (code, topic_id, project_id, binding_id, alert_id, at, text)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(code) DO UPDATE SET
-        topic_id = excluded.topic_id,
-        project_id = excluded.project_id,
-        binding_id = excluded.binding_id,
-        alert_id = excluded.alert_id,
-        at = excluded.at,
-        text = excluded.text
-    `).run(n.code, n.topic, n.project, n.binding, n.id, n.at, n.text)
+  needImNotice<T>(code: string): T { return this.needRow(this.getImNotice<T>(code)) }
+  putImNotice<T extends { code: string; topic: string; project: string; binding: string; id: string; at: number; text: string }>(n: T): T {
+    this.upsert('im_notices', ['code', 'topic_id', 'project_id', 'binding_id', 'alert_id', 'at', 'text'], [n.code, n.topic, n.project, n.binding, n.id, n.at, n.text], 'code')
     return n
   }
 
-  getImAlertCode(alertId: string): string | undefined {
-    const row = this.stmt('SELECT notice_code FROM im_ids WHERE alert_id = ?').get(alertId) as SqlRow | undefined
-    return row ? String(row.notice_code) : undefined
-  }
+  getImAlertCode(alertId: string): string | undefined { const r = this.stmt('SELECT notice_code FROM im_ids WHERE alert_id = ?').get(alertId) as SqlRow | undefined; return r ? String(r.notice_code) : undefined }
+  putImAlertCode(alertId: string, noticeCode: string): void { this.upsert('im_ids', ['alert_id', 'notice_code'], [alertId, noticeCode], 'alert_id') }
 
-  putImAlertCode(alertId: string, noticeCode: string): void {
-    this.stmt(`
-      INSERT INTO im_ids (alert_id, notice_code) VALUES (?, ?)
-      ON CONFLICT(alert_id) DO UPDATE SET notice_code = excluded.notice_code
-    `).run(alertId, noticeCode)
-  }
-
-  getImReply<T>(id: string): T | undefined {
-    const row = this.stmt('SELECT * FROM im_replies WHERE id = ?').get(id) as SqlRow | undefined
-    if (!row) return undefined
-    return stripUndefined({
-      id: String(row.id),
-      topic: String(row.topic_id),
-      binding: String(row.binding_id),
-      req: String(row.req_id),
-      channel: String(row.channel),
-      actor: String(row.actor),
-      external: String(row.external_id),
-      at: Number(row.at),
-      alert: row.alert_id ?? undefined,
-      answer: row.answer ?? undefined,
-      complete: intToBool(row.complete),
-    }) as T
-  }
-
-  putImReply<T extends { id: string; topic: string; binding: string; req: string; channel: string; actor: string; external: string; at: number; alert?: string; answer?: string; complete?: boolean }>(
-    r: T,
-  ): T {
-    this.stmt(`
-      INSERT INTO im_replies (
-        id, topic_id, binding_id, req_id, channel, actor, external_id, at, alert_id, answer, complete
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        topic_id = excluded.topic_id,
-        binding_id = excluded.binding_id,
-        req_id = excluded.req_id,
-        channel = excluded.channel,
-        actor = excluded.actor,
-        external_id = excluded.external_id,
-        at = excluded.at,
-        alert_id = excluded.alert_id,
-        answer = excluded.answer,
-        complete = excluded.complete
-    `).run(
-      r.id,
-      r.topic,
-      r.binding,
-      r.req,
-      r.channel,
-      r.actor,
-      r.external,
-      r.at,
-      r.alert ?? null,
-      r.answer ?? null,
-      boolToInt(r.complete),
-    )
+  getImReply<T>(id: string): T | undefined { return this.selectOne('im_replies', 'id', id, (r) => mapImReply<T>(r)) }
+  listImReplies<T>(topicId?: string): T[] { return this.selectList('im_replies', (r) => mapImReply<T>(r), 'topic_id', topicId) }
+  putImReply<T extends { id: string; topic: string; binding: string; req: string; channel: string; actor: string; external: string; at: number; alert?: string; answer?: string; complete?: boolean }>(r: T): T {
+    this.upsert('im_replies', ['id', 'topic_id', 'binding_id', 'req_id', 'channel', 'actor', 'external_id', 'at', 'alert_id', 'answer', 'complete'], [r.id, r.topic, r.binding, r.req, r.channel, r.actor, r.external, r.at, r.alert ?? null, r.answer ?? null, boolToInt(r.complete)])
     return r
   }
 
-  listImReplies<T>(topicId?: string): T[] {
-    const rows = (
-      topicId === undefined
-        ? this.stmt('SELECT * FROM im_replies ORDER BY rowid').all()
-        : this.stmt('SELECT * FROM im_replies WHERE topic_id = ? ORDER BY rowid').all(topicId)
-    ) as SqlRow[]
-    return rows.map(
-      (row) =>
-        stripUndefined({
-          id: String(row.id),
-          topic: String(row.topic_id),
-          binding: String(row.binding_id),
-          req: String(row.req_id),
-          channel: String(row.channel),
-          actor: String(row.actor),
-          external: String(row.external_id),
-          at: Number(row.at),
-          alert: row.alert_id ?? undefined,
-          answer: row.answer ?? undefined,
-          complete: intToBool(row.complete),
-        }) as T,
-    )
-  }
-
-  getImQuote(key: string): string | undefined {
-    const row = this.stmt('SELECT notice_code FROM im_quotes WHERE key = ?').get(key) as SqlRow | undefined
-    return row ? String(row.notice_code) : undefined
-  }
-
-  putImQuote(key: string, noticeCode: string): void {
-    this.stmt(`
-      INSERT INTO im_quotes (key, notice_code) VALUES (?, ?)
-      ON CONFLICT(key) DO UPDATE SET notice_code = excluded.notice_code
-    `).run(key, noticeCode)
-  }
-
-  hasImSeen(id: string): boolean {
-    return this.stmt('SELECT 1 FROM im_seen WHERE id = ?').get(id) !== undefined
-  }
-
-  putImSeen(id: string, at = Date.now()): void {
-    this.stmt(`
-      INSERT INTO im_seen (id, seen_at) VALUES (?, ?)
-      ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at
-    `).run(id, at)
-  }
-
-  getImDesk<T>(owner: string): T | undefined {
-    const row = this.stmt('SELECT data_json FROM im_desks WHERE owner = ?').get(owner) as SqlRow | undefined
-    return row ? parseJson<T>(row.data_json) : undefined
-  }
-
-  putImDesk<T>(owner: string, desk: T): T {
-    this.stmt(`
-      INSERT INTO im_desks (owner, data_json) VALUES (?, ?)
-      ON CONFLICT(owner) DO UPDATE SET data_json = excluded.data_json
-    `).run(owner, JSON.stringify(desk))
-    return desk
-  }
-
-  // --- Small Scalar Metadata & Watermarks ---
+  getImQuote(key: string): string | undefined { const r = this.stmt('SELECT notice_code FROM im_quotes WHERE key = ?').get(key) as SqlRow | undefined; return r ? String(r.notice_code) : undefined }
+  putImQuote(key: string, noticeCode: string): void { this.upsert('im_quotes', ['key', 'notice_code'], [key, noticeCode], 'key') }
+  hasImSeen(id: string): boolean { return this.stmt('SELECT 1 FROM im_seen WHERE id = ?').get(id) !== undefined }
+  putImSeen(id: string, at = Date.now()): void { this.upsert('im_seen', ['id', 'seen_at'], [id, at]) }
+  getImDesk<T>(owner: string): T | undefined { const r = this.stmt('SELECT data_json FROM im_desks WHERE owner = ?').get(owner) as SqlRow | undefined; return r ? parseJson<T>(r.data_json) : undefined }
+  putImDesk<T>(owner: string, desk: T): T { this.upsert('im_desks', ['owner', 'data_json'], [owner, JSON.stringify(desk)], 'owner'); return desk }
 
   getMeta<T>(namespace: string, key: string): T | undefined {
-    const row = this.stmt('SELECT value_json FROM meta_kv WHERE namespace = ? AND key = ?').get(
-      namespace,
-      key,
-    ) as SqlRow | undefined
-    return row ? parseJson<T>(row.value_json) : undefined
+    const r = this.stmt('SELECT value_json FROM meta_kv WHERE namespace = ? AND key = ?').get(namespace, key) as SqlRow | undefined
+    return r ? parseJson<T>(r.value_json) : undefined
   }
-
   putMeta<T>(namespace: string, key: string, value: T, scope = ''): T {
-    this.stmt(`
-      INSERT INTO meta_kv (namespace, key, scope, value_json) VALUES (?, ?, ?, ?)
-      ON CONFLICT(namespace, key) DO UPDATE SET scope = excluded.scope, value_json = excluded.value_json
-    `).run(namespace, key, scope, JSON.stringify(value))
+    this.upsert('meta_kv', ['namespace', 'key', 'scope', 'value_json'], [namespace, key, scope, JSON.stringify(value)], 'namespace, key')
     return value
   }
+  removeMeta(namespace: string, key: string): void { this.stmt('DELETE FROM meta_kv WHERE namespace = ? AND key = ?').run(namespace, key) }
 
-  removeMeta(namespace: string, key: string): void {
-    this.stmt('DELETE FROM meta_kv WHERE namespace = ? AND key = ?').run(namespace, key)
+  // --- Permanent Project & Topic Delete Cascade ---
+
+  private collectDescendantProjects(rootId: string): Project[] {
+    const all = this.listProjects()
+    const out: Project[] = []
+    const queue = [rootId]
+    const seen = new Set<string>([rootId])
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      for (const p of all) {
+        if (p.parent === cur && !seen.has(p.id)) { seen.add(p.id); out.push(p); queue.push(p.id) }
+      }
+    }
+    return out
+  }
+
+  private queryAllByIds<T = SqlRow>(sqlPrefix: string, ids: readonly string[], sqlSuffix = ''): T[] {
+    if (!ids.length) return []
+    const out: T[] = []
+    for (const chunk of chunksOf(ids)) out.push(...(this.db.prepare(`${sqlPrefix} (${placeholders(chunk.length)})${sqlSuffix}`).all(...chunk) as T[]))
+    return out
+  }
+
+  private countByIds(sqlPrefix: string, ids: readonly string[], sqlSuffix = ''): number {
+    return this.queryAllByIds<{ n: number }>(sqlPrefix, ids, sqlSuffix).reduce((acc, r) => acc + Number(r.n), 0)
+  }
+
+  private execByIds(sqlPrefix: string, ids: readonly string[], sqlSuffix = ''): number {
+    if (!ids.length) return 0
+    let total = 0
+    for (const chunk of chunksOf(ids)) total += Number(this.db.prepare(`${sqlPrefix} (${placeholders(chunk.length)})${sqlSuffix}`).run(...chunk).changes)
+    return total
+  }
+
+  private collectImRefs(projectIds: readonly string[], topicIds: readonly string[]) {
+    const bindings = [...new Set<string>([
+      ...this.queryAllByIds<{ id: string }>('SELECT id FROM im_bindings WHERE project_id IN', projectIds).map((r) => String(r.id)),
+      ...this.queryAllByIds<{ id: string }>('SELECT id FROM im_bindings WHERE topic_id IN', topicIds).map((r) => String(r.id)),
+    ])]
+    const sourceMap = new Map<string, string>()
+    for (const [col, ids] of [['project_id', projectIds], ['topic_id', topicIds], ['binding_id', bindings]] as const) {
+      for (const row of this.queryAllByIds<{ id: string; file_path: string }>(`SELECT id, file_path FROM im_sources WHERE ${col} IN`, ids)) {
+        sourceMap.set(String(row.id), String(row.file_path ?? ''))
+      }
+    }
+    return { bindings, sources: [...sourceMap.keys()], sourceFiles: sourceMap }
+  }
+
+  private countUnconfirmedTransfersFor(projectIds: readonly string[], topicIds: readonly string[]): number {
+    const ids = new Set<string>()
+    for (const [col, list] of [['project_id', projectIds], ['topic_id', topicIds], ['target_topic_id', topicIds]] as const) {
+      for (const r of this.queryAllByIds<{ id: string }>(`SELECT id FROM transfers WHERE ${col} IN`, list, " AND state = 'unconfirmed'")) ids.add(String(r.id))
+    }
+    return ids.size
+  }
+
+  private computeImpactForProjects(projectIds: readonly string[]): DeleteImpactCounts {
+    const pSet = new Set(projectIds)
+    const topicIds = this.queryAllByIds<{ id: string }>('SELECT id FROM topics WHERE project_id IN', projectIds).map((r) => String(r.id))
+    const files = this.countByIds('SELECT COUNT(*) AS n FROM files WHERE project_id IN', projectIds)
+    const inflight = this.countByIds('SELECT COUNT(*) AS n FROM inflight WHERE topic_id IN', topicIds)
+    const runningOperations = this.countByIds('SELECT COUNT(*) AS n FROM operations WHERE project_id IN', projectIds, " AND state = 'running'")
+    const unconfirmedTransfers = this.countUnconfirmedTransfersFor(projectIds, topicIds)
+    const { bindings, sources } = this.collectImRefs(projectIds, topicIds)
+    const detachedWikis = this.listVaults<{ id: string; name: string; projects: string[] }>()
+      .filter((v) => v.projects.some((pid) => pSet.has(pid)))
+      .map((v) => ({ id: v.id, name: v.name }))
+    const blockers = { inflight, runningOperations, unconfirmedTransfers }
+    return { topics: topicIds.length, files, imBindings: bindings.length, imSources: sources.length, wikis: detachedWikis.length, detachedWikis, ...blockers, blockers }
+  }
+
+  getProjectDeleteImpact(projectId: string): ProjectDeleteImpact {
+    const project = this.needProject(required(projectId, '项目'))
+    const descendants = this.collectDescendantProjects(project.id)
+    const direct = this.computeImpactForProjects([project.id])
+    const withSubprojects = descendants.length ? this.computeImpactForProjects([project.id, ...descendants.map((d) => d.id)]) : direct
+    return { id: project.id, name: project.name, subprojects: descendants.map((d) => ({ id: d.id, name: d.name })), ...withSubprojects, direct, withSubprojects }
+  }
+
+  private scrubImDesks(projectSet: Set<string>, topicSet: Set<string>, bindingSet: Set<string>): void {
+    for (const row of this.stmt('SELECT owner, data_json FROM im_desks').all() as Array<{ owner: string; data_json: string }>) {
+      let desk: Record<string, any>
+      try { desk = JSON.parse(String(row.data_json)) as Record<string, any> } catch { continue }
+      let dirty = false
+      if (typeof desk.current === 'string' && bindingSet.has(desk.current)) { delete desk.current; delete desk.fixed; dirty = true }
+      if (desk.menu && Array.isArray(desk.menu.items)) {
+        const filtered = desk.menu.items.filter((item: unknown) => {
+          if (typeof item === 'string') return !topicSet.has(item)
+          if (item && typeof item === 'object') {
+            const rec = item as { topic?: unknown; project?: unknown }
+            if (typeof rec.topic === 'string' && topicSet.has(rec.topic)) return false
+            if (typeof rec.project === 'string' && projectSet.has(rec.project)) return false
+          }
+          return true
+        })
+        if (filtered.length !== desk.menu.items.length) { desk.menu.items = filtered; dirty = true }
+      }
+      if (dirty) this.putImDesk(String(row.owner), desk)
+    }
+  }
+
+  private scrubSurvivingImSourceMeta(deletedSources: Set<string>, projectSet: Set<string>, topicSet: Set<string>, bindingSet: Set<string>): void {
+    const rows = this.stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'im-source-meta'").all() as Array<{ key: string; scope: string; value_json: string }>
+    for (const row of rows) {
+      const key = String(row.key)
+      if (deletedSources.has(key)) { this.removeMeta('im-source-meta', key); continue }
+      let meta: Record<string, any>
+      try { meta = JSON.parse(String(row.value_json)) as Record<string, any> } catch { continue }
+      let dirty = false
+      if (Array.isArray(meta.projects)) {
+        const next = meta.projects.filter((pid: unknown) => typeof pid !== 'string' || !projectSet.has(pid))
+        if (next.length !== meta.projects.length) { if (next.length) meta.projects = next; else delete meta.projects; dirty = true }
+      }
+      if (meta.leadRoutes && typeof meta.leadRoutes === 'object' && !Array.isArray(meta.leadRoutes)) {
+        const nextRoutes: Record<string, any> = {}
+        let routeChanged = false
+        for (const [k, v] of Object.entries(meta.leadRoutes as Record<string, any>)) {
+          if (v && typeof v === 'object') {
+            if (typeof v.project === 'string' && projectSet.has(v.project)) { routeChanged = true; continue }
+            const copy = { ...v }
+            if (typeof copy.topic === 'string' && topicSet.has(copy.topic)) { delete copy.topic; routeChanged = true }
+            if (typeof copy.binding === 'string' && bindingSet.has(copy.binding)) { delete copy.binding; routeChanged = true }
+            nextRoutes[k] = copy
+          } else nextRoutes[k] = v
+        }
+        if (routeChanged) { if (Object.keys(nextRoutes).length) meta.leadRoutes = nextRoutes; else delete meta.leadRoutes; dirty = true }
+      }
+      if (dirty) {
+        if (Object.keys(meta).length) this.putMeta('im-source-meta', key, meta, String(row.scope ?? ''))
+        else this.removeMeta('im-source-meta', key)
+      }
+    }
+  }
+
+  private scrubTopicScopedMeta(topicSet: Set<string>, bindingSet: Set<string>, sourceSet: Set<string>): void {
+    if (topicSet.size > 0) {
+      for (const row of this.stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'handoff-copy'").all() as Array<{ key: string; value_json: string }>) {
+        const key = String(row.key)
+        const suffix = key.includes(':') ? key.slice(key.lastIndexOf(':') + 1) : ''
+        let matches = topicSet.has(suffix)
+        if (!matches) {
+          try {
+            const val = JSON.parse(String(row.value_json)) as { topicId?: string; copyTopicId?: string }
+            if ((val.topicId && topicSet.has(val.topicId)) || (val.copyTopicId && topicSet.has(val.copyTopicId))) matches = true
+          } catch { /* ignore */ }
+        }
+        if (matches) this.removeMeta('handoff-copy', key)
+      }
+    }
+    for (const row of this.stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'im-digest'").all() as Array<{ key: string; value_json: string }>) {
+      try {
+        const b = JSON.parse(String(row.value_json)) as { topic?: string; binding?: string }
+        if ((b.topic && topicSet.has(b.topic)) || (b.binding && bindingSet.has(b.binding))) this.removeMeta('im-digest', String(row.key))
+      } catch { /* ignore */ }
+    }
+    for (const row of this.stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'im-external-queue'").all() as Array<{ key: string; scope: string; value_json: string }>) {
+      try {
+        const item = JSON.parse(String(row.value_json)) as { source?: string; topic?: string }
+        if (item.source && sourceSet.has(item.source)) this.removeMeta('im-external-queue', String(row.key))
+        else if (item.topic && topicSet.has(item.topic)) {
+          const { topic: _drop, ...rest } = item
+          this.putMeta('im-external-queue', String(row.key), rest, String(row.scope ?? ''))
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  private deleteImGraph(projectIds: readonly string[], topicIds: readonly string[], bindings: readonly string[], sources: readonly string[], sourceFiles: Map<string, string>): string[] {
+    const secretPaths: string[] = []
+    for (const [sourceId, filePath] of sourceFiles) {
+      if (filePath) secretPaths.push(filePath)
+      const meta = this.getMeta<{ retiring?: { file?: string } }>('im-source-meta', sourceId)
+      if (meta?.retiring?.file) secretPaths.push(meta.retiring.file)
+    }
+    const codes = [...new Set<string>([
+      ...this.queryAllByIds<{ code: string }>('SELECT code FROM im_notices WHERE project_id IN', projectIds).map((r) => String(r.code)),
+      ...this.queryAllByIds<{ code: string }>('SELECT code FROM im_notices WHERE topic_id IN', topicIds).map((r) => String(r.code)),
+      ...this.queryAllByIds<{ code: string }>('SELECT code FROM im_notices WHERE binding_id IN', bindings).map((r) => String(r.code)),
+    ])]
+    for (const [sql, ids] of [
+      ['DELETE FROM im_ids WHERE notice_code IN', codes],
+      ['DELETE FROM im_quotes WHERE notice_code IN', codes],
+      ['DELETE FROM im_notices WHERE code IN', codes],
+      ['DELETE FROM im_replies WHERE topic_id IN', topicIds],
+      ['DELETE FROM im_replies WHERE binding_id IN', bindings],
+      ['DELETE FROM im_outbox WHERE binding_id IN', bindings],
+      ['DELETE FROM im_fires WHERE project_id IN', projectIds],
+      ['DELETE FROM im_fires WHERE topic_id IN', topicIds],
+      ['DELETE FROM im_fires WHERE source_id IN', sources],
+      ['DELETE FROM im_sources WHERE id IN', sources],
+      ['DELETE FROM im_bindings WHERE id IN', bindings],
+    ] as const) this.execByIds(sql, ids)
+    return secretPaths
+  }
+
+  deleteProjectCascade(opts: { id: string; confirmName?: string; includeSubprojects?: boolean; cascadeIm?: boolean }): ProjectDeleteCascadeResult {
+    const project = this.needProject(required(opts.id, '项目'))
+    ensure(typeof opts.confirmName === 'string' && opts.confirmName === project.name, '请输入准确的项目名称以确认永久删除', 400, 'CONFIRM_MISMATCH')
+
+    const descendants = this.collectDescendantProjects(project.id)
+    if (descendants.length > 0 && !opts.includeSubprojects) {
+      throw faultWithDetail('该项目存在子项目，请确认是否一并删除', 409, 'HAS_SUBPROJECTS', { subprojects: descendants.map((d) => ({ id: d.id, name: d.name })) })
+    }
+
+    const projectIds = [project.id, ...descendants.map((d) => d.id)]
+    const projectSet = new Set(projectIds)
+    const topicSnapshots = this.queryAllByIds<SqlRow>('SELECT * FROM topics WHERE project_id IN', projectIds).map(mapTopic)
+    const topicIds = topicSnapshots.map((t) => t.id)
+    const topicSet = new Set(topicIds)
+
+    ensure(this.countByIds('SELECT COUNT(*) AS n FROM inflight WHERE topic_id IN', topicIds) === 0, '项目下仍有正在执行的对话，请先停止后再删除', 409, 'PROJECT_INFLIGHT')
+    ensure(this.countByIds('SELECT COUNT(*) AS n FROM operations WHERE project_id IN', projectIds, " AND state = 'running'") === 0, '项目下仍有正在执行的操作，请等待完成后再删除', 409, 'OPERATION_RUNNING')
+    ensure(this.countUnconfirmedTransfersFor(projectIds, topicIds) === 0, '项目下仍有未确认的工作区移交，请先完成对账后再删除', 409, 'TRANSFER_UNCONFIRMED')
+
+    const { bindings, sources, sourceFiles } = this.collectImRefs(projectIds, topicIds)
+    if ((bindings.length > 0 || sources.length > 0) && !opts.cascadeIm) {
+      throw faultWithDetail('项目关联了外部聊天绑定或事件来源，请确认一并解除', 409, 'IM_BINDING_ACTIVE', { bindings: bindings.length, sources: sources.length })
+    }
+
+    const filePaths = this.queryAllByIds<{ path: string }>('SELECT path FROM files WHERE project_id IN', projectIds).map((r) => String(r.path))
+    const capturePaths = this.queryAllByIds<{ snapshot_json: string }>('SELECT snapshot_json FROM captures WHERE topic_id IN', topicIds).map((r) => extractFilePathFromJson(r.snapshot_json)).filter((p): p is string => Boolean(p))
+    const checkpointPathSet = new Set<string>([
+      ...this.queryAllByIds<{ value_json: string }>("SELECT value_json FROM meta_kv WHERE namespace = 'checkpoint' AND key IN", topicIds),
+      ...this.queryAllByIds<{ value_json: string }>("SELECT value_json FROM meta_kv WHERE namespace = 'checkpoint' AND scope IN", projectIds),
+    ].map((r) => extractFilePathFromJson(r.value_json)).filter((p): p is string => Boolean(p)))
+
+    for (const sql of [
+      'DELETE FROM events WHERE topic_id IN', 'DELETE FROM receipts WHERE topic_id IN', 'DELETE FROM outbox WHERE topic_id IN',
+      'DELETE FROM pending_requests WHERE topic_id IN', 'DELETE FROM scopes WHERE topic_id IN', 'DELETE FROM captures WHERE topic_id IN',
+      'UPDATE transfers SET target_topic_id = NULL WHERE target_topic_id IN', 'DELETE FROM transfers WHERE topic_id IN',
+      'UPDATE topics SET from_topic_id = NULL WHERE from_topic_id IN', 'DELETE FROM topics WHERE id IN',
+    ]) this.execByIds(sql, topicIds)
+    for (const sql of [
+      'DELETE FROM files WHERE project_id IN', 'DELETE FROM scopes WHERE project_id IN', 'DELETE FROM work_items WHERE project_id IN',
+      'DELETE FROM schedule_rules WHERE project_id IN', 'DELETE FROM schedule_fires WHERE project_id IN', 'DELETE FROM proposals WHERE project_id IN',
+      'DELETE FROM mail_messages WHERE from_project_id IN', 'DELETE FROM mail_messages WHERE to_project_id IN', 'DELETE FROM account_usage WHERE project_id IN',
+      'DELETE FROM operations WHERE project_id IN', 'DELETE FROM transfers WHERE project_id IN', 'DELETE FROM projects WHERE id IN',
+    ]) this.execByIds(sql, projectIds)
+
+    for (const survivor of this.listProjects()) {
+      if (survivor.contacts?.some((cid) => projectSet.has(cid))) {
+        this.putProject({ ...survivor, contacts: survivor.contacts.filter((cid) => !projectSet.has(cid)) })
+      }
+    }
+
+    // DETACH ONLY from wiki_vaults (NEVER delete vault row or Git repo!)
+    let detachedWikis = 0
+    for (const vault of this.listVaults<{ id: string; name: string; branch: string; remote?: string; projects: string[]; writePrefixes?: string[] }>()) {
+      if (vault.projects.some((pid) => projectSet.has(pid))) {
+        this.putVault({ ...vault, projects: vault.projects.filter((pid) => !projectSet.has(pid)) })
+        detachedWikis++
+      }
+    }
+
+    const imSecrets = this.deleteImGraph(projectIds, topicIds, bindings, sources, sourceFiles)
+    const [bindingSet, sourceSet] = [new Set(bindings), new Set(sources)]
+    this.scrubImDesks(projectSet, topicSet, bindingSet)
+    this.scrubSurvivingImSourceMeta(sourceSet, projectSet, topicSet, bindingSet)
+
+    const nsClause = placeholders(PROJECT_META_NAMESPACES.length)
+    for (const chunk of chunksOf(projectIds)) {
+      const pClause = placeholders(chunk.length)
+      this.db.prepare(`DELETE FROM meta_kv WHERE namespace IN (${nsClause}) AND (key IN (${pClause}) OR scope IN (${pClause}))`).run(...PROJECT_META_NAMESPACES, ...chunk, ...chunk)
+    }
+    if (topicIds.length) {
+      const tKeyNs = placeholders(TOPIC_META_KEY_NAMESPACES.length)
+      const tScopeNs = placeholders(TOPIC_META_SCOPE_NAMESPACES.length)
+      for (const chunk of chunksOf(topicIds)) {
+        const tClause = placeholders(chunk.length)
+        this.db.prepare(`DELETE FROM meta_kv WHERE namespace IN (${tKeyNs}) AND key IN (${tClause})`).run(...TOPIC_META_KEY_NAMESPACES, ...chunk)
+        this.db.prepare(`DELETE FROM meta_kv WHERE namespace IN (${tScopeNs}) AND scope IN (${tClause})`).run(...TOPIC_META_SCOPE_NAMESPACES, ...chunk)
+      }
+    }
+    for (const [ns, pick] of [
+      ['wiki-grant', (k: string) => (k.includes(':') ? k.slice(k.lastIndexOf(':') + 1) : '')],
+      ['wiki-pinned', (k: string) => (k.includes(':') ? k.slice(0, k.indexOf(':')) : '')],
+    ] as const) {
+      for (const row of this.stmt(`SELECT key, scope FROM meta_kv WHERE namespace = '${ns}'`).all() as Array<{ key: string; scope: string }>) {
+        if (projectSet.has(pick(String(row.key))) || projectSet.has(String(row.scope))) this.removeMeta(ns, String(row.key))
+      }
+    }
+    this.scrubTopicScopedMeta(topicSet, bindingSet, sourceSet)
+
+    return {
+      deletedProjects: projectIds.length, deletedTopics: topicIds.length, detachedWikis, deletedTopicSnapshots: topicSnapshots,
+      filesToUnlink: { files: filePaths, imSecrets, captures: capturePaths, checkpoints: [...checkpointPathSet] },
+    }
+  }
+
+  deleteTopicCascade(opts: { id: string; cascadeIm?: boolean }): TopicDeleteCascadeResult {
+    const topic = this.needTopic(required(opts.id, '话题'))
+    const tid = topic.id
+
+    ensure(Number((this.stmt('SELECT COUNT(*) AS n FROM inflight WHERE topic_id = ?').get(tid) as { n: number }).n) === 0, '当前对话正在执行中，请先停止后再删除', 409, 'TOPIC_INFLIGHT')
+    const hasRunningOp = (this.stmt("SELECT origin_json FROM operations WHERE state = 'running'").all() as Array<{ origin_json: string }>).some((r) => {
+      try { return (JSON.parse(String(r.origin_json)) as { topic?: unknown })?.topic === tid } catch { return false }
+    })
+    ensure(!hasRunningOp, '当前对话关联的操作仍在运行中，请等待完成后再删除', 409, 'OPERATION_RUNNING')
+    ensure(
+      Number((this.stmt("SELECT COUNT(*) AS n FROM transfers WHERE (topic_id = ? OR target_topic_id = ?) AND state = 'unconfirmed'").get(tid, tid) as { n: number }).n) === 0,
+      '当前对话存在未确认的工作区移交，请先完成对账后再删除', 409, 'TRANSFER_UNCONFIRMED',
+    )
+
+    const { bindings, sources, sourceFiles } = this.collectImRefs([], [tid])
+    if ((bindings.length > 0 || sources.length > 0) && !opts.cascadeIm) {
+      throw faultWithDetail('当前对话关联了外部聊天绑定或事件来源，请确认一并解除', 409, 'IM_BINDING_ACTIVE', { bindings: bindings.length, sources: sources.length })
+    }
+
+    const capturePaths = (this.stmt('SELECT snapshot_json FROM captures WHERE topic_id = ?').all(tid) as Array<{ snapshot_json: string }>).map((r) => extractFilePathFromJson(r.snapshot_json)).filter((p): p is string => Boolean(p))
+    const checkpointMeta = this.getMeta<{ filePath?: string }>('checkpoint', tid)
+    const checkpoints = checkpointMeta?.filePath ? [checkpointMeta.filePath] : []
+
+    const unboundWorkItems = Number(this.stmt('UPDATE work_items SET topic_id = NULL, version = version + 1 WHERE topic_id = ?').run(tid).changes)
+    const disabledRules = Number(this.stmt("UPDATE schedule_rules SET topic_id = NULL, enabled = 0, next_at = NULL, error = '关联话题已删除' WHERE topic_id = ?").run(tid).changes)
+    this.stmt('UPDATE schedule_fires SET topic_id = NULL WHERE topic_id = ?').run(tid)
+
+    const transferIds = (this.stmt('SELECT id FROM transfers WHERE topic_id = ?').all(tid) as Array<{ id: string }>).map((r) => String(r.id))
+    this.stmt('UPDATE transfers SET target_topic_id = NULL WHERE target_topic_id = ?').run(tid)
+    this.stmt('DELETE FROM transfers WHERE topic_id = ?').run(tid)
+    for (const trId of transferIds) this.removeMeta('transfer-meta', trId)
+
+    for (const sql of [
+      'UPDATE topics SET from_topic_id = NULL WHERE from_topic_id = ?', 'DELETE FROM events WHERE topic_id = ?',
+      'DELETE FROM receipts WHERE topic_id = ?', 'DELETE FROM outbox WHERE topic_id = ?',
+      'DELETE FROM pending_requests WHERE topic_id = ?', 'DELETE FROM scopes WHERE topic_id = ?',
+      'DELETE FROM captures WHERE topic_id = ?', 'DELETE FROM topics WHERE id = ?',
+    ]) this.stmt(sql).run(tid)
+
+    const imSecrets = this.deleteImGraph([], [tid], bindings, sources, sourceFiles)
+    const [emptyProjects, topicSet, bindingSet, sourceSet] = [new Set<string>(), new Set([tid]), new Set(bindings), new Set(sources)]
+    this.scrubImDesks(emptyProjects, topicSet, bindingSet)
+    this.scrubSurvivingImSourceMeta(sourceSet, emptyProjects, topicSet, bindingSet)
+
+    for (const ns of TOPIC_META_KEY_NAMESPACES) this.removeMeta(ns, tid)
+    for (const ns of TOPIC_META_SCOPE_NAMESPACES) this.stmt('DELETE FROM meta_kv WHERE namespace = ? AND scope = ?').run(ns, tid)
+    this.scrubTopicScopedMeta(topicSet, bindingSet, sourceSet)
+
+    return { topicSnapshot: topic, unboundWorkItems, disabledRules, filesToUnlink: { imSecrets, captures: capturePaths, checkpoints } }
   }
 }
 
 export class NodeStore extends SqliteBase {
-  constructor(file: string) {
-    super(file, initNodeSchema)
-  }
-
-  putOutEvent(packet: Packet): void {
-    this.stmt(`
-      INSERT INTO out_events (id, topic_id, event_json) VALUES (?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET topic_id = excluded.topic_id, event_json = excluded.event_json
-    `).run(packet.id, packet.topic, JSON.stringify(packet))
-  }
-
-  listOutEvents(): Packet[] {
-    return (this.stmt('SELECT event_json FROM out_events ORDER BY rowid').all() as SqlRow[]).map((row) =>
-      parseJson<Packet>(row.event_json),
-    )
-  }
-
-  removeOutEvent(id: string): void {
-    this.stmt('DELETE FROM out_events WHERE id = ?').run(id)
-  }
-
-  hasSeenJob(id: string): boolean {
-    return this.stmt('SELECT 1 FROM seen_jobs WHERE id = ?').get(id) !== undefined
-  }
-
-  putSeenJob(id: string, seenAt = Date.now()): void {
-    this.stmt(`
-      INSERT INTO seen_jobs (id, seen_at) VALUES (?, ?)
-      ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at
-    `).run(id, seenAt)
-  }
-
-  removeSeenJob(id: string): void {
-    this.stmt('DELETE FROM seen_jobs WHERE id = ?').run(id)
-  }
-
-  getActiveWork(id: string): NodeWorkRecord | undefined {
-    const row = this.stmt('SELECT job_json FROM active_work WHERE id = ?').get(id) as SqlRow | undefined
-    return row ? parseJson<NodeWorkRecord>(row.job_json) : undefined
-  }
-
-  putActiveWork(work: NodeWorkRecord): void {
-    this.stmt(`
-      INSERT INTO active_work (id, topic_id, phase, job_json) VALUES (?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        topic_id = excluded.topic_id,
-        phase = excluded.phase,
-        job_json = excluded.job_json
-    `).run(work.id, work.topic.id, work.phase, JSON.stringify(work))
-  }
-
+  constructor(file: string) { super(file, initNodeSchema) }
+  putOutEvent(packet: Packet): void { this.upsert('out_events', ['id', 'topic_id', 'event_json'], [packet.id, packet.topic, JSON.stringify(packet)]) }
+  listOutEvents(): Packet[] { return (this.stmt('SELECT event_json FROM out_events ORDER BY rowid').all() as SqlRow[]).map((r) => parseJson<Packet>(r.event_json)) }
+  removeOutEvent(id: string): void { this.stmt('DELETE FROM out_events WHERE id = ?').run(id) }
+  hasSeenJob(id: string): boolean { return this.stmt('SELECT 1 FROM seen_jobs WHERE id = ?').get(id) !== undefined }
+  putSeenJob(id: string, seenAt = Date.now()): void { this.upsert('seen_jobs', ['id', 'seen_at'], [id, seenAt]) }
+  removeSeenJob(id: string): void { this.stmt('DELETE FROM seen_jobs WHERE id = ?').run(id) }
+  getActiveWork(id: string): NodeWorkRecord | undefined { const r = this.stmt('SELECT job_json FROM active_work WHERE id = ?').get(id) as SqlRow | undefined; return r ? parseJson<NodeWorkRecord>(r.job_json) : undefined }
+  putActiveWork(work: NodeWorkRecord): void { this.upsert('active_work', ['id', 'topic_id', 'phase', 'job_json'], [work.id, work.topic.id, work.phase, JSON.stringify(work)]) }
   listActiveWork(topicId?: string): NodeWorkRecord[] {
-    const rows = (
-      topicId === undefined
-        ? this.stmt('SELECT job_json FROM active_work ORDER BY rowid').all()
-        : this.stmt('SELECT job_json FROM active_work WHERE topic_id = ? ORDER BY rowid').all(topicId)
-    ) as SqlRow[]
-    return rows.map((row) => parseJson<NodeWorkRecord>(row.job_json))
+    const rows = (topicId === undefined ? this.stmt('SELECT job_json FROM active_work ORDER BY rowid').all() : this.stmt('SELECT job_json FROM active_work WHERE topic_id = ? ORDER BY rowid').all(topicId)) as SqlRow[]
+    return rows.map((r) => parseJson<NodeWorkRecord>(r.job_json))
   }
-
-  removeActiveWork(id: string): void {
-    this.stmt('DELETE FROM active_work WHERE id = ?').run(id)
-  }
-
-  putPreparedFolder(path: string, parentPath: string): void {
-    this.stmt(`
-      INSERT INTO prepared_folders (path, parent_path) VALUES (?, ?)
-      ON CONFLICT(path) DO UPDATE SET parent_path = excluded.parent_path
-    `).run(path, parentPath)
-  }
-
-  listPreparedFolders(): Array<{ parent: string; path: string }> {
-    return (this.stmt('SELECT path, parent_path FROM prepared_folders ORDER BY rowid').all() as SqlRow[]).map(
-      (row) => ({ parent: String(row.parent_path), path: String(row.path) }),
-    )
-  }
-
-  getTopicThread(topicId: string): string | undefined {
-    const row = this.stmt('SELECT thread_id FROM topic_threads WHERE topic_id = ?').get(topicId) as SqlRow | undefined
-    return row ? String(row.thread_id) : undefined
-  }
-
-  putTopicThread(topicId: string, threadId: string): void {
-    this.stmt(`
-      INSERT INTO topic_threads (topic_id, thread_id) VALUES (?, ?)
-      ON CONFLICT(topic_id) DO UPDATE SET thread_id = excluded.thread_id
-    `).run(topicId, threadId)
-  }
+  removeActiveWork(id: string): void { this.stmt('DELETE FROM active_work WHERE id = ?').run(id) }
+  putPreparedFolder(path: string, parentPath: string): void { this.upsert('prepared_folders', ['path', 'parent_path'], [path, parentPath], 'path') }
+  listPreparedFolders(): Array<{ parent: string; path: string }> { return (this.stmt('SELECT path, parent_path FROM prepared_folders ORDER BY rowid').all() as SqlRow[]).map((r) => ({ parent: String(r.parent_path), path: String(r.path) })) }
+  getTopicThread(topicId: string): string | undefined { const r = this.stmt('SELECT thread_id FROM topic_threads WHERE topic_id = ?').get(topicId) as SqlRow | undefined; return r ? String(r.thread_id) : undefined }
+  putTopicThread(topicId: string, threadId: string): void { this.upsert('topic_threads', ['topic_id', 'thread_id'], [topicId, threadId], 'topic_id') }
 }
 
 export class OpsStore extends SqliteBase {
-  constructor(file: string) {
-    super(file, initOpsSchema)
-  }
-
+  constructor(file: string) { super(file, initOpsSchema) }
   getReceipt<T>(id: string): OpsReceiptRecord<T> | undefined {
-    const row = this.stmt('SELECT * FROM op_receipts WHERE id = ?').get(id) as SqlRow | undefined
-    if (!row) return undefined
-    return {
-      id: String(row.id),
-      digest: String(row.digest),
-      result: parseJson<T>(row.result_json),
-      at: Number(row.at),
-    }
+    const r = this.stmt('SELECT * FROM op_receipts WHERE id = ?').get(id) as SqlRow | undefined
+    return r ? { id: String(r.id), digest: String(r.digest), result: parseJson<T>(r.result_json), at: Number(r.at) } : undefined
   }
-
   putReceipt<T extends { state: string }>(receipt: OpsReceiptRecord<T>): OpsReceiptRecord<T> {
-    this.stmt(`
-      INSERT INTO op_receipts (id, digest, state, result_json, at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        digest = excluded.digest,
-        state = excluded.state,
-        result_json = excluded.result_json,
-        at = excluded.at
-    `).run(receipt.id, receipt.digest, receipt.result.state, JSON.stringify(receipt.result), receipt.at)
+    this.upsert('op_receipts', ['id', 'digest', 'state', 'result_json', 'at'], [receipt.id, receipt.digest, receipt.result.state, JSON.stringify(receipt.result), receipt.at])
     return receipt
   }
 }
 
-export function openNodeStore(file: string): NodeStore {
-  return new NodeStore(file)
-}
-
-export function openOpsStore(file: string): OpsStore {
-  return new OpsStore(file)
-}
+export const openNodeStore = (file: string): NodeStore => new NodeStore(file)
+export const openOpsStore = (file: string): OpsStore => new OpsStore(file)

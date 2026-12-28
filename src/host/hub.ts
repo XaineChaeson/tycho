@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
-import type { Entry, FileRef, Machine, NativeEvent, Project, State, Topic } from '../contracts/api.ts'
+import { lstatSync, rmdirSync, rmSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import type { Control, Entry, FileRef, Machine, NativeEvent, Project, State, Topic } from '../contracts/api.ts'
 import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
 import type { Command, InspectOp, Job, Packet, ToNode } from '../contracts/protocol.ts'
-import type { ChangeEvent, Store } from '../store/store.ts'
+import type { ChangeEvent, ProjectDeleteImpact, Store } from '../store/store.ts'
+import { inside } from '../util/path.ts'
 import { revokeProjectScopes } from './scope.ts'
 
 export type Change = ChangeEvent
@@ -22,6 +25,91 @@ type ProbeCall = {
 const PERMISSION_SETTING_KEYS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy'])
 const EPHEMERAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm'])
 const TERMINAL_RECEIPT_STATES = new Set(['completed', 'end', 'failed', 'cancelled', 'unconfirmed'])
+const DRIVER_CONTROLS_NS = 'driver-controls'
+
+export function stripControlSessionState(controls: Control[]): Control[] {
+  return controls
+    .filter((c) => Array.isArray(c.options) && c.options.length > 0)
+    .map((c) => {
+      const { current: _c, actual: _a, ...rest } = c
+      return rest
+    })
+}
+
+export function mergeDriverControlCatalogs(
+  live: Control[] | undefined,
+  cached: Control[] | undefined,
+): Control[] | undefined {
+  const liveClean = live ? stripControlSessionState(live) : []
+  const cachedClean = cached ? stripControlSessionState(cached) : []
+  if (!liveClean.length && !cachedClean.length) return live
+  const byId = new Map<string, Control>()
+  for (const c of liveClean) byId.set(c.id, c)
+  for (const c of cachedClean) {
+    const existing = byId.get(c.id)
+    if (!existing) {
+      byId.set(c.id, c)
+      continue
+    }
+    // Live probed controls take priority for static CLI options and full catalogs;
+    // cached session controls enrich dynamic model/effort controls or fill missing options.
+    const isDynamic = c.id === 'model' || c.id === 'effort' || c.category === 'model' || c.category === 'effort'
+    if (isDynamic && existing.source !== 'catalog' && existing.source !== 'session' && c.options.length > existing.options.length) {
+      byId.set(c.id, c)
+    }
+  }
+  return [...byId.values()]
+}
+
+export function overlayDriverControls(
+  store: Store,
+  nodeId: string,
+  driverId: string,
+  liveControls: Control[] | undefined,
+): Control[] {
+  const cached = store.getMeta<Control[]>(DRIVER_CONTROLS_NS, `${nodeId}:${driverId}`)
+  return mergeDriverControlCatalogs(liveControls, cached) ?? []
+}
+
+function safeUnlinkInside(allowedRoot: string, rawPath: string): boolean {
+  const root = resolve(allowedRoot)
+  const target = resolve(root, rawPath)
+  if (target === root || !inside(root, target)) return false
+  try {
+    const st = lstatSync(target)
+    if (st.isDirectory()) return false
+    rmSync(target, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function unlinkDeletedArtifacts(
+  dataDir: string | undefined,
+  files: { files?: string[]; imSecrets: string[]; captures: string[]; checkpoints: string[] },
+): number {
+  if (!dataDir) return 0
+  let count = 0
+  for (const [sub, paths] of [
+    ['files', files.files ?? []],
+    ['im-secrets', files.imSecrets],
+    ['captures', files.captures],
+  ] as const) {
+    const root = resolve(dataDir, sub)
+    for (const p of paths) if (safeUnlinkInside(root, p)) count++
+  }
+  const checkpointsRoot = resolve(dataDir, 'checkpoints')
+  for (const p of files.checkpoints) {
+    if (!safeUnlinkInside(checkpointsRoot, p)) continue
+    count++
+    const parentDir = dirname(resolve(checkpointsRoot, p))
+    if (parentDir !== checkpointsRoot && inside(checkpointsRoot, parentDir)) {
+      try { rmdirSync(parentDir) } catch { /* ignore non-empty */ }
+    }
+  }
+  return count
+}
 
 function stripEphemeralTurbo(settings: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {}
@@ -63,6 +151,7 @@ export class Hub {
   observed = new Map<string, Set<string>>()
   probe = new Map<string, ProbeCall>()
   listeners = new Set<(change: Change) => void>()
+  onTopicsDeleted?: (topicIds: string[]) => void
   private answering = new Set<string>()
 
   constructor(store: Store) {
@@ -88,7 +177,14 @@ export class Hub {
     const id = uid()
     const { promise, resolve, reject } = Promise.withResolvers<any>()
     this.probe.set(id, { node, resolve, reject })
-    const timeoutMs = op === 'prepare' || op === 'capture' ? 120_000 : op === 'operation' ? 45_000 : 15_000
+    const timeoutMs =
+      op === 'prepare' || op === 'capture'
+        ? 120_000
+        : op === 'operation'
+          ? 45_000
+          : op === 'reprobe_drivers' || op === 'probe_controls' || op === 'driver_update_run'
+            ? 30_000
+            : 15_000
     const timer = setTimeout(
       () => reject(new Fault('机器未响应，操作状态未知', 504, 'NODE_TIMEOUT')),
       timeoutMs,
@@ -107,6 +203,18 @@ export class Hub {
       .stmt("SELECT key FROM meta_kv WHERE namespace = 'project-pinned' AND value_json = 'true'")
       .all() as Array<{ key: string }>
     const pinnedIds = new Set(pinnedRows.map((row) => String(row.key)))
+    const controlRows = this.store
+      .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'driver-controls'")
+      .all() as Array<{ key: string; value_json: string }>
+    const cachedControls = new Map<string, Control[]>()
+    for (const row of controlRows) {
+      try {
+        const parsed = JSON.parse(String(row.value_json)) as Control[]
+        if (Array.isArray(parsed) && parsed.length) cachedControls.set(String(row.key), parsed)
+      } catch {
+        // ignore malformed cache
+      }
+    }
     return {
       projects: this.store.listProjects().map((project) =>
         pinnedIds.has(project.id) ? { ...project, pinned: true } : project,
@@ -120,6 +228,11 @@ export class Hub {
       nodes: this.store.listMachines().map((machine) => ({
         ...machine,
         online: this.live.has(machine.id),
+        drivers: machine.drivers.map((driver) => {
+          const cached = cachedControls.get(`${machine.id}:${driver.id}`)
+          const merged = mergeDriverControlCatalogs(driver.controls, cached)
+          return merged !== undefined ? { ...driver, controls: merged } : driver
+        }),
       })),
       seq: this.seq,
     }
@@ -374,9 +487,88 @@ export class Hub {
     return true
   }
 
+  getProjectDeleteImpact(projectId: string): ProjectDeleteImpact {
+    return this.store.getProjectDeleteImpact(projectId)
+  }
+
+  private dispatchDeletedUnobserve(topics: Topic[]): void {
+    const ids = topics.map((t) => t.id)
+    for (const t of topics) {
+      if (t.node) this.observed.get(t.node)?.delete(t.id)
+    }
+    this.onTopicsDeleted?.(ids)
+    for (const t of topics) {
+      if (!t.node) continue
+      const link = this.live.get(t.node)
+      if (!link) continue
+      try {
+        link.deliver({ type: 'job', job: { id: uid(), topic: t, command: { op: 'unobserve' } } })
+      } catch (err) {
+        console.error('[tycho:hub] direct unobserve failed for deleted topic:', t.id, err)
+      }
+    }
+  }
+
+  deleteProject(opts: {
+    id: string
+    confirmName?: string
+    includeSubprojects?: boolean
+    cascadeIm?: boolean
+    dataDir?: string
+  }): { ok: true; deletedProjects: number; deletedTopics: number; detachedWikis: number; unlinkedFiles: number } {
+    let unlinkedFiles = 0
+    const res = this.store.write(() => {
+      const deleted = this.store.deleteProjectCascade(opts)
+      this.changed()
+      this.store.after(() => {
+        this.dispatchDeletedUnobserve(deleted.deletedTopicSnapshots)
+        unlinkedFiles = unlinkDeletedArtifacts(opts.dataDir, deleted.filesToUnlink)
+      })
+      return deleted
+    })
+    return {
+      ok: true,
+      deletedProjects: res.deletedProjects,
+      deletedTopics: res.deletedTopics,
+      detachedWikis: res.detachedWikis,
+      unlinkedFiles,
+    }
+  }
+
+  deleteTopic(opts: { id: string; cascadeIm?: boolean; dataDir?: string }): {
+    ok: true
+    id: string
+    unboundWorkItems: number
+    disabledRules: number
+  } {
+    const res = this.store.write(() => {
+      const deleted = this.store.deleteTopicCascade(opts)
+      this.changed()
+      this.store.after(() => {
+        this.dispatchDeletedUnobserve([deleted.topicSnapshot])
+        unlinkDeletedArtifacts(opts.dataDir, deleted.filesToUnlink)
+      })
+      return deleted
+    })
+    return {
+      ok: true,
+      id: res.topicSnapshot.id,
+      unboundWorkItems: res.unboundWorkItems,
+      disabledRules: res.disabledRules,
+    }
+  }
+
   private deliver(link: Connection, job: Job): void {
     const { topic, command } = job
-    const current = this.store.needTopic(topic.id)
+    if (command.op === 'unobserve') {
+      link.deliver({ type: 'job', job })
+      return
+    }
+    const current = this.store.getTopic(topic.id)
+    if (!current) {
+      this.store.removeOutbox(job.id)
+      return
+    }
     if (command.op === 'send' || command.op === 'observe') {
       try {
         this.allowed(this.store.needProject(current.project), current.node)
@@ -661,6 +853,18 @@ export class Hub {
       const receipt = event.id ? this.store.getReceipt(event.id) : undefined
       if (event.type === 'user' && receipt && receipt.topic === topicId) return
       if (!this.record(topicId, event, dedupeSource)) return
+
+      if (event.type === 'controls' && Array.isArray(event.controls) && event.controls.length > 0 && topic.node && topic.driver) {
+        const incoming = stripControlSessionState(event.controls)
+        if (incoming.length > 0) {
+          const cacheKey = `${topic.node}:${topic.driver}`
+          const prior = this.store.getMeta<Control[]>(DRIVER_CONTROLS_NS, cacheKey) ?? []
+          const mergedMap = new Map<string, Control>()
+          for (const c of prior) mergedMap.set(c.id, c)
+          for (const c of incoming) mergedMap.set(c.id, c)
+          this.store.putMeta(DRIVER_CONTROLS_NS, cacheKey, [...mergedMap.values()], topic.node)
+        }
+      }
 
       if ((event.type === 'status' && event.state === 'failed') || (event.type === 'error' && event.state === 'fatal')) {
         this.observed.get(nodeId)?.delete(topicId)

@@ -1,7 +1,10 @@
-import { Copy, KeyRound, RefreshCw } from 'lucide'
+import { Copy, KeyRound, Plus, RefreshCw } from 'lucide'
 import type { Context } from '../../contracts/api.ts'
 import { fmtDate, tr } from '../i18n.ts'
-import { button, confirmModal, el, errorState, field, idChip, input, loadingState, lozenge, modal, modalActions, pageHeader, select, type StatusTone } from '../ui.ts'
+import {
+  button, confirmModal, dataTable, el, errorState, field, idChip, input, loadingState,
+  lozenge, modal, modalActions, pageHeader, select, settingsGroup, toggleSwitch, type StatusTone,
+} from '../ui.ts'
 
 type Binding = { id: string; bot: string; group: boolean; actor: string; chat: string; topic: string; project: string; channel?: string }
 type Source = { id: string; name: string; binding?: string; kind: string; topic: string; mode: string; retiresAt?: number; queue?: string }
@@ -15,6 +18,7 @@ type Status = {
 }
 type DndConfig = { enabled: boolean; start: string; end: string; utcOffsetMinutes?: number; tz?: string; digestWindowMs?: number; allowUrgent?: boolean }
 type DndReply = { config: DndConfig; quiet: boolean; pending: { key: string; items: { id: string }[] }[] }
+type ExternalQueueItem = { id: string; source?: string; project?: string; topic?: string; queue?: string; event?: string; state: string; at: number; updatedAt?: number }
 
 function formatDndZone(cfg: DndConfig): string {
   if (cfg.tz) return cfg.tz
@@ -30,23 +34,24 @@ function stateLabel(key: string) {
     awaiting: tr('已连接，请先向机器人发送一条私聊消息'), expired: tr('登录已过期，请重新扫码'),
     storage: tr('状态文件无法读写，收发已暂停'), retry: tr('稍后自动重连'),
     recorded: tr('已记录'), pending: tr('等待接收'), completed: tr('已完成'), delivered: tr('已投递'),
-    failed: tr('执行失败'), cancelled: tr('已取消'), start: tr('运行中'), ack: tr('已接收'),
+    failed: tr('执行失败'), cancelled: tr('已取消'), start: tr('运行中'), ack: tr('已接收'), queued: tr('已入队'), claimed: tr('处理中'),
   }
   return map[key] ?? key
 }
 function statusTone(state: string): StatusTone {
   if (['ready', 'sent', 'completed', 'delivered', 'recorded', 'ack'].includes(state)) return 'success'
-  if (['connecting', 'start', 'pending', 'retry'].includes(state)) return 'info'
+  if (['connecting', 'start', 'pending', 'retry', 'queued', 'claimed'].includes(state)) return 'info'
   if (['displaced', 'awaiting', 'unconfirmed', 'expired'].includes(state)) return 'warning'
   return ['failed', 'rejected', 'storage', 'withdrawn'].includes(state) ? 'danger' : 'neutral'
 }
 const looksOpaqueId = (v?: string) => Boolean(v && v.length >= 16 && /^[A-Za-z0-9_-]+$/.test(v))
 
 export function mount(root: HTMLElement, _view: string, ctx: Context) {
-  const page = el('section', 'stack module-page')
+  const page = el('section', 'stack module-page module-wide')
   const endpoint = (p: string) => '/api/im/' + p
   root.replaceChildren(page)
-  let active = true, loaded = false, rev = 0, qrDialog: HTMLDialogElement | undefined, botOpen: boolean | undefined, eventsOpen = false
+  let active = true, loaded = false, rev = 0, qrDialog: HTMLDialogElement | undefined, botOpen: boolean | undefined
+  let opsTab: 'bindings' | 'sources' | 'queue' | undefined
   const header = () => pageHeader(tr('外部连接'), { actions: [button(tr('刷新'), () => void refresh(true), RefreshCw, 'btn')] })
   page.replaceChildren(header(), loadingState())
 
@@ -57,7 +62,8 @@ export function mount(root: HTMLElement, _view: string, ctx: Context) {
     }, undefined, cls)
     return b
   }
-  const topicName = (id: string) => {
+  const topicName = (id?: string) => {
+    if (!id) return '—'
     const t = ctx.state.topics.find((v) => v.id === id)
     return (ctx.state.projects.find((p) => p.id === t?.project)?.name ?? tr('已归档项目')) + ' · ' + (t?.name ?? tr('已关闭话题'))
   }
@@ -132,9 +138,14 @@ export function mount(root: HTMLElement, _view: string, ctx: Context) {
   async function refresh(showLoading = false) {
     const seq = ++rev
     if (showLoading && !loaded) page.replaceChildren(header(), loadingState())
-    let data: Status, dnd: DndReply | null
+    let data: Status, dnd: DndReply | null, extQueue: ExternalQueueItem[]
     try {
-      [data, dnd] = await Promise.all([ctx.api<Status>(endpoint('status')), ctx.api<DndReply>(endpoint('dnd')).catch(() => null)])
+      const [statusRes, dndRes, queueRes] = await Promise.all([
+        ctx.api<Status>(endpoint('status')),
+        ctx.api<DndReply>(endpoint('dnd')).catch(() => null),
+        ctx.api<{ items?: ExternalQueueItem[] }>(endpoint('external-queue?limit=30')).catch(() => ({ items: [] as ExternalQueueItem[] })),
+      ])
+      data = statusRes; dnd = dndRes; extQueue = Array.isArray(queueRes?.items) ? queueRes.items : []
     } catch (e) {
       if (!active || seq !== rev) return
       if (!loaded) page.replaceChildren(header(), errorState(e, () => void refresh(true)))
@@ -144,71 +155,78 @@ export function mount(root: HTMLElement, _view: string, ctx: Context) {
     if (!active || seq !== rev) return
     loaded = true
     const post = async (action: string, b: object) => { await ctx.api(endpoint(action), b); await refresh() }
-    const renderToggles = (channel: 'wecom' | 'weixin', current?: ChannelToggles) => {
+
+    const renderToggleGroup = (channel: 'wecom' | 'weixin', current?: ChannelToggles) => {
       const cfg: ChannelToggles = { chat: current?.chat !== false, notify: current?.notify !== false, approveLogin: current?.approveLogin !== false }
-      const mk = (key: keyof ChannelToggles, label: string) => {
-        const box = input(); box.type = 'checkbox'; box.checked = cfg[key]
-        box.onchange = async () => {
-          const prev = !box.checked; box.disabled = true
-          try { await ctx.api(endpoint('toggles'), { channel, [key]: box.checked }); ctx.notice(tr('已更新渠道开关')) }
-          catch (e) { box.checked = prev; ctx.notice(e instanceof Error ? e.message : String(e)) }
-          finally { box.disabled = false }
-        }
-        return el('label', 'check-row', box, label)
-      }
-      return row(mk('chat', tr('允许对话')), mk('notify', tr('允许通知')), mk('approveLogin', tr('允许审批登录')))
+      const mk = (key: keyof ChannelToggles, label: string) =>
+        toggleSwitch(label, cfg[key], async (checked) => {
+          await ctx.api(endpoint('toggles'), { channel, [key]: checked })
+          ctx.notice(tr('已更新渠道开关'))
+        })
+      const grp = settingsGroup(mk('chat', tr('允许对话')), mk('notify', tr('允许通知')), mk('approveLogin', tr('允许审批登录')))
+      grp.classList.add('flat')
+      return grp
     }
 
+    // 1. Top 2-Column Channel Cards (WeCom | Personal WeChat)
     const id = input(data.bot, tr('机器人 ID')), secret = input('', data.bot ? tr('留空保留原密钥') : tr('机器人 Secret'))
     secret.type = 'password'; secret.autocomplete = 'new-password'
     const saveBot = el('button', 'btn primary', tr('保存并连接')); saveBot.type = 'submit'
-    const botForm = el('form', 'stack', field(tr('机器人 ID'), id), field(tr('连接密钥'), secret),
+    const botForm = el('form', 'stack',
+      el('div', 'form-grid-2', field(tr('机器人 ID'), id), field(tr('连接密钥'), secret)),
       row(saveBot, data.bot ? button(tr('断开并清除密钥'), () => confirmModal(tr('断开并清除密钥'), tr('断开企微连接并清除本机密钥？已保存的目标和历史报警会保留。'), tr('断开并清除密钥'), () => post('config', { disabled: true }), { danger: true }), undefined, 'btn danger') : null))
     botForm.onsubmit = async (e) => { e.preventDefault(); try { await post('config', { id: id.value, secret: secret.value }) } catch (err) { ctx.notice(err instanceof Error ? err.message : String(err)) } }
-    const botDetails = el('details', 'stack', el('summary', '', tr('企业微信机器人设置')), botForm)
+    const botDetails = el('details', 'stack', el('summary', '', tr('凭据配置')), botForm)
     botDetails.open = botOpen ?? (!data.bot && !data.personal.id)
     botDetails.ontoggle = () => { botOpen = botDetails.open }
     const wecomCard = el('section', 'module-card',
       row(el('h2', 'grow', tr('企业微信机器人设置')), lozenge(data.connection === 'ready' ? tr('企微已连接') : stateLabel(data.connection), statusTone(data.connection)), data.bot ? act(tr('重新连接'), () => post('reconnect', {})) : null),
-      data.bot ? renderToggles('wecom', data.toggles?.wecom) : null, botDetails)
+      data.bot ? renderToggleGroup('wecom', data.toggles?.wecom) : el('small', 'muted', tr('当前渠道尚未配置。')),
+      botDetails)
 
     const wx = data.personal
     const wxCard = el('section', 'module-card',
       row(el('h2', 'grow', tr('个人微信')), lozenge(wx.status === 'ready' ? tr('已连接') : stateLabel(wx.status), statusTone(wx.status)),
         act(wx.id ? tr('重新扫码') : tr('连接微信'), connect, wx.id ? 'btn' : 'btn primary'),
         wx.id ? button(tr('断开'), () => confirmModal(tr('断开'), tr('断开个人微信并清除本机登录？'), tr('断开'), () => post('weixin/disconnect', {}), { danger: true }), undefined, 'btn danger') : null),
-      wx.id ? renderToggles('weixin', data.toggles?.weixin) : null,
+      wx.id ? renderToggleGroup('weixin', data.toggles?.weixin) : el('small', 'muted', tr('当前渠道尚未配置。')),
       el('small', 'muted', tr('在微信私聊发送“我想换个项目”，回复序号选择话题。需要固定时发送“固定当前项目”。')))
 
+    const channelsGrid = el('div', 'channels-grid', wecomCard, wxCard)
+
+    // 2. Middle Compact DND & Digest Card
     const dndCard = dnd ? (() => {
       const cfg = dnd.config
-      const enabled = input(); enabled.type = 'checkbox'; enabled.checked = Boolean(cfg.enabled)
+      let dndEnabled = Boolean(cfg.enabled), dndUrgent = cfg.allowUrgent !== false
       const start = input(cfg.start || '22:00'); start.type = 'time'
       const end = input(cfg.end || '08:00'); end.type = 'time'
       const tz = input(formatDndZone(cfg), 'Asia/Shanghai / UTC+8')
       const digestMin = input(String(Math.round((cfg.digestWindowMs ?? 0) / 60000))); digestMin.type = 'number'; digestMin.min = '0'; digestMin.max = '1440'
-      const urgent = input(); urgent.type = 'checkbox'; urgent.checked = cfg.allowUrgent !== false
       const pill = lozenge(dnd.quiet ? tr('当前免打扰中') : cfg.enabled ? tr('已启用') : tr('未启用'), dnd.quiet ? 'warning' : cfg.enabled ? 'success' : 'neutral')
       const saveBtn = act(tr('保存免打扰设置'), async () => {
         const mins = Math.max(0, Math.min(1440, Math.round(Number(digestMin.value || 0))))
-        await ctx.api(endpoint('dnd'), { enabled: enabled.checked, start: start.value, end: end.value, tz: tz.value.trim() || 'UTC', allowUrgent: urgent.checked, digestWindowMs: mins * 60000 })
+        await ctx.api(endpoint('dnd'), { enabled: dndEnabled, start: start.value, end: end.value, tz: tz.value.trim() || 'UTC', allowUrgent: dndUrgent, digestWindowMs: mins * 60000 })
         ctx.notice(tr('已保存免打扰设置')); await refresh()
       }, 'btn primary')
       const flushBtn = dnd.pending.length ? act(tr('立即发送摘要'), async () => {
         const res = await ctx.api<{ flushed: number }>(endpoint('dnd'), { action: 'flush', force: true })
         ctx.notice(tr('已发送 {0} 组摘要', res?.flushed ?? 0)); await refresh()
       }) : null
+      const switches = settingsGroup(
+        toggleSwitch(tr('启用免打扰时段'), dndEnabled, (v) => { dndEnabled = v }),
+        toggleSwitch(tr('允许紧急报警突破免打扰'), dndUrgent, (v) => { dndUrgent = v }),
+      )
+      switches.classList.add('flat')
       return el('section', 'module-card',
         row(el('h3', 'grow', tr('免打扰与摘要')), pill, dnd.pending.length ? el('small', 'muted tabular', tr('待发摘要 {0} 组', dnd.pending.length)) : null, flushBtn),
-        el('label', 'check-row', enabled, tr('启用免打扰时段')),
-        row(field(tr('开始时间'), start), field(tr('结束时间'), end), field(tr('时区或 UTC 偏移'), tz), field(tr('摘要聚合窗口（分钟）'), digestMin)),
-        el('label', 'check-row', urgent, tr('允许紧急报警突破免打扰')), row(saveBtn))
+        switches,
+        el('div', 'dnd-grid', field(tr('开始时间'), start), field(tr('结束时间'), end), field(tr('时区或 UTC 偏移'), tz), field(tr('摘要聚合窗口（分钟）'), digestMin)),
+        el('div', 'dnd-footer', saveBtn))
     })() : null
 
-    page.replaceChildren(header(), wecomCard, wxCard, ...(dndCard ? [dndCard] : []))
-
+    // 3. Bottom Segmented Data Tables (Alerts & Bindings | Webhook Sources | External Queue & Logs)
     const choices = ctx.state.topics.filter((t) => !t.archived).map((t) => [t.id, topicName(t.id)] as [string, string])
-    const create = (b?: Binding) => {
+    const createSource = (b?: Binding) => {
       const name = input('', tr('例如每日运行检查'), true), repo = input('', tr('组织名/仓库名')), repoField = field(tr('GitHub 仓库'), repo)
       const target = select(choices, b?.topic ?? ctx.topic?.id)
       const protocol = select([['tycho-v1', 'Tycho v1'], ['standard-webhooks', 'Standard Webhooks'], ['github', 'GitHub']])
@@ -246,67 +264,133 @@ export function mount(root: HTMLElement, _view: string, ctx: Context) {
       }
     }
 
-    const describe = (s: Source) => el('div', 'record row wrap',
-      el('div', 'grow stack',
-        row(el('b', '', s.name), lozenge(s.kind, 'neutral'), s.mode === 'external' && lozenge(tr('外部模式'), 'info'),
-          s.retiresAt ? lozenge(tr('旧密钥将于 {0} 失效', fmtDate(s.retiresAt)), 'warning') : null),
-        el('div', 'meta-row', el('span', '', topicName(s.topic)), idChip('/inbound/' + s.id, { prefix: tr('回调路径') }))),
-      row(
-        button(tr('轮换密钥'), () => confirmModal(tr('确认轮换密钥'), tr('生成新的签名密钥？旧密钥将在宽限期（24 小时）内继续有效。'), tr('轮换密钥'), async () => {
-          const res = await ctx.api<{ id: string; secret: string; path: string; retiresAt?: number }>(endpoint('rotate-source'), { id: s.id })
-          showSecretDialog(tr('保存接入信息'), res.path, res.secret, res.retiresAt ? tr('旧密钥将于 {0} 失效', fmtDate(res.retiresAt)) : undefined)
-          await refresh()
-        }), KeyRound, 'btn'),
-        button(tr('撤销来源'), () => confirmModal(tr('撤销来源'), tr('撤销后此签名密钥会失效。确认撤销？'), tr('撤销'), () => post('remove-source', { id: s.id }), { danger: true }), undefined, 'btn danger')))
+    const visibleBindings = data.bindings.filter((v) => v.bot === (v.channel === 'weixin' ? wx.id : data.bot))
+    const logCount = extQueue.length + data.events.length + data.outgoing.length
+    if (!opsTab) opsTab = (data.bot || wx.id) ? 'bindings' : 'sources'
 
-    const eventsCard = el('section', 'module-card', row(el('h3', 'grow', tr('外部事件')), choices.length ? button(tr('添加事件来源'), () => create(), undefined, 'btn primary') : null))
-    if (!choices.length) eventsCard.append(el('p', 'muted', tr('先创建话题，再设置外部事件来源。')))
-    for (const s of data.sources.filter((v) => !v.binding)) eventsCard.append(describe(s))
-    if (data.events.length) {
-      const det = el('details', 'stack', el('summary', '', tr('最近事件')),
-        ...data.events.map((e) => el('div', 'record row wrap',
-          el('span', 'grow', (data.sources.find((source) => source.id === e.source)?.name ?? tr('已撤销来源')) + ' · ' + topicName(e.topic)),
-          el('small', 'muted tabular', fmtDate(e.at)), lozenge(stateLabel(e.state), statusTone(e.state)))))
-      det.open = eventsOpen; det.ontoggle = () => { eventsOpen = det.open }
-      eventsCard.append(det)
-    }
-    page.append(eventsCard)
-    if (!data.bot && !wx.id) return
+    const opsBody = el('div', 'stack')
+    const segItems: Array<{ id: 'bindings' | 'sources' | 'queue'; label: string; count: number }> = [
+      { id: 'bindings', label: tr('报警与绑定'), count: visibleBindings.length },
+      { id: 'sources', label: tr('Webhook 事件来源'), count: data.sources.length },
+      { id: 'queue', label: tr('外部队列与日志'), count: logCount },
+    ]
+    const segBtns = new Map<string, HTMLButtonElement>()
 
-    const topic = select(choices, ctx.topic?.id), kind = select([['single', tr('私聊')], ['group', tr('群聊')]])
-    const user = input('', tr('允许反馈的成员 ID')), chat = input('', tr('群 ID'))
-    chat.hidden = true; kind.onchange = () => { chat.hidden = kind.value !== 'group' }
-    const alertsCard = el('section', 'module-card', el('h3', '', tr('报警与反馈')),
-      el('p', 'muted', tr('每条报警都带有独立反馈编号。成员在原聊天中按提示回复，消息会回到发送报警的话题。')))
-    if (!choices.length) alertsCard.append(el('p', 'muted', tr('请先在目标项目中创建话题。')))
-    else if (data.bot) alertsCard.append(field(tr('接收企微反馈的话题'), topic), row(kind, user, chat, act(tr('绑定目标'), () => post('bind', {
-      topic: topic.value, project: ctx.state.topics.find((t) => t.id === topic.value)?.project, group: kind.value === 'group', actor: user.value, chat: chat.value,
-    }), 'btn primary')))
-    for (const b of data.bindings.filter((v) => v.bot === (v.channel === 'weixin' ? wx.id : data.bot))) {
-      const targetMeta = el('div', 'meta-row grow')
-      if (b.channel === 'weixin') targetMeta.append(lozenge(tr('个人微信私聊'), 'info'))
-      else if (b.group) {
-        targetMeta.append(lozenge(tr('群聊'), 'info'))
-        if (b.chat) targetMeta.append(looksOpaqueId(b.chat) ? idChip(b.chat) : el('code', '', b.chat))
-        if (b.actor) targetMeta.append(looksOpaqueId(b.actor) ? idChip(b.actor) : el('code', '', b.actor))
-      } else {
-        targetMeta.append(lozenge(tr('私聊'), 'info'))
-        if (b.actor) targetMeta.append(looksOpaqueId(b.actor) ? idChip(b.actor) : el('code', '', b.actor))
+    function renderOpsTab() {
+      for (const [k, btn] of segBtns) btn.setAttribute('aria-pressed', String(k === opsTab))
+      if (opsTab === 'bindings') {
+        const nodes: HTMLElement[] = []
+        if (!choices.length) {
+          nodes.push(el('small', 'muted', tr('请先在目标项目中创建话题。')))
+        } else if (data.bot) {
+          const topic = select(choices, ctx.topic?.id), kind = select([['single', tr('私聊')], ['group', tr('群聊')]])
+          const user = input('', tr('允许反馈的成员 ID')), chat = input('', tr('群 ID'))
+          const chatField = field(tr('群 ID'), chat)
+          chatField.hidden = true; kind.onchange = () => { chatField.hidden = kind.value !== 'group' }
+          nodes.push(el('div', 'stack',
+            el('div', 'bind-bar',
+              field(tr('接收企微反馈的话题'), topic),
+              field(tr('类型'), kind),
+              field(tr('允许反馈的成员 ID'), user),
+              act(tr('绑定目标'), () => post('bind', {
+                topic: topic.value, project: ctx.state.topics.find((t) => t.id === topic.value)?.project, group: kind.value === 'group', actor: user.value, chat: chat.value,
+              }), 'btn primary')),
+            chatField))
+        }
+        const bindRows = visibleBindings.map((b) => {
+          const targetEl = el('div', 'meta-row')
+          if (b.channel === 'weixin') targetEl.append(lozenge(tr('个人微信私聊'), 'info'))
+          else if (b.group) {
+            targetEl.append(lozenge(tr('群聊'), 'info'))
+            if (b.chat) targetEl.append(looksOpaqueId(b.chat) ? idChip(b.chat) : el('code', '', b.chat))
+            if (b.actor) targetEl.append(looksOpaqueId(b.actor) ? idChip(b.actor) : el('code', '', b.actor))
+          } else {
+            targetEl.append(lozenge(tr('私聊'), 'info'))
+            if (b.actor) targetEl.append(looksOpaqueId(b.actor) ? idChip(b.actor) : el('code', '', b.actor))
+          }
+          const linkedCount = data.sources.filter((s) => s.binding === b.id).length
+          return [
+            lozenge(b.channel === 'weixin' ? tr('个人微信') : tr('企业微信'), 'neutral'),
+            el('div', 'stack', el('b', '', topicName(b.topic)), linkedCount ? el('small', 'muted tabular', tr('{0} 项', linkedCount)) : null),
+            targetEl,
+            el('div', 'table-actions',
+              button(tr('新建报警来源'), () => createSource(b), undefined, 'btn'),
+              button(tr('解除绑定'), () => confirmModal(tr('解除绑定'), tr('解除绑定会撤销关联的来源及其签名密钥。原报警的反馈将无法再投递。确认解除？'), tr('解除绑定'), () => post('unbind', { id: b.id }), { danger: true }), undefined, 'btn danger')),
+          ]
+        })
+        nodes.push(dataTable([{ label: tr('渠道'), className: 'col-nowrap' }, { label: tr('目标话题'), className: 'col-text' }, { label: tr('目标'), className: 'col-text' }, { label: tr('操作'), align: 'right', className: 'col-nowrap' }], bindRows, { empty: tr('暂无绑定目标。') }))
+        opsBody.replaceChildren(...nodes)
+        return
       }
-      const item = el('div', 'record stack', row(el('b', 'grow', topicName(b.topic)), button(tr('新建报警来源'), () => create(b), undefined, 'btn'),
-        button(tr('解除绑定'), () => confirmModal(tr('解除绑定'), tr('解除绑定会撤销关联的来源及其签名密钥。原报警的反馈将无法再投递。确认解除？'), tr('解除绑定'), () => post('unbind', { id: b.id }), { danger: true }), undefined, 'btn danger')), targetMeta)
-      for (const s of data.sources.filter((s) => s.binding === b.id)) item.append(describe(s))
-      alertsCard.append(item)
-    }
-    page.append(alertsCard)
-    if (data.outgoing.length) {
-      const outCard = el('section', 'module-card', el('h3', '', tr('最近发送')))
-      for (const out of [...data.outgoing].reverse()) {
-        const b = data.bindings.find((item) => item.id === out.binding)
-        outCard.append(el('div', 'record row wrap', el('span', 'grow', b ? topicName(b.topic) : out.binding ? tr('已解除绑定') : tr('微信菜单')), el('small', 'muted tabular', fmtDate(out.at)), lozenge(stateLabel(out.state), statusTone(out.state))))
+
+      if (opsTab === 'sources') {
+        const srcRows = data.sources.map((s) => [
+          el('div', 'row wrap', el('b', '', s.name), s.mode === 'external' ? lozenge(tr('外部模式'), 'info') : null),
+          lozenge(s.kind, 'neutral'),
+          el('span', '', topicName(s.topic)),
+          idChip('/inbound/' + s.id),
+          s.retiresAt ? lozenge(tr('旧密钥将于 {0} 失效', fmtDate(s.retiresAt)), 'warning') : lozenge(tr('已启用'), 'success'),
+          el('div', 'table-actions',
+            button(tr('轮换密钥'), () => confirmModal(tr('确认轮换密钥'), tr('生成新的签名密钥？旧密钥将在宽限期（24 小时）内继续有效。'), tr('轮换密钥'), async () => {
+              const res = await ctx.api<{ id: string; secret: string; path: string; retiresAt?: number }>(endpoint('rotate-source'), { id: s.id })
+              showSecretDialog(tr('保存接入信息'), res.path, res.secret, res.retiresAt ? tr('旧密钥将于 {0} 失效', fmtDate(res.retiresAt)) : undefined)
+              await refresh()
+            }), KeyRound, 'btn'),
+            button(tr('撤销来源'), () => confirmModal(tr('撤销来源'), tr('撤销后此签名密钥会失效。确认撤销？'), tr('撤销'), () => post('remove-source', { id: s.id }), { danger: true }), undefined, 'btn danger')),
+        ])
+        opsBody.replaceChildren(
+          !choices.length ? el('small', 'muted', tr('先创建话题，再设置外部事件来源。')) : el('span'),
+          dataTable([{ label: tr('来源'), className: 'col-text' }, { label: tr('协议'), className: 'col-nowrap' }, { label: tr('目标话题'), className: 'col-text' }, { label: tr('回调路径'), className: 'col-nowrap' }, { label: tr('状态'), className: 'col-nowrap' }, { label: tr('操作'), align: 'right', className: 'col-nowrap' }], srcRows, { empty: tr('暂无外部事件来源。') }),
+        )
+        return
       }
-      page.append(outCard)
+
+      // Queue & Logs tab
+      const nodes: HTMLElement[] = []
+      const qRows = extQueue.map((item) => [
+        el('div', 'row wrap', el('span', '', item.queue || tr('外部队列')), idChip(item.id)),
+        el('span', '', data.sources.find((s) => s.id === item.source)?.name || item.event || '—'),
+        el('span', '', topicName(item.topic)),
+        el('span', 'muted tabular', fmtDate(item.updatedAt || item.at)),
+        lozenge(stateLabel(item.state), statusTone(item.state)),
+      ])
+      nodes.push(el('div', 'stack',
+        el('h3', '', tr('外部队列')),
+        dataTable([{ label: tr('队列'), className: 'col-nowrap' }, { label: tr('来源'), className: 'col-text' }, { label: tr('目标话题'), className: 'col-text' }, { label: tr('时间'), className: 'col-nowrap' }, { label: tr('状态'), className: 'col-nowrap' }], qRows, { empty: tr('暂无外部队列消息。') })))
+
+      const combinedLogs: Array<{ kind: string; label: string; at: number; state: string }> = [
+        ...data.events.map((e) => ({ kind: tr('外部事件'), label: (data.sources.find((s) => s.id === e.source)?.name ?? tr('已撤销来源')) + ' · ' + topicName(e.topic), at: e.at, state: e.state })),
+        ...data.outgoing.map((o) => {
+          const b = data.bindings.find((item) => item.id === o.binding)
+          return { kind: tr('最近发送'), label: b ? topicName(b.topic) : o.binding ? tr('已解除绑定') : tr('微信菜单'), at: o.at, state: o.state }
+        }),
+      ].sort((a, b) => b.at - a.at)
+      if (combinedLogs.length) {
+        nodes.push(el('div', 'stack',
+          el('h3', '', tr('最近事件')),
+          dataTable([{ label: tr('类型'), className: 'col-nowrap' }, { label: tr('目标话题'), className: 'col-text' }, { label: tr('时间'), className: 'col-nowrap' }, { label: tr('状态'), className: 'col-nowrap' }], combinedLogs.slice(0, 30).map((item) => [
+            lozenge(item.kind, 'neutral'),
+            el('span', '', item.label),
+            el('span', 'muted tabular', fmtDate(item.at)),
+            lozenge(stateLabel(item.state), statusTone(item.state)),
+          ]))))
+      }
+      opsBody.replaceChildren(...nodes)
     }
+
+    const segBar = el('div', 'ops-seg-bar')
+    for (const seg of segItems) {
+      const b = button(`${seg.label} (${seg.count})`, () => { opsTab = seg.id; renderOpsTab() }, undefined, 'segmented-btn')
+      b.setAttribute('aria-pressed', String(seg.id === opsTab))
+      segBtns.set(seg.id, b)
+      segBar.append(b)
+    }
+    const opsCard = el('section', 'module-card',
+      row(segBar, el('span', 'grow'), choices.length ? button(tr('添加事件来源'), () => createSource(), Plus, 'btn primary') : null),
+      opsBody)
+    renderOpsTab()
+
+    page.replaceChildren(header(), channelsGrid, ...(dndCard ? [dndCard] : []), opsCard)
   }
   void refresh()
   return {

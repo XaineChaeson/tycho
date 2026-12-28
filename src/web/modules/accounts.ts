@@ -2,7 +2,10 @@ import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide'
 import type { Context } from '../../contracts/api.ts'
 import { groups, keyOf, type Catalog, type ManagedAccount, type ProjectLoginScope } from '../../modules/identity/groups.ts'
 import { fmtDate, language, tr } from '../i18n.ts'
-import { button, confirmModal, el, errorState, field, input, loadingState, lozenge, modal, modalActions, select, type StatusTone } from '../ui.ts'
+import {
+  button, confirmModal, dataTable, el, errorState, field, input, loadingState,
+  lozenge, modal, modalActions, select, settingRow, settingsGroup, toggleSwitch, type StatusTone,
+} from '../ui.ts'
 
 type QuotaEntry = { node?: string; nodeName?: string; driver?: string; label?: string; account?: string; plan?: string; status?: string; note?: string; usage?: Record<string, unknown>; updatedAt?: number }
 type QuotaRefreshReply = { refreshed?: string[]; failed?: { node: string; error: string }[]; items?: QuotaEntry[] }
@@ -129,56 +132,65 @@ export function mountAccounts(root: HTMLElement, ctx: Context) {
     try {
       const [data, quota] = await Promise.all([ctx.api<Catalog>('/api/accounts'), ctx.api<{ items?: QuotaEntry[] }>('/api/quota').catch(() => null)])
       if (ticket !== revision || !section.isConnected) return
-      const available = groups(ctx.state.nodes).filter((group) => group.identity)
-      const block = el('section', 'manage-block stack', el('h2', '', tr('账号偏好')),
-        el('p', 'muted', tr('为同一账号选择可用机器。只保存名称和选择，不复制登录凭据。')))
-      const known = new Map(data.registrations.map((a) => [keyOf(a.adapter, a.identity), a]))
-      async function save(payload: object, btn?: HTMLButtonElement) {
-        if (btn) btn.disabled = true
-        try { await ctx.api('/api/accounts', payload); dirty = false; ctx.notice(tr('已更新账号偏好')); await render() }
-        catch (error) { ctx.notice((error as Error).message); if (btn) btn.disabled = false }
-      }
-      for (const { key, account, identity, adapter, members } of available) {
-        const saved = known.get(key), title = account || adapter; known.delete(key)
-        const name = input(saved?.name ?? title, tr('账号名称'), true); name.oninput = () => { dirty = true }
-        const nodes = [...new Map(members.map((m) => [m.node.id, m.node])).values()]
-        const targets = nodes.map((n) => {
-          const check = input(); check.type = 'checkbox'; check.checked = saved ? saved.nodes.includes(n.id) : true; check.onchange = () => { dirty = true }
-          return { id: n.id, check, label: el('label', 'check-row', check, n.name) }
-        })
-        const preferred = input(); preferred.type = 'checkbox'; preferred.checked = data.preferred === key; preferred.onchange = () => { dirty = true }
-        const submit = button(tr('保存'), () => void save({ identity, adapter, name: name.value, nodes: targets.filter((n) => n.check.checked).map((n) => n.id), preferred: preferred.checked }, submit), undefined, 'btn primary')
-        const removeBtn: HTMLButtonElement | undefined = saved ? button(tr('移除偏好'), () => void save({ identity, adapter, remove: true }, removeBtn), undefined, 'btn danger') : undefined
-        const det = el('details', 'manage-line',
-          el('summary', '', el('span', 'grow', `${members[0].driver.label} · ${saved?.name || title}`), preferred.checked ? lozenge(tr('默认账号'), 'info') : null),
-          el('div', 'stack', field(tr('名称'), name), el('div', 'row wrap', ...targets.map((n) => n.label)), el('label', 'check-row', preferred, tr('设为默认账号')), el('div', 'row wrap', submit, removeBtn)))
-        det.open = openKeys.has(key); det.ontoggle = () => { if (det.open) openKeys.add(key); else openKeys.delete(key) }
-        block.append(det)
-      }
-      for (const { adapter, identity, name } of known.values()) {
-        const rmBtn = button(tr('移除偏好'), () => void save({ adapter, identity, remove: true }, rmBtn), undefined, 'btn danger')
-        block.append(el('div', 'manage-line row wrap', el('span', 'grow', name + ' · ' + tr('当前没有机器报告此登录')), rmBtn))
-      }
-      if (!available.length && !known.size) block.append(el('small', 'muted', tr('原生工具报告账号身份后，可设置跨机器偏好。')))
+      const blocks: HTMLElement[] = []
 
-      const blocks: HTMLElement[] = [block]
+      // 1. 2-Column Quota Meter Cards
+      const quotaItems: QuotaEntry[] = quota?.items ?? ctx.state.nodes.flatMap((n) => n.drivers.filter((d) => d.plan || d.usage).map((d) => ({
+        node: n.id, nodeName: n.name, driver: d.id, label: d.label, account: d.account, plan: d.plan, note: d.note, usage: d.usage as Record<string, unknown> | undefined,
+      })))
+      const quotaCards: HTMLElement[] = []
+      for (const q of quotaItems) {
+        const nodeName = q.nodeName || ctx.state.nodes.find((n) => n.id === q.node)?.name || ''
+        const usageLines = formatQuotaDetails(q.usage)
+        const badges: HTMLElement[] = []
+        if (q.plan) badges.push(lozenge(q.plan, 'info'))
+        if (q.status) badges.push(lozenge(quotaStatusLabel(q.status), quotaStatusTone(q.status)))
+        if (q.note) badges.push(lozenge(q.note, 'neutral'))
+        if (!badges.length && !usageLines.length) continue
+        const body = el('div', 'stack')
+        for (const item of usageLines) {
+          const pct = parsePercent(item)
+          if (pct !== null) {
+            const meter = el('progress', 'quota-meter' + (pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : ''))
+            meter.max = 100; meter.value = pct; meter.setAttribute('aria-label', item)
+            body.append(el('div', 'quota-row', el('div', 'quota-head', el('span', 'tabular', item)), meter))
+          } else body.append(el('small', 'muted tabular', item))
+        }
+        quotaCards.push(el('article', 'quota-card',
+          el('div', 'quota-card-head',
+            el('div', 'stack grow', el('span', 'quota-card-title', [nodeName, q.label || q.driver, q.account].filter(Boolean).join(' · ')),
+              q.updatedAt ? el('small', 'muted tabular', tr('更新于 {0}', fmtDate(q.updatedAt))) : null),
+            badges.length ? el('div', 'row wrap', ...badges) : null),
+          body))
+      }
+      if (quotaCards.length) blocks.push(el('div', 'quota-grid', ...quotaCards))
+
+      // 2. 2-Column Split: Managed API Accounts | Project Login Scope
       const managedItems = data.managed ?? []
-      const managedBlock = el('section', 'manage-block stack',
-        el('div', 'row wrap', el('h2', 'grow', tr('托管账号')), button(tr('添加托管账号'), () => openManagedModal(), Plus, 'btn')),
-        el('p', 'muted', tr('保存自定义接口地址与 API Key（密钥仅存于主机受保护目录，不写入数据库）。')))
-      if (!managedItems.length) managedBlock.append(el('small', 'muted', tr('尚无托管 API 账号。')))
-      else for (const item of managedItems) {
-        managedBlock.append(el('div', 'manage-line row wrap',
-          el('div', 'grow', el('div', 'row wrap', el('b', '', item.name), lozenge(item.adapter, 'info'), item.preview ? el('code', '', item.preview) : null),
-            el('p', 'muted tabular', [item.providerUrl, item.models?.length ? item.models.join(', ') : '', fmtDate(item.updatedAt)].filter(Boolean).join(' · '))),
-          el('div', 'row wrap', button(tr('编辑'), () => openManagedModal(item), Pencil, 'btn'),
+      const managedCard = el('section', 'manage-block stack',
+        el('div', 'manage-block-head row wrap', el('h2', 'grow', tr('托管 API 账号')), button(tr('添加托管账号'), () => openManagedModal(), Plus, 'btn')),
+        el('small', 'muted', tr('保存自定义接口地址与 API Key（密钥仅存于主机受保护目录，不写入数据库）。')))
+      if (!managedItems.length) {
+        managedCard.append(el('small', 'muted', tr('尚无托管 API 账号。')))
+      } else {
+        const rows = managedItems.map((item) => settingRow(
+          item.name,
+          el('div', 'table-actions',
+            button(tr('编辑'), () => openManagedModal(item), Pencil, 'btn'),
             button(tr('删除'), () => confirmModal(tr('删除托管账号'), tr('删除托管账号「{0}」及其密钥？', item.name), tr('删除'), async () => {
               await ctx.api('/api/accounts/managed', { id: item.id, remove: true }); ctx.notice(tr('已删除托管账号')); await render()
-            }, { danger: true }), Trash2, 'btn danger'))))
+            }, { danger: true }), Trash2, 'btn danger')),
+          {
+            badge: lozenge(item.adapter, 'info'),
+            desc: [item.preview, item.providerUrl, item.models?.length ? item.models.join(', ') : '', fmtDate(item.updatedAt)].filter(Boolean).join(' · '),
+          },
+        ))
+        const grp = settingsGroup(...rows); grp.classList.add('flat')
+        managedCard.append(grp)
       }
-      blocks.push(managedBlock)
 
       const activeProjects = ctx.state.projects.filter((p) => !p.archived)
+      let scopeCard: HTMLElement | null = null
       if (activeProjects.length) {
         if (!selectedScopeProject || !activeProjects.some((p) => p.id === selectedScopeProject)) {
           selectedScopeProject = ctx.project?.id && !ctx.project.archived ? ctx.project.id : activeProjects[0].id
@@ -208,73 +220,115 @@ export function mountAccounts(root: HTMLElement, ctx: Context) {
             }, undefined, 'btn primary')
             const nodes: Node[] = [field(tr('固定执行机器与工具'), pinSel)]
             if (allowChecks.length) nodes.push(el('div', 'stack', el('small', 'muted', tr('允许使用的登录（留空表示不限）')), el('div', 'row wrap', ...allowChecks.map((c) => c.el))))
-            nodes.push(el('div', 'row', saveScopeBtn))
+            nodes.push(el('div', 'row', el('span', 'grow'), saveScopeBtn))
             scopeBody.replaceChildren(...nodes)
           } catch (ex) { scopeBody.replaceChildren(errorState(ex, () => void loadProjectScope(projectId))) }
         }
         scopeProjSelect.onchange = () => { selectedScopeProject = scopeProjSelect.value; void loadProjectScope(selectedScopeProject) }
-        blocks.push(el('section', 'manage-block stack', el('h2', '', tr('项目登录范围')), el('p', 'muted', tr('按项目限定允许使用的登录账号或固定执行机器与工具。')), field(tr('选择项目'), scopeProjSelect), scopeBody))
+        scopeCard = el('section', 'manage-block stack',
+          el('h2', '', tr('项目登录范围')),
+          el('small', 'muted', tr('按项目限定允许使用的登录账号或固定执行机器与工具。')),
+          field(tr('选择项目'), scopeProjSelect), scopeBody)
         void loadProjectScope(selectedScopeProject)
       }
+      blocks.push(scopeCard ? el('div', 'form-grid-2 accounts-split', managedCard, scopeCard) : managedCard)
 
+      // 3. Account Preferences (.settings-group)
+      const available = groups(ctx.state.nodes).filter((group) => group.identity)
+      const known = new Map(data.registrations.map((a) => [keyOf(a.adapter, a.identity), a]))
+      async function savePref(payload: object, btn?: HTMLButtonElement) {
+        if (btn) btn.disabled = true
+        try { await ctx.api('/api/accounts', payload); dirty = false; ctx.notice(tr('已更新账号偏好')); await render() }
+        catch (error) { ctx.notice((error as Error).message); if (btn) btn.disabled = false }
+      }
+      const prefRows: HTMLElement[] = []
+      for (const { key, account, identity, adapter, members } of available) {
+        const saved = known.get(key), title = account || adapter; known.delete(key)
+        const name = input(saved?.name ?? title, tr('账号名称'), true); name.oninput = () => { dirty = true }
+        const nodes = [...new Map(members.map((m) => [m.node.id, m.node])).values()]
+        const targets = nodes.map((n) => {
+          const check = input(); check.type = 'checkbox'; check.checked = saved ? saved.nodes.includes(n.id) : true; check.onchange = () => { dirty = true }
+          return { id: n.id, check, label: el('label', 'check-row', check, n.name) }
+        })
+        let isPreferred = data.preferred === key
+        const prefSwitch = toggleSwitch(tr('设为默认账号'), isPreferred, (v) => { isPreferred = v; dirty = true })
+        const submit = button(tr('保存'), () => void savePref({ identity, adapter, name: name.value, nodes: targets.filter((n) => n.check.checked).map((n) => n.id), preferred: isPreferred }, submit), undefined, 'btn primary')
+        const removeBtn: HTMLButtonElement | undefined = saved ? button(tr('移除偏好'), () => void savePref({ identity, adapter, remove: true }, removeBtn), undefined, 'btn danger') : undefined
+        const det = el('details', 'pref-details',
+          el('summary', '', el('span', 'grow', `${members[0].driver.label} · ${saved?.name || title}`), isPreferred ? lozenge(tr('默认账号'), 'info') : null, lozenge(tr('{0} 台机器', nodes.length), 'neutral')),
+          el('div', 'pref-body stack',
+            el('div', 'form-grid-2', field(tr('名称'), name), el('div', 'stack', el('span', 'field-label', tr('授权机器')), el('div', 'row wrap', ...targets.map((n) => n.label)))),
+            el('div', 'row wrap', prefSwitch, el('span', 'grow'), removeBtn, submit)))
+        det.open = openKeys.has(key); det.ontoggle = () => { if (det.open) openKeys.add(key); else openKeys.delete(key) }
+        prefRows.push(det)
+      }
+      for (const { adapter, identity, name } of known.values()) {
+        const rmBtn = button(tr('移除偏好'), () => void savePref({ adapter, identity, remove: true }, rmBtn), undefined, 'btn danger')
+        prefRows.push(settingRow(name, rmBtn, { desc: tr('当前没有机器报告此登录'), badge: lozenge(adapter, 'neutral') }))
+      }
+      blocks.push(el('section', 'stack',
+        el('div', 'section-head', el('h2', 'grow', tr('账号偏好')), el('small', 'muted', tr('为同一账号选择可用机器。只保存名称和选择，不复制登录凭据。'))),
+        prefRows.length ? settingsGroup(...prefRows) : el('section', 'manage-block', el('small', 'muted', tr('原生工具报告账号身份后，可设置跨机器偏好。')))))
+
+      // 4. Migrated Legacy Accounts (Compact Data Table)
       if (data.imported?.length) {
-        const migrated = el('section', 'manage-block stack', el('h2', '', tr('已迁移的旧版账号')), el('p', 'muted', tr('来自 2.9.44 的只读账号元数据，不含明文密钥。')))
-        for (const item of data.imported) {
-          migrated.append(el('div', 'manage-line', el('b', '', item.name || item.id), el('p', 'muted tabular', [item.adapter, item.node, item.origin, item.api, item.models?.length ? item.models.join(', ') : '', item.updated ? fmtDate(item.updated) : ''].filter(Boolean).join(' · '))))
-        }
-        blocks.push(migrated)
+        const migRows = data.imported.map((item) => [
+          el('b', '', item.name || item.id),
+          lozenge(item.adapter, 'neutral'),
+          el('span', '', item.node || '—'),
+          el('span', 'muted', [item.origin, item.api, item.models?.length ? item.models.join(', ') : ''].filter(Boolean).join(' · ') || '—'),
+          el('span', 'muted tabular', item.updated ? fmtDate(item.updated) : '—'),
+        ])
+        blocks.push(el('section', 'stack',
+          el('div', 'section-head', el('h2', 'grow', tr('已迁移的旧版账号')), el('small', 'muted', tr('来自 2.9.44 的只读账号元数据，不含明文密钥。'))),
+          dataTable([{ label: tr('名称'), className: 'col-text' }, { label: tr('适配器'), className: 'col-nowrap' }, { label: tr('机器'), className: 'col-nowrap' }, { label: tr('位置'), className: 'col-path' }, { label: tr('时间'), className: 'col-nowrap' }], migRows)))
       }
 
-      const usageHeader = el('div', 'row wrap', el('h2', 'grow', tr('用量与性能')))
+      // 5. Aligned Tabular Usage Data Table
+      let refreshQuota: HTMLButtonElement | null = null
       if (quota) {
-        const refreshQuota = button(tr('刷新额度'), async () => {
-          refreshQuota.disabled = true
+        const btn = button(tr('刷新额度'), async () => {
+          btn.disabled = true
           try {
             const res = await ctx.api<QuotaRefreshReply>('/api/quota/refresh', {})
             if (res?.failed?.length) ctx.notice(`${tr('刷新失败')}: ${res.failed.map((f) => `${nodeNameOf(f.node)} (${f.error})`).join('; ')}`)
             else ctx.notice(tr('额度已刷新'))
             await render()
-          } catch (e) { ctx.notice((e as Error).message) } finally { refreshQuota.disabled = false }
+          } catch (e) { ctx.notice((e as Error).message) } finally { btn.disabled = false }
         }, RefreshCw, 'btn')
-        usageHeader.append(refreshQuota)
+        refreshQuota = btn
       }
-      const usage = el('section', 'manage-block stack', usageHeader, el('p', 'muted', tr('仅统计原生工具报告的数据。未报告用量的回合不计入令牌总数。')))
-      const quotaItems: QuotaEntry[] = quota?.items ?? ctx.state.nodes.flatMap((n) => n.drivers.filter((d) => d.plan || d.usage).map((d) => ({
-        node: n.id, nodeName: n.name, driver: d.id, label: d.label, account: d.account, plan: d.plan, note: d.note, usage: d.usage as Record<string, unknown> | undefined,
-      })))
-      for (const q of quotaItems) {
-        const nodeName = q.nodeName || ctx.state.nodes.find((n) => n.id === q.node)?.name || ''
-        const usageLines = formatQuotaDetails(q.usage)
-        const badges: HTMLElement[] = []
-        if (q.plan) badges.push(lozenge(q.plan, 'info'))
-        if (q.status) badges.push(lozenge(quotaStatusLabel(q.status), quotaStatusTone(q.status)))
-        if (q.note) badges.push(lozenge(q.note, 'neutral'))
-        if (q.updatedAt) badges.push(el('small', 'muted tabular', tr('更新于 {0}', fmtDate(q.updatedAt))))
-        if (!badges.length && !usageLines.length) continue
-        const details = el('div', 'stack')
-        if (badges.length) details.append(el('div', 'row wrap', ...badges))
-        for (const item of usageLines) {
-          const pct = parsePercent(item)
-          if (pct !== null) {
-            const meter = el('progress', 'quota-meter' + (pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : '')); meter.max = 100; meter.value = pct; meter.setAttribute('aria-label', item)
-            details.append(el('div', 'quota-row', el('div', 'quota-head', el('span', 'tabular', item)), meter))
-          } else details.append(el('p', 'muted tabular', item))
-        }
-        usage.append(el('div', 'manage-line stack', el('b', '', [nodeName, q.label || q.driver, q.account].filter(Boolean).join(' · ')), details))
-      }
-      if (!data.usage.length) usage.append(el('p', 'muted', tr('还没有原生回合记录。')))
       const fmtNum = new Intl.NumberFormat(language)
-      for (const row of data.usage) {
-        const n = ctx.state.nodes.find((x) => x.id === row.node), p = ctx.state.projects.find((x) => x.id === row.project), d = n?.drivers.find((x) => x.id === row.driver)
-        const values = [
-          tr('{0} 轮', row.turns), row.failed ? tr('{0} 轮失败', row.failed) : '',
-          row.billed ? tr('输入 {0} / 输出 {1} tokens（{2} 轮）', fmtNum.format(row.input), fmtNum.format(row.output), row.billed) : '',
-          row.cached ? tr('缓存读取 {0}', fmtNum.format(row.cached)) : '', row.cost ? 'US$' + row.cost.toFixed(4) : '',
-          row.durations ? tr('平均耗时 {0} 秒', (row.duration / row.durations / 1000).toFixed(1)) : '',
+      const usageRows = data.usage.map((row) => {
+        const n = ctx.state.nodes.find((x) => x.id === row.node)
+        const p = ctx.state.projects.find((x) => x.id === row.project)
+        const d = n?.drivers.find((x) => x.id === row.driver)
+        const turnCell = el('div', 'turns-cell', el('span', 'tabular', String(row.turns)), row.failed ? lozenge(tr('{0} 轮失败', row.failed), 'danger') : null)
+        return [
+          el('b', '', p?.name || tr('已归档项目')),
+          el('span', '', n?.name || '?'),
+          lozenge(d?.label || row.driver, 'neutral'),
+          turnCell,
+          el('span', 'tabular', row.billed ? `${fmtNum.format(row.input)} / ${fmtNum.format(row.output)}` : '—'),
+          el('span', 'tabular muted', row.cached ? fmtNum.format(row.cached) : '—'),
+          el('span', 'tabular', row.cost ? 'US$' + row.cost.toFixed(4) : '—'),
+          el('span', 'tabular muted', row.durations ? tr('平均耗时 {0} 秒', (row.duration / row.durations / 1000).toFixed(1)) : '—'),
         ]
-        usage.append(el('div', 'manage-line', el('b', '', [p?.name || tr('已归档项目'), n?.name || '?', d?.label || row.driver].join(' · ')), el('p', 'muted tabular', values.filter(Boolean).join(' · '))))
-      }
-      blocks.push(usage); loaded = true; section.replaceChildren(...blocks)
+      })
+      blocks.push(el('section', 'stack',
+        el('div', 'section-head', el('h2', 'grow', tr('用量与性能')), refreshQuota),
+        el('small', 'muted', tr('仅统计原生工具报告的数据。未报告用量的回合不计入令牌总数。')),
+        dataTable([
+          { label: tr('项目'), className: 'col-text' }, { label: tr('机器'), className: 'col-nowrap' }, { label: tr('工具'), className: 'col-nowrap' },
+          { label: tr('回合'), align: 'right', className: 'col-nowrap' },
+          { label: tr('输入 / 输出'), align: 'right', className: 'col-nowrap' },
+          { label: tr('缓存'), align: 'right', className: 'col-nowrap' },
+          { label: tr('费用'), align: 'right', className: 'col-nowrap' },
+          { label: tr('耗时'), align: 'right', className: 'col-nowrap' },
+        ], usageRows, { empty: tr('还没有原生回合记录。') })))
+
+      loaded = true
+      section.replaceChildren(...blocks)
     } catch (e) {
       if (ticket !== revision) return
       if (!loaded) section.replaceChildren(errorState(e, () => void render(true)))

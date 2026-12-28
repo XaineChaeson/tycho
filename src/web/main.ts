@@ -1,14 +1,14 @@
 import {
   Activity, Archive, ArchiveRestore, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis,
   GripVertical, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Pin, PinOff, Plug, Plus, Search, Settings, SquarePen, Sun, X,
+  PanelRightClose, PanelRightOpen, Pin, PinOff, Plug, Plus, Search, Settings, SquarePen, Sun, Trash2, X,
 } from 'lucide'
 import type { Context, Entry, Project, State, Topic } from '../contracts/api.ts'
 import { Chat } from './chat.ts'
 import { desktop, desktopBridge, type ThemeChoice } from './desktop.ts'
 import { fmtDate, language, tr, trError } from './i18n.ts'
 import { mount, type ModuleHandle } from './modules/index.ts'
-import { button, confirmModal, el, field, get, icon, input, modal, modalActions, notice, popover, tool } from './ui.ts'
+import { button, confirmModal, deleteProjectModal, el, field, get, icon, input, lozenge, modal, modalActions, notice, popover, toggleSwitch, tool } from './ui.ts'
 
 const projectTabs = { chat: tr('对话'), work: tr('工作'), schedule: tr('定时'), files: tr('文件'), wiki: tr('项目知识'), settings: tr('设置') }
 const globalTabs = { overview: tr('工作概览'), inbox: tr('收件箱'), schedules: tr('定时'), knowledge: tr('知识与技能'), machines: tr('账号与机器'), connections: tr('外部连接'), system: tr('系统'), search: tr('搜索') }
@@ -122,7 +122,7 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   if (!response.ok) {
     throw Object.assign(
       new Error(trError(reply?.code, reply?.error || tr('请求未完成（{0}）', response.status))),
-      { status: response.status, code: reply?.code },
+      { status: response.status, code: reply?.code, detail: reply?.detail },
     )
   }
   return reply
@@ -836,7 +836,10 @@ function sidebar(force = false) {
             await refresh()
           } catch (e) { notice(e) }
         })
-        rows.append(el('div', 'project-row archived-row row', badge(ap), el('span', 'clip grow archived-name', ap.name), restoreBtn))
+        const deleteBtn = tool(tr('永久删除项目'), Trash2, () => {
+          void deleteProjectModal(ctx, ap)
+        }, 'icon-danger')
+        rows.append(el('div', 'project-row archived-row row', badge(ap), el('span', 'clip grow archived-name', ap.name), restoreBtn, deleteBtn))
       }
     }
   }
@@ -1066,18 +1069,88 @@ function topbar(label: string, force = false) {
 
 function historyDialog(p: Project) {
   const search = input('', tr('搜索对话'))
+  search.classList.add('grow')
   search.setAttribute('aria-label', tr('筛选对话历史'))
   search.autofocus = true
+  let showArchived = false
+  const archivedToggle = toggleSwitch(tr('显示已归档'), false, checked => {
+    showArchived = checked
+    show()
+  })
+  const toolbar = el('div', 'row history-toolbar', search, archivedToggle)
   const list = el('div', 'stack history-list')
   const newBtn = button(tr('新建对话'), () => { win.close(); newChat(p) }, Plus, 'btn primary')
   const closeBtn = button(tr('取消'), () => win.close(), undefined, 'btn')
-  const win = modal(tr('对话历史'), search, list, modalActions(newBtn, closeBtn))
+  const win = modal(tr('对话历史'), toolbar, list, modalActions(newBtn, closeBtn))
   const fmtUpdated = new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short' })
+  const deleteTopic = (t: Topic) => {
+    const finishDelete = async () => {
+      notice(tr('已永久删除对话'))
+      const wasCurrent = ctx.topic?.id === t.id
+      await refresh()
+      if (wasCurrent) navigate(p.id, 'new')
+      if (win.open) show()
+    }
+    confirmModal(
+      tr('确认永久删除对话'),
+      tr('确定永久删除对话「{0}」？该对话的历史消息、回执与本地线程绑定将被永久移除，不会删除本地代码目录。', t.name),
+      tr('永久删除对话'),
+      async () => {
+        try {
+          await api('/api/topic/delete', { id: t.id })
+        } catch (ex) {
+          const err = ex as Error & { status?: number; code?: string }
+          if (err.status === 409 && err.code === 'IM_BINDING_ACTIVE') {
+            confirmModal(
+              tr('确认永久删除对话'),
+              tr('该对话仍关联外部聊天绑定或事件来源，确认一并解除并永久删除？'),
+              tr('一并解除并永久删除'),
+              async () => {
+                await api('/api/topic/delete', { id: t.id, cascadeIm: true })
+                await finishDelete()
+              },
+              { danger: true },
+            )
+            return
+          }
+          throw ex
+        }
+        await finishDelete()
+      },
+      { danger: true },
+    )
+  }
   const show = () => {
-    const filtered = threads(p.id).filter(t => t.name.toLowerCase().includes(search.value.trim().toLowerCase()))
+    const q = search.value.trim().toLowerCase()
+    const pool = showArchived
+      ? ctx.state.topics.filter(t => t.project === p.id).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)) || b.updated - a.updated)
+      : threads(p.id)
+    const filtered = pool.filter(t => t.name.toLowerCase().includes(q))
     list.replaceChildren(...filtered.map(t => {
-      const item = button(t.name, () => { win.close(); navigate(p.id, t.id) }, undefined, 'history-row')
-      item.append(el('small', 'muted tabular', t.driver + ' · ' + fmtUpdated.format(t.updated)))
+      const item = button(t.name, () => {
+        if (t.archived) return
+        win.close()
+        navigate(p.id, t.id)
+      }, undefined, 'history-row')
+      const meta = el(
+        'div',
+        'row wrap',
+        el('small', 'muted tabular', t.driver + ' · ' + fmtUpdated.format(t.updated)),
+        t.archived ? lozenge(tr('已归档'), 'neutral') : null,
+      )
+      item.append(meta)
+      const deleteBtn = tool(tr('永久删除对话'), Trash2, () => deleteTopic(t), 'icon-danger')
+      if (t.archived) {
+        const restoreBtn = tool(tr('恢复对话'), ArchiveRestore, async () => {
+          try {
+            await api('/api/topic', { id: t.id, archived: false })
+            notice(tr('已恢复对话'))
+            await refresh()
+            if (win.open) show()
+          } catch (ex) { notice(ex) }
+        })
+        return el('div', 'row history-item is-archived', item, restoreBtn, deleteBtn)
+      }
       const renameBtn = tool(tr('重命名'), SquarePen, () => {
         const name = input(t.name, '', true)
         const err = el('p', 'error')
@@ -1101,7 +1174,7 @@ function historyDialog(p: Project) {
       const archiveBtn = tool(tr('归档对话'), Archive, () => {
         confirmModal(
           tr('确认归档对话'),
-          tr('归档后将从对话历史中隐藏，可随时在后台数据中保留。'),
+          tr('归档后将从活跃列表隐藏，可在对话历史中开启「显示已归档」随时恢复。'),
           tr('归档对话'),
           async () => {
             await api('/api/topic', { id: t.id, archived: true })
@@ -1112,7 +1185,7 @@ function historyDialog(p: Project) {
           { danger: true },
         )
       })
-      return el('div', 'row history-item', item, renameBtn, archiveBtn)
+      return el('div', 'row history-item', item, renameBtn, archiveBtn, deleteBtn)
     }))
     if (!filtered.length) list.append(el('p', 'muted', tr('暂无对话')))
   }

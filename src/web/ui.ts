@@ -1,9 +1,11 @@
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom'
-import { Check, Copy, createElement, RefreshCw, X, type IconNode } from 'lucide'
+import { Check, Copy, createElement, RefreshCw, Trash2, X, type IconNode } from 'lucide'
+import type { Context, Project } from '../contracts/api.ts'
 import { tr } from './i18n.ts'
 
 export type Child = string | Node | undefined | null | false
 export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+export type DataTableHeader = string | { label: string; align?: 'left' | 'right' | 'center'; className?: string }
 
 let lastCompositionEnd = 0
 if (typeof window !== 'undefined') {
@@ -166,19 +168,21 @@ export function errorState(err: unknown, onRetry: () => void, label?: string): H
   return box
 }
 
-export function notice(value: unknown) {
+function noticeHost(): HTMLElement {
   const openDialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
   const topDialog = openDialogs.length ? openDialogs[openDialogs.length - 1] : null
-  let host: HTMLElement = get('notices')
-  if (topDialog) {
-    host = topDialog.querySelector<HTMLElement>(':scope > .dialog-notices') || (() => {
-      const box = el('div', 'dialog-notices')
-      box.setAttribute('aria-live', 'polite')
-      box.setAttribute('aria-atomic', 'true')
-      topDialog.append(box)
-      return box
-    })()
-  }
+  if (!topDialog) return get('notices')
+  return topDialog.querySelector<HTMLElement>(':scope > .dialog-notices') || (() => {
+    const box = el('div', 'dialog-notices')
+    box.setAttribute('aria-live', 'polite')
+    box.setAttribute('aria-atomic', 'true')
+    topDialog.append(box)
+    return box
+  })()
+}
+
+export function notice(value: unknown) {
+  const host = noticeHost()
   const n = el('div', 'toast', value instanceof Error ? value.message : String(value))
   host.append(n)
   while (host.children.length > 5) host.firstElementChild?.remove()
@@ -191,7 +195,15 @@ export function modal(title: string, ...content: Child[]) {
   n.setAttribute('aria-label', title)
   n.setAttribute('closedby', 'any')
   n.append(el('div', 'row heading', el('h2', 'grow', title), close), el('div', 'modal-body stack', ...content))
-  n.addEventListener('close', () => n.remove())
+  n.addEventListener('close', () => {
+    const toasts = [...n.querySelectorAll<HTMLElement>(':scope > .dialog-notices > .toast')]
+    n.remove()
+    if (toasts.length) {
+      const host = noticeHost()
+      for (const t of toasts) host.append(t)
+      while (host.children.length > 5) host.firstElementChild?.remove()
+    }
+  })
   if (!('closedBy' in HTMLDialogElement.prototype)) {
     const outside = (e: PointerEvent) => {
       const r = n.getBoundingClientRect()
@@ -313,4 +325,174 @@ export function popover(anchor: HTMLElement, title: string, ...content: Child[])
   document.addEventListener('keydown', onDocKeydown, true)
   pop.querySelector<HTMLElement>('[autofocus], input:not([disabled]), button:not([disabled]), select')?.focus()
   return pop
+}
+
+let uiSeq = 0
+
+/** Accessible Fluent 2 pill switch wrapping a real `<input type="checkbox" role="switch">`. */
+export function toggleSwitch(
+  label: string,
+  checked: boolean,
+  onChange: (checked: boolean) => void | Promise<void>,
+  opts?: { desc?: string; disabled?: boolean },
+): HTMLLabelElement {
+  const box = el('input', 'toggle-switch-input')
+  box.type = 'checkbox'
+  box.setAttribute('role', 'switch')
+  box.checked = checked
+  if (opts?.disabled) box.disabled = true
+  if (label) box.setAttribute('aria-label', label)
+  let descEl: HTMLElement | null = null
+  if (opts?.desc) {
+    const id = `tycho-sw-desc-${++uiSeq}`
+    descEl = el('small', 'toggle-switch-desc muted', opts.desc)
+    descEl.id = id
+    box.setAttribute('aria-describedby', id)
+  }
+  const textWrap = (label || descEl) ? el('span', 'toggle-switch-text', label ? el('span', 'toggle-switch-label', label) : null, descEl) : null
+  const wrap = el('label', 'toggle-switch', textWrap, box)
+  box.addEventListener('change', async () => {
+    const next = box.checked, res = onChange(next)
+    if (res && typeof (res as Promise<void>).then === 'function') {
+      box.disabled = true
+      try { await res } catch (err) { box.checked = !next; notice(err) } finally { box.disabled = Boolean(opts?.disabled) }
+    }
+  })
+  return wrap
+}
+
+/** Apple Settings / Linear horizontal setting row: label + muted description left, compact control right. */
+export function settingRow(label: string, control: Node, opts?: { desc?: string; badge?: Node }): HTMLDivElement {
+  if (control instanceof HTMLElement) {
+    const target = control.matches('input,select,textarea') ? control
+      : control.matches('.toggle-switch') ? control.querySelector<HTMLInputElement>('input[type="checkbox"]') : null
+    if (target && !target.getAttribute('aria-label')) target.setAttribute('aria-label', label)
+  }
+  const title = el('div', 'setting-row-title', el('span', '', label), opts?.badge || null)
+  const main = el('div', 'setting-row-main', title, opts?.desc ? el('small', 'setting-row-desc muted', opts.desc) : null)
+  return el('div', 'setting-row', main, el('div', 'setting-row-control', control))
+}
+
+/** Fluent 2 settings card grouping divider-separated `.setting-row` items. */
+export function settingsGroup(...rows: Node[]): HTMLDivElement {
+  return el('div', 'settings-group', ...rows)
+}
+
+/** Compact sticky-header Fluent 2 data table with `tabular-nums` alignment and narrow horizontal scroll. */
+export function dataTable(headers: DataTableHeader[], rows: Node[][], opts?: { empty?: string; className?: string }): HTMLDivElement {
+  const cols = headers.map(h => (typeof h === 'string' ? { label: h } : h))
+  const colCls = (c: { align?: 'left' | 'right' | 'center'; className?: string }) =>
+    [c.align === 'right' ? 'col-align-right' : c.align === 'center' ? 'col-align-center' : '', c.className || ''].filter(Boolean).join(' ')
+  const thead = el('thead', '', el('tr', '', ...cols.map(c => { const th = el('th', colCls(c), c.label); th.setAttribute('scope', 'col'); return th })))
+  const tbody = el('tbody')
+  if (!rows.length) {
+    const td = el('td', '', el('span', 'muted', opts?.empty || tr('暂无数据')))
+    td.colSpan = Math.max(1, cols.length)
+    tbody.append(el('tr', 'data-table-empty', td))
+  } else {
+    for (const cells of rows) {
+      tbody.append(el('tr', '', ...cols.map((c, i) => el('td', colCls(c), cells[i] instanceof Node ? cells[i] : ''))))
+    }
+  }
+  const wrap = el('div', ['table-wrap', opts?.className || ''].filter(Boolean).join(' '), el('table', 'data-table', thead, tbody))
+  wrap.tabIndex = 0
+  return wrap
+}
+
+type DeleteImpactScope = {
+  topics?: number; files?: number; imBindings?: number; imSources?: number
+  detachedWikis?: Array<{ id: string; name: string }> | number
+  blockers?: { inflight?: number; runningOperations?: number; unconfirmedTransfers?: number }
+}
+type DeleteImpact = DeleteImpactScope & { subprojects?: Array<{ id: string; name: string }>; withSubprojects?: DeleteImpactScope }
+
+/** Typed-name confirmation modal for permanently deleting a project (`POST /api/project/delete`). */
+export async function deleteProjectModal(ctx: Context, project: Project, onDeleted?: () => void): Promise<void> {
+  const body = el('div', 'stack', loadingState())
+  const win = modal(tr('永久删除项目'), body)
+  const localSubs: Project[] = [], q = [project.id], seen = new Set([project.id])
+  while (q.length) {
+    const cur = q.shift()!
+    for (const p of ctx.state.projects) if (p.parent === cur && !seen.has(p.id)) { seen.add(p.id); localSubs.push(p); q.push(p.id) }
+  }
+  const localTopics = ctx.state.topics.filter(t => seen.has(t.project)).length
+  let impact: DeleteImpact = { subprojects: localSubs.map(s => ({ id: s.id, name: s.name })), topics: localTopics }
+  try {
+    const res = await ctx.api<DeleteImpact>('/api/project/delete-impact?id=' + encodeURIComponent(project.id))
+    if (res && typeof res === 'object') impact = { ...impact, ...res }
+  } catch { /* fallback to local counts; server 409 enforces exact checks */ }
+  if (!win.open) return
+
+  let subList = Array.isArray(impact.subprojects) ? impact.subprojects : localSubs.map(s => ({ id: s.id, name: s.name }))
+  const scope: DeleteImpactScope = subList.length > 0 && impact.withSubprojects ? impact.withSubprojects : impact
+  let imBindings = scope.imBindings ?? 0, imSources = scope.imSources ?? 0
+  const wikiCount = Array.isArray(scope.detachedWikis) ? scope.detachedWikis.length : (scope.detachedWikis ?? 0)
+  const blk = scope.blockers ?? {}
+  const hasBlockers = (blk.inflight ?? 0) > 0 || (blk.runningOperations ?? 0) > 0 || (blk.unconfirmedTransfers ?? 0) > 0
+  const stat = (l: string, v: number) => el('div', 'delete-impact-stat', el('small', 'muted', l), el('b', '', String(v)))
+  const statsGrid = el(
+    'div', 'delete-impact-grid',
+    stat(tr('子项目'), subList.length), stat(tr('对话'), scope.topics ?? localTopics),
+    stat(tr('附件'), scope.files ?? 0), stat(tr('外部绑定'), imBindings + imSources),
+    wikiCount > 0 ? stat(tr('关联知识库（仅解除）'), wikiCount) : null,
+  )
+  const safetyNote = el('div', 'alert-banner alert-banner-info stack', el('b', '', tr('不会删除本地代码目录和 Git 知识库')), el('small', '', tr('仅永久删除 Tycho 数据库记录、对话历史与已上传附件；不会删除本地代码目录、Git 知识库和原生工具本地记录。')))
+  const blockerBanner = hasBlockers
+    ? el('div', 'alert-banner alert-banner-danger stack', el('b', '', tr('该项目存在进行中的任务，请先停止后再删除')), el('small', 'tabular', tr('进行中回合 {0} · 跨机操作 {1} · 未确认移交 {2}', blk.inflight ?? 0, blk.runningOperations ?? 0, blk.unconfirmedTransfers ?? 0)))
+    : null
+  const checksWrap = el('div', 'stack')
+  let subCheck: HTMLInputElement | null = null, imCheck: HTMLInputElement | null = null, submitting = false
+  const confirmInput = input('', tr('输入项目名称以确认'), true)
+  confirmInput.autocomplete = 'off'
+  const errEl = el('p', 'error')
+  const submitBtn = el('button', 'btn danger', icon(Trash2, 15), tr('确认永久删除'))
+  submitBtn.type = 'submit'; submitBtn.disabled = true
+  const syncSubmit = () => {
+    submitBtn.disabled = submitting || hasBlockers || confirmInput.value.trim() !== project.name || Boolean(subCheck && !subCheck.checked) || Boolean(imCheck && !imCheck.checked)
+  }
+  const ensureSub = (n: number) => {
+    if (subCheck || n <= 0) return
+    subCheck = el('input'); subCheck.type = 'checkbox'; subCheck.onchange = syncSubmit
+    checksWrap.append(el('label', 'check-row', subCheck, tr('同时永久删除 {0} 个子项目及其全部数据', n)))
+  }
+  const ensureIm = (b: number, s: number) => {
+    if (imCheck || (b <= 0 && s <= 0)) return
+    imCheck = el('input'); imCheck.type = 'checkbox'; imCheck.onchange = syncSubmit
+    checksWrap.append(el('label', 'check-row', imCheck, tr('同时解除 {0} 条外部聊天绑定并撤销 {1} 个事件来源', b, s)))
+  }
+  ensureSub(subList.length); ensureIm(imBindings, imSources)
+  confirmInput.oninput = syncSubmit
+  const form = el('form', 'stack', statsGrid, safetyNote, blockerBanner, checksWrap, field(tr('请输入项目名称「{0}」以确认永久删除', project.name), confirmInput), errEl, modalActions(submitBtn, button(tr('取消'), () => win.close(), undefined, 'btn')))
+  form.onsubmit = async e => {
+    e.preventDefault()
+    if (submitBtn.disabled) return
+    submitting = true; errEl.textContent = ''; syncSubmit()
+    try {
+      await ctx.api('/api/project/delete', { id: project.id, confirmName: confirmInput.value.trim(), includeSubprojects: Boolean(subCheck?.checked), cascadeIm: Boolean(imCheck?.checked) })
+      win.close()
+      notice(tr('已永久删除项目「{0}」', project.name))
+      const deletedSet = new Set([project.id, ...subList.map(s => s.id)])
+      const wasActive = Boolean(ctx.project && deletedSet.has(ctx.project.id))
+      await ctx.refresh()
+      if (onDeleted) onDeleted()
+      else if (wasActive) {
+        const next = ctx.state.projects.find(p => !p.archived && !deletedSet.has(p.id))
+        ctx.navigate(next?.id || '', undefined, next ? 'chat' : 'overview')
+      }
+    } catch (ex) {
+      const err = ex as Error & { status?: number; code?: string; detail?: Record<string, unknown> }
+      if (err.status === 409 && err.code === 'HAS_SUBPROJECTS') {
+        const subs = Array.isArray(err.detail?.subprojects) ? err.detail.subprojects as Array<{ id: string; name: string }> : []
+        if (subs.length) subList = subs
+        ensureSub(Math.max(1, subList.length))
+      } else if (err.status === 409 && err.code === 'IM_BINDING_ACTIVE') {
+        imBindings = Number(err.detail?.bindings ?? imBindings) || 0
+        imSources = Number(err.detail?.sources ?? imSources) || 0
+        ensureIm(imBindings || 1, imSources)
+      }
+      errEl.textContent = err.message; submitting = false; syncSubmit()
+    }
+  }
+  body.replaceChildren(form)
+  confirmInput.focus()
 }

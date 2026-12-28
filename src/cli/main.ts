@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Fault, ensure, required } from '../contracts/errors.ts'
+import type { Control, DiscoverResult } from '../contracts/native.ts'
 import { TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
 import { AuthManager } from '../host/auth.ts'
@@ -34,6 +35,7 @@ import {
 import * as wiki from '../modules/wiki/index.ts'
 import { describe as describeWikiPage, markdown as validateWikiMd, summary as summarizeWikiPage } from '../modules/wiki/pages.ts'
 import * as work from '../modules/work.ts'
+import { resolveDriverUpdatePlan } from '../node/driver-updater.ts'
 import { AgentNode, type Installed } from '../node/node.ts'
 import { Store } from '../store/store.ts'
 import { acquireLock, pairNodeWithHost, readLock, releaseLock, stopDaemon, updateLock } from './pairing.ts'
@@ -114,15 +116,36 @@ export function createHost(config: Config): Host {
   return host
 }
 
-export async function prepareNodeDrivers(profiles: Profile[]): Promise<Installed[]> {
+function stripSessionControls(controls: Control[] | undefined): Control[] | undefined {
+  if (!controls?.length) return undefined
+  const cleaned = controls
+    .filter((c) => Array.isArray(c.options) && c.options.length > 0)
+    .map(({ current: _c, actual: _a, ...rest }) => ({ ...rest, source: rest.source ?? ('catalog' as const) }))
+  return cleaned.length ? cleaned : undefined
+}
+
+export async function prepareNodeDrivers(profiles: Profile[], defaultCwd?: string): Promise<Installed[]> {
   const drivers: Installed[] = profiles.map((profile) => {
     const adapter = getAdapter(profile.adapter)
     ensure(adapter, '原生适配器不存在')
     return accounts.configureGateway({ ...profile, open: adapter.open })
   })
   await Promise.all(drivers.map(async (driver) => {
-    const discovered = await accounts.discover({ ...driver, env: driver.env ? { ...process.env, ...driver.env } : undefined }).catch(() => ({ available: false }))
+    const runtimeDriver = { ...driver, env: driver.env ? { ...process.env, ...driver.env } : undefined }
+    const discovered: DiscoverResult = await accounts.discover(runtimeDriver).catch((): DiscoverResult => ({ available: false }))
     Object.assign(driver, discovered)
+    const adapter = getAdapter(driver.adapter)
+    driver.canSignIn = discovered.canSignIn ?? Boolean(accounts.signInArgs(driver))
+    let controls = stripSessionControls(discovered.controls)
+    if (!controls?.length && driver.available && adapter?.probeControls) {
+      controls = stripSessionControls(await adapter.probeControls(runtimeDriver, defaultCwd).catch(() => []))
+    }
+    driver.controls = controls
+    try {
+      driver.updatePlan = discovered.updatePlan ?? resolveDriverUpdatePlan(runtimeDriver)
+    } catch {
+      // Never block node startup if update-plan resolution fails unexpectedly.
+    }
   }))
   return drivers
 }
@@ -232,7 +255,7 @@ export async function startNode(
     )
     const folders = [...new Set(resolvedFolders.filter((p): p is string => p !== null))]
     ensure(folders.length, '请先登记目录')
-    const drivers = await prepareNodeDrivers(raw.drivers ?? [])
+    const drivers = await prepareNodeDrivers(raw.drivers ?? [], folders[0])
     node = new AgentNode({ ...(raw as any), folders, drivers }).start()
   } catch (err) {
     await releaseLock(lockDir, 'node').catch(() => {})

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, relative } from 'node:path'
 import { ensure, required } from '../contracts/errors.ts'
 import type {
+  Control,
   DiscoverResult,
   Emit,
   GatewaySpec,
@@ -18,7 +19,7 @@ import type {
   ThreadSummary,
   Usage,
 } from '../contracts/native.ts'
-import { catalog, requests, turnOptions, type CatalogUpdater } from './codex-controls.ts'
+import { catalog, probeCodexControls, requests, turnOptions, type CatalogUpdater } from './codex-controls.ts'
 import { listRolloutThreads, readRolloutPreview, resolveCodexHome } from './codex-rollout.ts'
 import { connect, isActiveWriterError, type Client } from './codex-rpc.ts'
 import { resolveSpawn, type Row } from './stdio.ts'
@@ -801,20 +802,39 @@ export const codexAdapter: HarnessAdapter = {
     return result
   },
 
+  async probeControls(installed, cwd): Promise<Control[]> {
+    try {
+      return await withRpc(installed, cwd || tmpdir(), 7000, (rpc) => probeCodexControls(rpc, cwd || tmpdir()))
+    } catch {
+      return []
+    }
+  },
+
   async discover(installed): Promise<DiscoverResult> {
+    const canSignIn = Boolean(codexAdapter.signInArgs?.(installed))
     const { out, err, exit } = await probeCommand(installed, ['--version'], AbortSignal.timeout(7000))
     const version = exit === 0 ? /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(`${out}\n${err}`)?.[1] : undefined
-    const result: DiscoverResult = { available: exit === 0, version }
+    const result: DiscoverResult = { available: exit === 0, version, canSignIn }
     if (!result.available) {
       const note = err.trim().slice(-240)
       if (note) result.note = note
       return result
     }
-    if (installed.gateway) return { ...result, account: installed.gateway.id ?? installed.gateway.origin }
-    if (installed.args?.some((a) => !['acp', '--stdio', '--disable-telemetry'].includes(a))) return result
+    if (installed.gateway) {
+      const controls = await codexAdapter.probeControls!(installed).catch(() => [])
+      return { ...result, account: installed.gateway.id ?? installed.gateway.origin, ...(controls.length ? { controls } : {}) }
+    }
+    if (installed.args?.some((a) => !['acp', '--stdio', '--disable-telemetry'].includes(a))) {
+      const controls = await codexAdapter.probeControls!(installed).catch(() => [])
+      return controls.length ? { ...result, controls } : result
+    }
     try {
       await withRpc(installed, tmpdir(), 7000, async (rpc) => {
-        const { account } = await rpc.call('account/read', { refreshToken: false }, 5000)
+        const [acctRes, controls] = await Promise.all([
+          rpc.call('account/read', { refreshToken: false }, 5000).catch(() => undefined),
+          probeCodexControls(rpc, tmpdir(), 4000).catch(() => []),
+        ])
+        const account = acctRes?.account
         if (account === null) {
           result.login = false
         } else if (account?.type === 'apiKey') {
@@ -827,6 +847,7 @@ export const codexAdapter: HarnessAdapter = {
           const limits = await rpc.call('account/rateLimits/read', {}, 3000).catch(() => undefined)
           if (limits && typeof limits === 'object') result.usage = limits as Record<string, unknown>
         }
+        if (controls.length) result.controls = controls
       })
     } catch {
       // A failed RPC probe does not invalidate binary availability.

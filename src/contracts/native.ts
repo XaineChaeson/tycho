@@ -5,6 +5,10 @@ export type Option = {
   label: string
   description?: string
   risky?: boolean
+  meta?: {
+    efforts?: Option[]
+    defaultEffort?: string
+  }
 }
 
 export type Control = {
@@ -15,7 +19,7 @@ export type Control = {
   actual?: string
   scope?: 'session' | 'launch' | 'turn'
   category?: 'model' | 'effort' | 'permission' | 'mode' | 'other'
-  source?: 'session' | 'cli' | 'config'
+  source?: 'session' | 'cli' | 'config' | 'catalog'
   sticky?: boolean
   warning?: string
   requiresConfirm?: boolean
@@ -131,6 +135,13 @@ export type GatewaySpec = {
   key?: string
 }
 
+export interface DriverUpdatePlan {
+  supported: boolean
+  method: string
+  key: string
+  reason?: string
+}
+
 export type DiscoverResult = {
   available: boolean
   version?: string
@@ -140,6 +151,9 @@ export type DiscoverResult = {
   plan?: string
   note?: string
   usage?: Record<string, unknown>
+  controls?: Control[]
+  canSignIn?: boolean
+  updatePlan?: DriverUpdatePlan
 }
 
 export type Usage = {
@@ -174,6 +188,9 @@ export type InstalledDriver = {
   plan?: string
   note?: string
   available?: boolean
+  controls?: Control[]
+  canSignIn?: boolean
+  updatePlan?: DriverUpdatePlan
 }
 
 export interface HarnessAdapter {
@@ -181,6 +198,7 @@ export interface HarnessAdapter {
   readonly label: string
   open: DriverFactory
   discover(installed: InstalledDriver): Promise<DiscoverResult>
+  probeControls?(installed: InstalledDriver, cwd?: string): Promise<Control[]>
   parseStatus?(output: string, exit: number | null): Partial<DiscoverResult>
   signInArgs?(installed: InstalledDriver): string[] | undefined
   configureGateway?(installed: InstalledDriver, gateway: GatewaySpec): InstalledDriver

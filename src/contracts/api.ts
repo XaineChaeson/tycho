@@ -1,6 +1,7 @@
 import type {
   Control,
   DiscoverResult,
+  DriverUpdatePlan,
   FileRef,
   GatewaySpec,
   NativeEvent,
@@ -14,6 +15,7 @@ import type {
 export type {
   Control,
   DiscoverResult,
+  DriverUpdatePlan,
   FileRef,
   GatewaySpec,
   NativeEvent,
@@ -70,6 +72,9 @@ export type Driver = {
   plan?: string
   note?: string
   available?: boolean
+  controls?: Control[]
+  canSignIn?: boolean
+  updatePlan?: DriverUpdatePlan
 }
 
 export type Machine = {

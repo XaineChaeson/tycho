@@ -51,6 +51,85 @@ function buildPresetOptions(dump: string): Option[] {
   }))
 }
 
+const DSH_MODEL_ID_RE = /^[a-zA-Z0-9][\w.:/-]*$/
+
+function buildModelOptions(dump: string, installed?: InstalledDriver): Option[] {
+  const found = new Map<string, Option>()
+  const add = (rawId: unknown, rawLabel?: unknown, rawDesc?: unknown) => {
+    if (typeof rawId !== 'string') return
+    const id = rawId.trim()
+    if (!id || !DSH_MODEL_ID_RE.test(id) || found.has(id)) return
+    const label = typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel.trim() : id
+    const description = typeof rawDesc === 'string' && rawDesc.trim() ? rawDesc.trim() : undefined
+    found.set(id, { id, label, ...(description ? { description } : {}) })
+  }
+  const collect = (entry: Row | undefined) => {
+    if (!entry || typeof entry !== 'object' || entry.disabled === true) return
+    const cfg = entry.config && typeof entry.config === 'object' ? (entry.config as Row) : entry
+    const prov = typeof cfg.provider === 'string' && cfg.provider.trim() ? cfg.provider.trim() : undefined
+    add(cfg.model, undefined, prov)
+    if (Array.isArray(cfg.models)) {
+      for (const m of cfg.models) {
+        if (typeof m === 'string') add(m, undefined, prov)
+        else if (m && typeof m === 'object') add((m as Row).id ?? (m as Row).value ?? (m as Row).model, (m as Row).name ?? (m as Row).label, (m as Row).description ?? prov)
+      }
+    } else if (cfg.models && typeof cfg.models === 'object') {
+      for (const [k, v] of Object.entries(cfg.models as Row)) {
+        const row = v && typeof v === 'object' ? (v as Row) : undefined
+        add(row?.id ?? row?.model ?? k, row?.name ?? row?.label, row?.description ?? prov)
+      }
+    }
+  }
+  let parsedOk = false
+  if (dump.trim()) {
+    try {
+      const parsed = YAML.parse(dump, { customTags: [{ tag: 'tag:yaml.org,2002:js', identify: () => false, resolve: () => undefined }] }) as unknown
+      if (Array.isArray(parsed)) {
+        parsedOk = true
+        const rank = (e: Row) => (e?.id === 'acp' ? 0 : e?.id === 'agent-default-model' ? 1 : 2)
+        for (const item of [...parsed].sort((a, b) => rank(a as Row) - rank(b as Row))) collect(item as Row)
+      } else if (parsed && typeof parsed === 'object') {
+        parsedOk = true
+        collect(parsed as Row)
+      }
+    } catch {
+      // Fall back to line scan below.
+    }
+  }
+  if (!parsedOk && dump.trim()) {
+    const parts = dump.split(/^- id: /m)
+    const ordered = [...parts].sort((a, b) => (/^acp\r?\n/.test(a) ? 0 : /^agent-default-model\r?\n/.test(a) ? 1 : 2) - (/^acp\r?\n/.test(b) ? 0 : /^agent-default-model\r?\n/.test(b) ? 1 : 2))
+    for (const part of ordered) {
+      const prov = /^\s+provider:\s*['"]?([a-zA-Z0-9][\w.:/-]*)['"]?\s*$/m.exec(part)?.[1]
+      for (const m of part.matchAll(/^\s+model:\s*['"]?([a-zA-Z0-9][\w.:/-]*)['"]?\s*$/gm)) add(m[1], undefined, prov)
+    }
+  }
+  if (installed?.gateway?.model) add(installed.gateway.model)
+  return [...found.values()]
+}
+
+function buildDshCatalogControls(dump: string, installed?: InstalledDriver): Control[] {
+  const controls: Control[] = []
+  const models = buildModelOptions(dump, installed)
+  if (models.length) {
+    controls.push({ id: 'model', label: '模型', category: 'model', scope: 'session', source: 'catalog', options: models })
+  }
+  const presets = buildPresetOptions(dump)
+  if (presets.length) {
+    controls.push({
+      id: 'mode', label: '权限模式', scope: 'launch', category: 'permission', source: 'catalog',
+      sticky: true, requiresConfirm: presets.some((p) => p.risky), warning: DSH_STICKY_WARNING, options: presets,
+    })
+  }
+  return controls
+}
+
+async function probeDshControls(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(7000)): Promise<Control[]> {
+  const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: cwd || homedir(), signal })
+  const res = await probeCli(resolved.command, [...(resolved.args ?? []), 'acp', '--dump-default-config'], resolved.env, signal, cwd || homedir())
+  return buildDshCatalogControls(res.exit === 0 ? `${res.out}\n${res.err}` : '', installed)
+}
+
 const safeResetPreset = (presets: Option[]) =>
   presets.find((p) => p.id === 'workspace-write')?.id ?? presets.find((p) => p.id === 'read-only')?.id ?? presets.find((p) => !p.risky)?.id
 
@@ -214,13 +293,18 @@ export const dshAdapter: HarnessAdapter = {
     delete result.login
     return result
   },
+  probeControls(installed, cwd) {
+    return probeDshControls(installed, cwd)
+  },
   async discover(installed): Promise<DiscoverResult> {
     const signal = AbortSignal.timeout(7000)
     const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: homedir(), signal })
     const ver = await probeCli(resolved.command, [...(resolved.args ?? []), '--version'], resolved.env, signal)
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
-    const result: DiscoverResult = { available: ver.exit === 0, version }
+    const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn: false }
     if (!result.available) { if (ver.err.trim()) result.note = ver.err.trim().slice(-240); return result }
+    const controls = await probeDshControls(installed, undefined, signal).catch(() => [])
+    if (controls.length) result.controls = controls
     if (installed.gateway) return { ...result, account: installed.gateway.id ?? installed.gateway.origin }
     return { ...result, ...inspectDshCredentials(installed.env) }
   },

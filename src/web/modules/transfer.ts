@@ -3,7 +3,7 @@ import type { Context, Topic } from '../../contracts/api.ts'
 import type { TransferRecord } from '../../modules/handoff.ts'
 import type { activity, Manifest } from '../../modules/transfer/index.ts'
 import { fmtDate, tr } from '../i18n.ts'
-import { button, confirmModal, el, errorState, field, icon, idChip, input, lozenge, modal, modalActions, notice, select } from '../ui.ts'
+import { button, confirmModal, dataTable, el, errorState, field, icon, idChip, input, lozenge, modal, modalActions, notice, select } from '../ui.ts'
 
 type Status = Awaited<ReturnType<typeof activity>>
 type Capture = { id: string; manifest: Manifest }
@@ -127,12 +127,11 @@ export function mountTransfer(root: HTMLElement, ctx: Context) {
 
   function renderTransfers() {
     if (!transferRecords.length) { transfersBox.replaceChildren(); return }
-    const block = el('section', 'manage-block stack', el('h2', '', tr('最近移交与副本')))
-    for (const rec of transferRecords) {
+    const rows = transferRecords.map((rec) => {
       const copyTopic = rec.target ? ctx.state.topics.find((t) => t.id === rec.target && !t.archived) : undefined
       const route = `${nodeName(rec.sourceNode)}:${rec.sourceCwd || '?'} → ${nodeName(rec.node)}:${rec.targetPath || rec.cwd}`
       const meta = [rec.updatedAt || rec.createdAt ? fmtDate((rec.updatedAt || rec.createdAt)!) : '', rec.reused ? tr('复用副本') : '', rec.error || ''].filter(Boolean).join(' · ')
-      const acts = el('div', 'row wrap')
+      const acts = el('div', 'table-actions')
       if (copyTopic) acts.append(button(tr('打开话题'), () => ctx.navigate(copyTopic.project, copyTopic.id), undefined, 'btn'))
       if (rec.state === 'verified' && rec.direction !== 'handback' && copyTopic) {
         acts.append(button(tr('带回原工作区'), () => { dialog = confirmHandback(ctx, copyTopic, rec, () => void loadTransfers()) }, ArrowLeft, 'btn primary'))
@@ -156,10 +155,16 @@ export function mountTransfer(root: HTMLElement, ctx: Context) {
             await ctx.api('/api/transfer/reconcile', { id: rec.id, action: 'cancel' }); notice(tr('已取消未确认移交')); await loadTransfers()
           }, { danger: true }), undefined, 'btn'))
       }
-      block.append(el('div', 'manage-line row wrap',
-        el('div', 'grow', el('div', 'row wrap', el('b', '', rec.direction === 'handback' ? tr('回传') : tr('副本移交')), transferStateBadge(rec.state), idChip(rec.id)), el('p', 'muted', route), meta && el('small', 'muted tabular', meta)), acts))
-    }
-    transfersBox.replaceChildren(block)
+      return [
+        el('div', 'stack', el('b', '', rec.direction === 'handback' ? tr('回传') : tr('副本移交')), idChip(rec.id)),
+        el('div', 'stack', el('code', 'machine-path-code', route), meta ? el('small', 'muted tabular', meta) : null),
+        transferStateBadge(rec.state),
+        acts,
+      ]
+    })
+    transfersBox.replaceChildren(el('section', 'stack',
+      el('div', 'section-head', el('h2', 'grow', tr('最近移交与副本'))),
+      dataTable([{ label: tr('类型'), className: 'col-nowrap' }, { label: tr('路径'), className: 'col-path' }, { label: tr('状态'), className: 'col-nowrap' }, { label: tr('操作'), align: 'right', className: 'col-nowrap' }], rows)))
   }
 
   function syncTopics() {

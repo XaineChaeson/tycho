@@ -43,6 +43,57 @@ const resolveAcpArgs = (args: string[] | undefined): string[] => {
   return list.includes('acp') ? list : [...list, 'acp', '--stdio']
 }
 
+function parseAgyModeOptions(helpText: string): Option[] {
+  const match = /^\s*--mode\b[^\n]*\(([^)\n]+)\)/m.exec(helpText)
+  if (!match || !/[,|]/.test(match[1]!)) return []
+  return match[1]!
+    .replace(/^choices:/i, '')
+    .split(/[,|]/)
+    .map((s) => s.trim().replaceAll('"', ''))
+    .filter((s) => /^[a-zA-Z][\w-]*$/.test(s))
+    .map((id) => ({ id, label: id }))
+}
+
+function buildAgyCatalogControls(mainHelp: string, acpHelp: string): Control[] {
+  const supportsTurbo = /^\s*--dangerously-skip-permissions(?:\s|$)/m.test(acpHelp)
+  const seen = new Set<string>()
+  const options: Option[] = []
+  for (const opt of [...parseAgyModeOptions(acpHelp), ...parseAgyModeOptions(mainHelp)]) {
+    if (seen.has(opt.id)) continue
+    seen.add(opt.id)
+    options.push(opt)
+  }
+  if (supportsTurbo && !seen.has('turbo')) {
+    options.push({
+      id: 'turbo',
+      label: 'Turbo',
+      description: 'Antigravity 会跳过大多数权限确认，仅限单次显式确认开启，不会继承。',
+      risky: true,
+    })
+  }
+  if (!options.length) return []
+  return [{
+    id: 'mode',
+    label: '权限模式',
+    category: 'mode',
+    scope: options.some((o) => o.id !== 'turbo') ? 'session' : 'launch',
+    source: 'catalog',
+    ...(supportsTurbo ? { requiresConfirm: true, warning: AGY_TURBO_WARNING } : {}),
+    options,
+  }]
+}
+
+async function probeAgyControls(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(7000)): Promise<Control[]> {
+  const prefix = cliPrefix(installed.args)
+  const [mainRes, acpRes] = await Promise.all([
+    probeCli(installed.command, [...prefix, '--help'], installed.env, signal, cwd),
+    probeCli(installed.command, [...prefix, 'acp', '--help'], installed.env, signal, cwd),
+  ])
+  const mainHelp = mainRes.exit === 0 ? `${mainRes.out}\n${mainRes.err}` : ''
+  const acpHelp = acpRes.exit === 0 ? `${acpRes.out}\n${acpRes.err}` : ''
+  return buildAgyCatalogControls(mainHelp, acpHelp)
+}
+
 export function normalizeAgyUsage(raw: unknown): Usage | undefined {
   if (raw && typeof raw === 'object') {
     const agyMeta = (raw as Record<string, any>)._meta?.antigravity?.turnUsage
@@ -174,22 +225,40 @@ export const agyAdapter: HarnessAdapter = {
     delete result.login
     return result
   },
+  probeControls(installed, cwd) {
+    return probeAgyControls(installed, cwd)
+  },
   async discover(installed): Promise<DiscoverResult> {
+    const canSignIn = Boolean(agyAdapter.signInArgs?.(installed))
     const signal = AbortSignal.timeout(7000)
     const prefix = cliPrefix(installed.args)
     const ver = await probeCli(installed.command, [...prefix, '--version'], installed.env, signal)
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
-    const result: DiscoverResult = { available: ver.exit === 0, version }
+    const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn }
     if (!result.available) {
       if (ver.err.trim()) result.note = ver.err.trim().slice(-240)
       return result
     }
-    if (installed.gateway) return { ...result, account: installed.gateway.id ?? installed.gateway.origin }
-    if (installed.args?.some((arg) => !['acp', '--stdio', '--disable-telemetry'].includes(arg))) return result
-    if (!isAtLeast164(version)) return { ...result, note: '需要 agy >= 1.6.4 以探测账号状态' }
-    const status = await probeCli(installed.command, [...prefix, 'login', '--status'], installed.env, signal)
+    const controlsPromise = probeAgyControls(installed, undefined, signal).catch(() => [])
+    if (installed.gateway) {
+      const controls = await controlsPromise
+      return { ...result, account: installed.gateway.id ?? installed.gateway.origin, ...(controls.length ? { controls } : {}) }
+    }
+    if (installed.args?.some((arg) => !['acp', '--stdio', '--disable-telemetry'].includes(arg))) {
+      const controls = await controlsPromise
+      return controls.length ? { ...result, controls } : result
+    }
+    if (!isAtLeast164(version)) {
+      const controls = await controlsPromise
+      return { ...result, note: '需要 agy >= 1.6.4 以探测账号状态', ...(controls.length ? { controls } : {}) }
+    }
+    const [status, controls] = await Promise.all([
+      probeCli(installed.command, [...prefix, 'login', '--status'], installed.env, signal),
+      controlsPromise,
+    ])
     Object.assign(result, parseAgyStatus([status.out, status.err].filter(Boolean).join('\n'), status.exit))
     if (result.login === false && status.err.trim()) result.note = stripVTControlCharacters(status.err).trim().slice(-200)
+    if (controls.length) result.controls = controls
     return result
   },
   async listThreads(installed, cwd, limit = 20): Promise<ThreadSummary[]> {

@@ -1,18 +1,16 @@
-/* Tycho 3.0 Manage Views — Harmonized with Fluent 2 Module Page Grammar (100% tokens.css) */
+/* Tycho 3.0 Manage Views — Fluent 2 Compact IA Grammar (100% tokens.css) */
 .manage {
   container-type: inline-size; max-width: var(--content-max-module); margin-inline: auto;
   padding: var(--space-2xl) var(--space-2xl) var(--space-3xl); gap: var(--space-xl);
   font-size: var(--text-sm); line-height: var(--leading-ui); overflow-wrap: anywhere;
 }
+.manage.manage-wide { max-width: var(--content-max-wiki); }
 .manage-heading h1 { font-size: var(--text-xl); line-height: var(--leading-title); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-tight); text-wrap: balance; }
 .manage-heading p { font-size: var(--text-sm); line-height: var(--leading-ui); margin-top: var(--space-xs); color: var(--ink-secondary); }
 .manage-tabs { display: flex; align-items: center; gap: var(--space-xs); overflow: auto; }
 .manage-tabs button { min-height: var(--control-md); border-radius: var(--radius-md); color: var(--ink-secondary); font-weight: var(--weight-medium); }
 .manage-tabs .on { background: var(--surface-selected); color: var(--accent); font-weight: var(--weight-semibold); }
-.manage-block {
-  border: 1px solid var(--stroke-default); border-radius: var(--radius-lg); background: var(--surface-card);
-  padding: var(--space-lg) var(--space-xl); box-shadow: var(--shadow-none); min-width: 0;
-}
+.manage-block { border: 1px solid var(--stroke-default); border-radius: var(--radius-lg); background: var(--surface-card); padding: var(--space-lg) var(--space-xl); box-shadow: var(--shadow-none); min-width: 0; }
 .manage-block h2, .manage-block > summary { font-size: var(--text-base); line-height: var(--leading-subtitle); padding-block: var(--space-xs); font-weight: var(--weight-semibold); color: var(--ink-primary); }
 .manage-block-head { align-items: center; gap: var(--space-sm); min-width: 0; }
 .manage-block-head > h2.grow, .manage-block > .row > h2.grow, .manage-block > summary > .grow { flex: 1 1 200px; min-width: min(200px, 100%); }
@@ -24,15 +22,83 @@
 .manage-line p { font-size: var(--text-xs); line-height: var(--leading-caption); margin-top: var(--space-xs); color: var(--ink-secondary); }
 .manage-line select { width: auto; min-width: 140px; }
 
-.settings-layout {
-  display: grid; grid-template-columns: var(--sidebar-width-compact) minmax(0, 1fr); gap: var(--space-2xl);
-  max-width: var(--content-max-wiki); margin: var(--space-0); padding: var(--space-0) var(--space-2xl) var(--space-0) var(--space-0); min-height: 100%;
-}
+/* Flat settings-group inside an already-bordered card/details (zero nested card borders, never clip wrapped controls) */
+.settings-group.flat { border: 0; border-radius: var(--radius-none); background: transparent; overflow: visible; }
+.settings-group.flat > .setting-row, .settings-group.flat > .toggle-switch { padding-inline: var(--space-0); }
+.settings-group.flat > :first-child { padding-top: var(--space-xs); }
+.settings-group.flat > :last-child { padding-bottom: var(--space-xs); }
+.manage .setting-row { flex-wrap: wrap; row-gap: var(--space-sm); }
+.manage .setting-row-main { flex: 1 1 160px; min-width: 0; }
+.manage .setting-row-control { flex: 0 0 auto; flex-wrap: wrap; max-width: 100%; }
+.manage .setting-row-control .lozenge, .manage .data-table .lozenge { flex-shrink: 0; overflow: visible; text-overflow: clip; white-space: nowrap; }
+.manage .fleet-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* System Sticky Anchor Sections & Subnav Badges */
+.system-section { scroll-margin-top: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; }
+.section-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; }
+.section-head > h2 { font-size: var(--text-base); line-height: var(--leading-subtitle); font-weight: var(--weight-semibold); color: var(--ink-primary); }
+.subnav-rail .subnav-badge { margin-left: auto; }
+.receipt-filter { width: auto; min-width: 140px; max-width: 220px; }
+.admit-node-input { width: auto; min-width: 130px; max-width: 180px; }
+
+/* Fleet Harness Version Matrix & Machine Fleet Cards */
+.fleet-matrix-card { gap: var(--space-md); }
+.fleet-matrix-table { min-width: max-content; overflow-wrap: normal; word-break: normal; }
+.fleet-matrix-table th { vertical-align: top; }
+.fleet-matrix-table th:first-child, .fleet-matrix-table td:first-child { min-width: 14rem; max-width: 22rem; overflow-wrap: break-word; word-break: normal; }
+.fleet-matrix-table th:not(:first-child), .fleet-matrix-table td:not(:first-child) { min-width: 10.5rem; }
+.matrix-node-name { display: inline-block; max-width: 16rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.matrix-col-head { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); min-width: 132px; }
+.matrix-col-title { font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--ink-primary); }
+.matrix-ref { font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.matrix-batch-btn, .matrix-act-btn { min-height: var(--control-sm); padding: var(--space-2xs) var(--space-sm); font-size: var(--text-xs); }
+.matrix-cell { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); min-width: 124px; }
+.matrix-cell-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+.matrix-ver { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; color: var(--ink-primary); }
+.matrix-log { width: 100%; max-width: 260px; }
+.matrix-log > summary { font-size: var(--text-xs); padding: var(--space-2xs) var(--space-xs); margin-inline: var(--space-0); color: var(--status-danger-fg); }
+.matrix-log > pre.code-block { margin-top: var(--space-xs); max-height: 120px; font-size: var(--text-2xs); padding: var(--space-sm); }
+.policy-disclosure { border-top: 1px solid var(--stroke-subtle); padding-top: var(--space-sm); }
+.policy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm) var(--space-md); align-items: end; }
+.policy-adapters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-md); }
+
+.machine-card { padding: var(--space-md) var(--space-lg); }
+.machine-card > summary { align-items: center; }
+.machine-card-summary { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+.machine-card-title { font-weight: var(--weight-semibold); color: var(--ink-primary); }
+.machine-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.machine-card-body { margin-top: var(--space-md); padding-top: var(--space-sm); border-top: 1px solid var(--stroke-subtle); display: flex; flex-direction: column; gap: var(--space-md); }
+.machine-card .setting-row-control select, .access-mode-select { width: auto; min-width: 10.5rem; flex: 1 1 10.5rem; }
+.machine-path-code { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--ink-primary); overflow-wrap: break-word; word-break: normal; }
+
+/* Accounts Quota Grid & Split */
+.quota-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); min-width: 0; }
+.quota-card { border: 1px solid var(--stroke-default); border-radius: var(--radius-lg); background: var(--surface-card); padding: var(--space-md) var(--space-lg); display: flex; flex-direction: column; gap: var(--space-sm); min-width: 0; }
+.quota-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-sm); min-width: 0; }
+.quota-card-title { font-weight: var(--weight-semibold); color: var(--ink-primary); font-size: var(--text-sm); }
+.accounts-split { align-items: start; }
+.pref-details { padding: var(--space-sm) var(--space-lg); }
+.pref-details > summary { padding: var(--space-xs) var(--space-snug); }
+.pref-body { padding: var(--space-sm) var(--space-0) var(--space-xs); }
+
+/* Project Settings Left-Rail Layout & Checklist Grid */
+.settings-layout { display: grid; grid-template-columns: var(--sidebar-width-compact) minmax(0, 1fr); gap: var(--space-2xl); max-width: var(--content-max-wiki); margin: var(--space-0); padding: var(--space-0) var(--space-2xl) var(--space-0) var(--space-0); min-height: 100%; }
 .settings-layout > .manage-tabs { border-right: 1px solid var(--stroke-default); background: var(--surface-rail); padding: var(--space-lg) var(--space-md); align-items: stretch; flex-direction: column; gap: var(--space-xs); }
 .settings-layout > .manage-tabs button { justify-content: flex-start; min-height: var(--control-lg); padding-inline: var(--space-md); }
 .settings-layout .manage-heading { border-bottom: 1px solid var(--stroke-subtle); padding-bottom: var(--space-lg); margin-bottom: var(--space-xs); }
 .settings-layout > form { padding-block: var(--space-2xl); gap: var(--space-xl); min-width: 0; }
 .settings-layout .field { font-size: var(--text-sm); }
+.checklist-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); min-width: 0; }
+.checklist-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border: 1px solid var(--stroke-subtle); border-radius: var(--radius-md); background: var(--surface-rail); min-width: 0; }
+.danger-section-title { font-size: var(--text-base); font-weight: var(--weight-semibold); color: var(--status-danger-fg); }
+.inline-auth-cell { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); flex-wrap: wrap; padding-top: var(--space-lg); }
+
+/* Files & Transfer 2-Column Split Workspace */
+.files-workspace { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--space-lg); align-items: start; min-width: 0; }
+.files-workspace .data-table .col-text { min-width: 9rem; max-width: 15.5rem; }
+.files-col { display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; }
+.files-filter-row { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
+.files-filter-row input { max-width: 280px; }
 
 .file-window { width: min(860px, 94vw); overflow-wrap: anywhere; }
 .file-window .preview { max-height: 64dvh; overflow: auto; }
@@ -45,11 +111,16 @@
 .doctor-check-row { display: flex; align-items: flex-start; gap: var(--space-sm); padding-block: var(--space-sm); }
 .doctor-check-row + .doctor-check-row { border-top: 1px solid var(--stroke-subtle); }
 
+@container (max-width: 860px) { .files-workspace { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 780px) { .manage .fleet-grid { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 640px) { .policy-grid, .quota-grid { grid-template-columns: minmax(0, 1fr); } }
 @container (max-width: 560px) {
   .manage { padding: var(--space-md) var(--space-md) var(--space-2xl); gap: var(--space-lg); }
   .manage-block { padding: var(--space-md); }
   .manage-line { gap: var(--space-sm); flex-wrap: wrap; }
   .manage-line .grow { flex-basis: 100%; }
+  .checklist-grid { grid-template-columns: minmax(0, 1fr); }
+  .inline-auth-cell { padding-top: var(--space-0); }
   .settings-layout { display: flex; flex-direction: column; gap: var(--space-0); padding-inline: var(--space-md); }
   .settings-layout > .manage-tabs { border-right: 0; border-bottom: 1px solid var(--stroke-default); background: transparent; padding: var(--space-sm) var(--space-0); flex-direction: row; }
   .settings-layout > form { padding-block: var(--space-lg); }
@@ -62,5 +133,5 @@
   .manage-line .grow { flex-basis: 44%; }
 }
 @media (max-width: 820px), (pointer: coarse) {
-  .manage-tabs button, .settings-layout > .manage-tabs button, .file-list .dir-entry { min-height: var(--control-touch); }
+  .manage-tabs button, .settings-layout > .manage-tabs button, .file-list .dir-entry, .matrix-batch-btn, .matrix-act-btn, .checklist-item { min-height: var(--control-touch); }
 }

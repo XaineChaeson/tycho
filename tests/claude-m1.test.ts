@@ -783,3 +783,45 @@ test('normalizeUsage maps Claude token fields, cost, and duration cleanly', () =
   assert.equal(claudeAdapter.normalizeUsage!(null), undefined)
   assert.equal(claudeAdapter.normalizeUsage!({}), undefined)
 })
+
+test('claude discover and probeControls expose pre-chat permission-mode & effort controls and canSignIn', async () => {
+  const mockCli = String.raw`
+    const args = process.argv.slice(1)
+    if (args.includes('--version')) { console.log('2.1.400 (Claude Code)'); process.exit(0) }
+    if (args.includes('--help')) {
+      console.log([
+        'Usage: claude [options]',
+        '  --permission-mode <mode>  Permission mode (choices: "default", "acceptEdits", "plan", "dontAsk", "bypassPermissions")',
+        '  --effort <level>          Effort level (choices: "low", "medium", "high", "max")',
+      ].join('\n'))
+      process.exit(0)
+    }
+    if (args[0] === 'auth' && args[1] === 'status') {
+      console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'dev@example.org', orgId: 'org-1' }))
+      process.exit(0)
+    }
+    process.exit(1)
+  `
+  const base: InstalledDriver = { id: 'claude', label: 'Claude', adapter: 'claude', command: process.execPath, args: ['-e', mockCli, '--'] }
+  const disc = await claudeAdapter.discover(base)
+  assert.equal(disc.available, true)
+  assert.equal(disc.canSignIn, true)
+  const modeCtrl = disc.controls?.find((c) => c.id === 'mode')
+  const effortCtrl = disc.controls?.find((c) => c.id === 'effort')
+  assert.ok(modeCtrl && effortCtrl)
+  assert.equal(modeCtrl.source, 'catalog')
+  assert.equal(modeCtrl.actual, undefined)
+  assert.equal(modeCtrl.current, undefined)
+  assert.equal(modeCtrl.options.find((o) => o.id === 'bypassPermissions')?.risky, true)
+  assert.equal(modeCtrl.options.find((o) => o.id === 'dontAsk')?.risky, true)
+  assert.equal(modeCtrl.options.find((o) => o.id === 'plan')?.risky, undefined)
+  assert.equal(effortCtrl.source, 'catalog')
+  assert.deepEqual(effortCtrl.options.map((o) => o.id), ['low', 'medium', 'high', 'max'])
+
+  const probed = await claudeAdapter.probeControls!(base)
+  assert.deepEqual(probed, disc.controls)
+
+  const gwDisc = await claudeAdapter.discover({ ...base, gateway: { id: 'gw', origin: 'https://gw.example', api: 'anthropic-messages' } })
+  assert.equal(gwDisc.canSignIn, false)
+  assert.equal(gwDisc.controls?.length, 2)
+})

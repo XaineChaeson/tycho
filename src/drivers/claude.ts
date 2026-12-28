@@ -26,10 +26,26 @@ const DEST_LABELS: Record<string, string> = { session: '本会话', localSetting
 const nonNeg = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
 
 const choices = (helpText: string, flag: string): Option[] => {
-  const block = helpText.split(/\n(?=\s*-(?:\w, )?-[\w-]+)/).find((row) => row.includes('--' + flag + ' '))
-  const pick = block?.split('(').find((part) => part.includes(',') && part.includes(')'))?.split(')')[0]
-  return (pick ?? '').replace(/^choices:/, '').split(',').map((s) => s.trim().replaceAll('"', ''))
+  const block = helpText.split(/\n(?=\s*-(?:\w, )?-[\w-]+)/).find((row) => row.includes('--' + flag + ' ') || row.includes('--' + flag + '='))
+  const pick = block?.split('(').find((part) => (part.includes(',') || part.includes('|')) && part.includes(')'))?.split(')')[0]
+  return (pick ?? '').replace(/^choices:/, '').split(/[,|]/).map((s) => s.trim().replaceAll('"', ''))
     .filter((s) => /^[a-zA-Z][\w-]*$/.test(s)).map((id) => ({ id, label: id }))
+}
+
+function buildClaudeCatalogControls(helpText: string): Control[] {
+  const out: Control[] = []
+  const modes = choices(helpText, 'permission-mode')
+  if (modes.length) {
+    out.push({
+      id: 'mode', label: '权限模式', category: 'permission', scope: 'session', source: 'catalog',
+      options: modes.map((o) => (o.id === 'bypassPermissions' || o.id === 'dontAsk' ? { ...o, risky: true } : o)),
+    })
+  }
+  const efforts = menuOrder(choices(helpText, 'effort'))
+  if (efforts.length) {
+    out.push({ id: 'effort', label: '推理强度', category: 'effort', scope: 'launch', source: 'catalog', options: efforts })
+  }
+  return out
 }
 
 const mergeSpawnEnv = (base?: NodeJS.ProcessEnv, extra?: Record<string, string>): NodeJS.ProcessEnv | undefined =>
@@ -95,17 +111,30 @@ async function probeHelp(cfg: NativeConfig): Promise<string> {
   return ''
 }
 
+async function probeClaudeControls(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(7000)): Promise<Control[]> {
+  const helpText = await probeHelp({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || tmpdir(), signal })
+  return buildClaudeCatalogControls(helpText)
+}
+
 async function discoverClaude(installed: InstalledDriver): Promise<DiscoverResult> {
+  const canSignIn = Boolean(claudeAdapter.signInArgs?.(installed))
   const signal = AbortSignal.timeout(7000)
   const ver = await runProbe(installed.command, installed.args, installed.env, ['--version'], signal)
   if (ver.exit !== 0) {
     const note = stripVTControlCharacters(ver.stderr || ver.stdout).trim().slice(-500)
-    return note ? { available: false, note } : { available: false }
+    return note ? { available: false, canSignIn, note } : { available: false, canSignIn }
   }
   const version = /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(`${ver.stdout}\n${ver.stderr}`)?.[1]
-  const result: DiscoverResult = { available: true, ...(version ? { version } : {}) }
-  if (installed.gateway) return { ...result, account: installed.gateway.id ?? installed.gateway.origin }
-  if (installed.args?.some((arg) => PROFILE_FLAG_RE.test(arg))) return result
+  const controlsPromise = probeClaudeControls(installed, tmpdir(), signal).catch(() => [])
+  const result: DiscoverResult = { available: true, canSignIn, ...(version ? { version } : {}) }
+  if (installed.gateway) {
+    const controls = await controlsPromise
+    return { ...result, account: installed.gateway.id ?? installed.gateway.origin, ...(controls.length ? { controls } : {}) }
+  }
+  if (installed.args?.some((arg) => PROFILE_FLAG_RE.test(arg))) {
+    const controls = await controlsPromise
+    return controls.length ? { ...result, controls } : result
+  }
 
   let auth = await runProbe(installed.command, installed.args, installed.env, ['auth', 'status', '--json'], signal)
   let parsed = parseClaudeStatus(auth.stdout || auth.stderr, auth.exit)
@@ -116,6 +145,8 @@ async function discoverClaude(installed: InstalledDriver): Promise<DiscoverResul
   Object.assign(result, parsed)
   const note = stripVTControlCharacters(auth.stderr).trim().slice(-500)
   if (note && result.login !== true) result.note = note
+  const controls = await controlsPromise
+  if (controls.length) result.controls = controls
   return result
 }
 
@@ -344,7 +375,15 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     if (models.length) {
       all.push({
         id: 'model', label: '模型', category: 'model', scope: 'session', source: 'session', current: model, actual: actualModel,
-        options: models.map((v) => ({ id: v.value, label: v.displayName ?? v.value, description: v.description })),
+        options: models.map((v) => {
+          const modelEfforts = Array.isArray(v.supportedEffortLevels)
+            ? menuOrder(v.supportedEffortLevels.filter((e: unknown): e is string => typeof e === 'string').map((id) => ({ id, label: id })))
+            : undefined
+          return {
+            id: v.value, label: v.displayName ?? v.value, description: v.description,
+            ...(modelEfforts?.length ? { meta: { efforts: modelEfforts } } : {}),
+          }
+        }),
       })
     }
     const selected = models.find((v) => v.value === model)
@@ -594,7 +633,8 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
 export const claude: Open = open
 
 export const claudeAdapter: HarnessAdapter = {
-  id: 'claude', label: 'Claude Code', open, discover: discoverClaude, parseStatus: parseClaudeStatus,
+  id: 'claude', label: 'Claude Code', open, discover: discoverClaude, probeControls: (installed, cwd) => probeClaudeControls(installed, cwd),
+  parseStatus: parseClaudeStatus,
   signInArgs: (installed) => (installed.gateway ? undefined : installed.loginArgs?.length ? [...installed.loginArgs] : ['auth', 'login']),
   configureGateway: configureClaudeGateway, listThreads: listClaudeThreads, previewThread: previewClaudeThread, normalizeUsage: normalizeClaudeUsage,
 }
