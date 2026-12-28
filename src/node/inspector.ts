@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, rename, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,13 +13,14 @@ import type {
   ProbeControlsRequest,
 } from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
-import { resolveSpawn } from '../drivers/stdio.ts'
+import { resolveSpawn, withProbeCwd } from '../drivers/stdio.ts'
 import { discover, signInArgs } from '../modules/identity/discover.ts'
 import { configureGateway } from '../modules/identity/gateway.ts'
 import { provider } from '../modules/identity/groups.ts'
 import { inside } from '../util/path.ts'
 import {
   executeDriverUpdate,
+  locateDriverExecutable,
   readDriverUpdateReceipt,
   resolveDriverUpdatePlan,
   resolveDriverUpdatePlanInternal,
@@ -36,6 +39,29 @@ export type InspectorHooks = {
 }
 
 const CONTROLS_CACHE_TTL_MS = 60_000
+const CONFIG_ENV_KEYS = ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'DEEPSEEK_BASE_URL', 'HOME', 'USERPROFILE'] as const
+
+const hasModelCatalog = (controls: Control[] | undefined): boolean =>
+  Boolean(controls?.some((c) => (c.category === 'model' || c.id === 'model') && c.options.length > 0))
+
+function controlsCacheKeyOf(driver: Installed, canonicalCwd: string): string {
+  const runtimeEnv = driver.env ? { ...process.env, ...driver.env } : process.env
+  const exe = locateDriverExecutable(driver.command, runtimeEnv)
+  let binSig = exe ?? driver.command
+  if (exe) {
+    try {
+      const st = statSync(exe)
+      binSig += `:${Math.trunc(st.mtimeMs)}:${st.size}`
+    } catch { /* ignore */ }
+  }
+  const envSig = CONFIG_ENV_KEYS.map((k) => `${k}=${driver.env?.[k] ?? ''}`).join(';')
+  const cfgGen = createHash('sha256')
+    .update(JSON.stringify([binSig, driver.version ?? '', driver.args ?? [], driver.gateway?.origin ?? '', driver.gateway?.model ?? '', envSig]))
+    .digest('hex')
+    .slice(0, 16)
+  const loginIdentity = `${driver.login ?? ''}:${driver.identity ?? ''}:${driver.account ?? ''}`
+  return `${driver.id}\0${cfgGen}\0${loginIdentity}\0${canonicalCwd}`
+}
 
 function stripCatalogControls(controls: Control[] | undefined): Control[] | undefined {
   if (!controls?.length) return controls
@@ -117,6 +143,7 @@ export class Inspector {
   logins = new Map<string, LoginAttempt>()
   controlsCache = new Map<string, { controls: Control[]; until: number }>()
   updatingDrivers = new Set<string>()
+  updatingLockKeys = new Set<string>()
   activeUpdates = new Map<string, Promise<unknown>>()
 
   constructor(onChange: () => void, hooks?: InspectorHooks) {
@@ -137,12 +164,13 @@ export class Inspector {
 
   private async refreshDriver(driver: Installed, defaultCwd?: string): Promise<void> {
     if (driver.gateway) configureGateway(driver)
-    const runtime = withRuntimeEnv(driver)
+    const canonicalCwd = defaultCwd ? await realpath(defaultCwd).catch(() => defaultCwd) : undefined
+    const runtime = withProbeCwd(withRuntimeEnv(driver), canonicalCwd)
     const discovered: DiscoverResult = await discover(runtime).catch((): DiscoverResult => ({ available: false }))
     const adapter = getAdapter(provider(driver))
     let probedControls = discovered.controls
-    if (adapter?.probeControls) {
-      const probed = await adapter.probeControls(runtime, defaultCwd).catch(() => undefined)
+    if (discovered.available && adapter?.probeControls && discovered.probeStatus === undefined && !hasModelCatalog(probedControls)) {
+      const probed = await adapter.probeControls(runtime, canonicalCwd).catch(() => undefined)
       if (probed?.length) probedControls = probed
     }
     const controls = stripCatalogControls(probedControls)
@@ -150,24 +178,9 @@ export class Inspector {
     const updatePlan = resolveDriverUpdatePlan(runtime, this.hooks?.updatePlanOpts)
     Object.assign(
       driver,
-      {
-        account: driver.gateway ? driver.account : undefined,
-        identity: undefined,
-        login: undefined,
-        version: undefined,
-        plan: undefined,
-        note: undefined,
-        available: undefined,
-        controls: undefined,
-        canSignIn: undefined,
-        updatePlan: undefined,
-      },
+      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, canSignIn: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
       discovered,
-      {
-        controls,
-        canSignIn,
-        updatePlan,
-      },
+      { controls, canSignIn, updatePlan },
     )
     this.clearControlsCache(driver.id)
   }
@@ -290,8 +303,9 @@ export class Inspector {
       const driverId = required(payload.driver, '工具')
       const installed = cfg.drivers.find((d) => d.id === driverId)
       ensure(installed, '机器没有该工具', 404)
-      const cwd = payload.cwd ? await resolveRegisteredCwd(cfg.folders, payload.cwd) : cfg.folders[0]
-      const cacheKey = `${driverId}\0${cwd ?? ''}`
+      const defaultRoot = cfg.folders[0] ? await realpath(cfg.folders[0]).catch(() => cfg.folders[0]) : undefined
+      const cwd = payload.cwd ? await resolveRegisteredCwd(cfg.folders, payload.cwd) : defaultRoot
+      const cacheKey = controlsCacheKeyOf(installed, cwd ?? '')
       const now = Date.now()
       const cached = this.controlsCache.get(cacheKey)
       if (cached && cached.until > now) {
@@ -306,7 +320,7 @@ export class Inspector {
         }
       }
       this.controlsCache.set(cacheKey, { controls, until: now + CONTROLS_CACHE_TTL_MS })
-      if ((!payload.cwd || cwd === cfg.folders[0]) && controls.length) {
+      if ((!payload.cwd || cwd === defaultRoot) && controls.length) {
         installed.controls = controls
       }
       return controls
@@ -345,7 +359,7 @@ export class Inspector {
         })
       }
 
-      if (this.updatingDrivers.has(driverId) || this.hooks?.isDriverBusy?.(driverId)) {
+      if (this.updatingDrivers.has(driverId) || this.updatingLockKeys.has(resolved.lockKey) || this.hooks?.isDriverBusy?.(driverId)) {
         return {
           attemptId,
           driver: driverId,
@@ -358,6 +372,7 @@ export class Inspector {
       }
 
       this.updatingDrivers.add(driverId)
+      this.updatingLockKeys.add(resolved.lockKey)
       this.hooks?.onDriverUpdateStart?.(driverId)
       try {
         await this.hooks?.retireIdleDriverSessions?.(driverId)
@@ -380,6 +395,7 @@ export class Inspector {
         },
       }).finally(() => {
         this.updatingDrivers.delete(driverId)
+        this.updatingLockKeys.delete(resolved.lockKey)
         this.activeUpdates.delete(attemptId)
         this.hooks?.onDriverUpdateEnd?.(driverId)
       })
@@ -402,8 +418,8 @@ export class Inspector {
       ensure(targets.length > 0 || !targetId, '机器没有该工具', 404)
       await Promise.all(targets.map((driver) => this.refreshDriver(driver, cfg.folders[0])))
       this.onChange()
-      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, available, gateway, controls, canSignIn, updatePlan }) => ({
-        id, label, adapter, version, login, account, identity, plan, note, available, gateway, controls, canSignIn, updatePlan,
+      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, canSignIn, updatePlan, probeStatus, probeError }) => ({
+        id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, canSignIn, updatePlan, probeStatus, probeError,
       }))
     }
 

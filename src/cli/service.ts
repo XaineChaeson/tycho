@@ -4,6 +4,7 @@ import { createReadStream, existsSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import type { AssetManifest } from '../contracts/api.ts'
 import { Fault, ensure, uid } from '../contracts/errors.ts'
 import { inside } from '../util/path.ts'
 
@@ -206,6 +207,36 @@ export async function verifyReleaseManifest(sourceDir: string, checksums?: Recor
     const fStat = await lstat(filePath).catch(() => null)
     ensure(fStat?.isFile() && !fStat.isSymbolicLink(), `发布文件缺失或非法: ${rel}`, 400, 'RELEASE_FILE_MISSING')
     ensure(shaEqual(expSha, await sha256File(filePath)), `发布文件 SHA-256 校验失败: ${rel}`, 400, 'RELEASE_CHECKSUM_MISMATCH')
+  }
+  const assetManifestRel = 'dist/asset-manifest.json'
+  const distDir = resolve(root, 'dist')
+  const assetManifestPath = join(distDir, 'asset-manifest.json')
+  if (existsSync(assetManifestPath) || Object.hasOwn(expected, assetManifestRel)) {
+    ensure(Object.hasOwn(expected, assetManifestRel), '发布包包含 dist/asset-manifest.json 但未纳入 SHA-256 校验清单', 400, 'RELEASE_ASSET_MANIFEST_UNVERIFIED')
+    const amStat = await lstat(assetManifestPath).catch(() => null)
+    ensure(amStat?.isFile() && !amStat.isSymbolicLink(), '发布资源清单缺失或非法: dist/asset-manifest.json', 400, 'RELEASE_FILE_MISSING')
+    let parsed: AssetManifest
+    try {
+      parsed = JSON.parse(await readFile(assetManifestPath, 'utf8')) as AssetManifest
+    } catch {
+      throw new Fault('发布资源清单格式无效: dist/asset-manifest.json', 400, 'INVALID_ASSET_MANIFEST')
+    }
+    ensure(
+      parsed && parsed.version === 1 && parsed.files && typeof parsed.files === 'object' && !Array.isArray(parsed.files) && Object.keys(parsed.files).length > 0,
+      '发布资源清单结构无效: dist/asset-manifest.json',
+      400,
+      'INVALID_ASSET_MANIFEST',
+    )
+    for (const [urlPath, entry] of Object.entries(parsed.files)) {
+      ensure(entry && typeof entry.path === 'string' && typeof entry.mime === 'string' && typeof entry.immutable === 'boolean', `资源清单项无效: ${urlPath}`, 400, 'INVALID_ASSET_MANIFEST')
+      const safeRel = normRel(entry.path)
+      ensure(safeRel.toLowerCase() !== 'asset-manifest.json' && !safeRel.toLowerCase().endsWith('.map'), `资源清单包含禁止路径: ${safeRel}`, 400, 'INVALID_ASSET_MANIFEST')
+      const chunkPath = resolve(distDir, ...safeRel.split('/'))
+      ensure(chunkPath !== distDir && inside(distDir, chunkPath), `资源清单文件路径越界: ${safeRel}`, 400, 'INVALID_RELEASE_PATH')
+      const cStat = await lstat(chunkPath).catch(() => null)
+      ensure(cStat?.isFile() && !cStat.isSymbolicLink(), `资源清单引用的静态文件缺失: dist/${safeRel}`, 400, 'RELEASE_ASSET_MISSING')
+      ensure(Object.hasOwn(expected, `dist/${safeRel}`), `资源清单引用的静态文件未纳入校验清单: dist/${safeRel}`, 400, 'RELEASE_ASSET_MISSING')
+    }
   }
   if (!version && existsSync(join(root, 'package.json'))) {
     try { const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')); if (typeof pkg?.version === 'string') version = pkg.version.trim() } catch { /* ignore */ }

@@ -404,22 +404,23 @@ test(
 
       const topicUrl = `${pair.base}/#p=${encodeURIComponent(scenario.projectId)}&v=chat&t=${encodeURIComponent(scenario.segmentId)}`
       await page.goto(topicUrl)
-      await page.locator('input[name=password]').fill(hostSecret)
+      await page.getByLabel('连接密钥').fill(hostSecret)
       await page.getByRole('button', { name: '连接', exact: true }).click()
       await page.getByText(legacyAnswer, { exact: true }).first().waitFor()
 
       // Verify migrated completed reply is NOT stuck on "正在处理…", hides empty steps, and has working copy/quote/time actions
-      const timelineText = await page.locator('.timeline').innerText()
+      const log = page.getByRole('log', { name: '对话记录' })
+      const timelineText = await log.innerText()
       assert.ok(!timelineText.includes('正在处理…'), `Migrated completed turn must NOT be stuck on "正在处理…"; got: ${timelineText}`)
-      const migratedTurn = page.locator('article.turn').filter({ hasText: legacyAnswer })
-      assert.equal(await migratedTurn.locator('details.steps').isHidden(), true, 'Migrated completed turn without steps should hide empty details.steps')
-      assert.equal(await migratedTurn.locator('.reply-actions button[aria-label="复制"]').count(), 1, 'Migrated answer should show copy action')
-      assert.equal(await migratedTurn.locator('.reply-actions button[aria-label="引用"]').count(), 1, 'Migrated answer should show quote action')
-      assert.equal(await migratedTurn.locator('.reply-actions time').count(), 1, 'Migrated answer should show timestamp')
+      const migratedTurn = log.getByRole('article').filter({ hasText: legacyAnswer })
+      assert.equal(await migratedTurn.locator('details').count(), 0, 'Migrated completed turn without steps should hide empty details')
+      assert.equal(await migratedTurn.getByRole('button', { name: '复制' }).count(), 1, 'Migrated answer should show copy action')
+      assert.equal(await migratedTurn.getByRole('button', { name: '引用' }).count(), 1, 'Migrated answer should show quote action')
+      assert.equal(await migratedTurn.locator('time').count(), 1, 'Migrated answer should show timestamp')
       await page.getByText('尚未确认送达，可继续发送', { exact: true }).first().waitFor()
 
       // Verify composer is usable (not locked by legacy unconfirmed request)
-      const textarea = page.locator('.composer textarea')
+      const textarea = page.getByRole('textbox', { name: '消息' })
       assert.equal(await textarea.isDisabled(), false)
     }
 
@@ -449,7 +450,7 @@ test(
     if (page) {
       await page.getByText('正在核对第 2 轮').first().waitFor()
       // Native turn 2 is still running -> steps disclosure must stay OPEN
-      assert.equal(await page.locator('details.steps').last().getAttribute('open'), '')
+      assert.equal(await page.locator('details').last().getAttribute('open'), '')
     }
 
     releaseTurn2()
@@ -461,7 +462,7 @@ test(
     if (page) {
       await page.getByText('已完成第 2 轮', { exact: true }).first().waitFor()
       // Native turn 2 completed with final answer -> steps disclosure folds automatically
-      await until(async () => (await page!.locator('details.steps').last().getAttribute('open')) === null, 5_000)
+      await until(async () => (await page!.locator('details').last().getAttribute('open')) === null, 5_000)
       await browser!.close()
       browser = undefined
       page = undefined

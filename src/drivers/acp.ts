@@ -138,10 +138,21 @@ function parseEpochMs(value: unknown): number | undefined {
 
 function sameCwd(expected: string, actual: string | undefined): boolean {
   if (!actual || !isAbsolute(actual)) return false
-  try { return relative(expected, actual) === '' } catch { return false }
+  try {
+    const rel = process.platform === 'win32'
+      ? relative(expected.toLowerCase(), actual.toLowerCase())
+      : relative(expected, actual)
+    return rel === ''
+  } catch { return false }
 }
 
-function parseConfigOptions(list: Row[]): Control[] {
+const VALID_ACP_THREAD_ID_RE = /^[^\x00-\x1f\\/\r\n]{1,256}$/
+
+function isValidAcpThreadId(threadId: string): boolean {
+  return Boolean(threadId && VALID_ACP_THREAD_ID_RE.test(threadId) && !threadId.includes('..'))
+}
+
+export function parseConfigOptions(list: Row[]): Control[] {
   return list.filter((f) => f?.id && Array.isArray(f.options)).map((f): Control => {
     const id = key(f.id)
     const options = select(f.options)
@@ -399,13 +410,20 @@ export async function openACP(
     const mode = isReadOnly ? undefined : launchMode(effective.mode)
     if (!child || mode !== processMode) await connect(mode)
     if (isReadOnly || effective.mode === 'read-only') {
-      const resolved = resolveAcpReadOnlyMode(fields.get('mode')?.control.options)
-      if (resolved) effective.mode = resolved
-      else delete effective.mode
+      const modeControl = fields.get('mode')?.control
+      const resolved = resolveAcpReadOnlyMode(modeControl?.options)
+      if (resolved) {
+        effective.mode = resolved
+      } else if (modeControl?.options.length) {
+        throw Error('当前原生会话不支持只读模式，拒绝降级为可写模式')
+      } else if (effective.mode !== 'read-only') {
+        delete effective.mode
+      }
     }
     for (const id of new Set(['model', 'effort', 'mode', ...fields.keys()])) {
       const value = effective[id], f = fields.get(id)
-      if (!value || value === f?.control.current || (id === 'mode' && mode)) continue
+      if (value === undefined || value === f?.control.current || (id === 'mode' && mode)) continue
+      if (value === '' && !f?.control.options.some((x) => x.id === '')) continue
       if (!f || !f.control.options.some((x) => x.id === value)) throw Error(`当前原生会话不支持 ${id} = ${value}`)
       const data = f.api === 'config' ? { configId: f.id, value } : { [`${id}Id`]: value }
       const res = await call(`session/set_${f.api === 'config' ? 'config_option' : id}`, { sessionId: thread, ...data })
@@ -513,10 +531,12 @@ export function listAcpSessions(installed: InstalledDriver, acpArgs: string[], c
     const items: ThreadSummary[] = []
     for (const row of (Array.isArray(res.sessions) ? res.sessions : []) as Row[]) {
       const id = row?.sessionId ?? row?.id
-      if (typeof id !== 'string' || !id || (cwd && row.cwd && !sameCwd(cwd, row.cwd))) continue
+      if (typeof id !== 'string' || !id) continue
+      const rowCwd = typeof row.cwd === 'string' && row.cwd ? row.cwd : undefined
+      if (cwd && !sameCwd(cwd, rowCwd)) continue
       items.push({
         id,
-        cwd: typeof row.cwd === 'string' ? row.cwd : undefined,
+        cwd: rowCwd,
         title: typeof row.title === 'string' && row.title.trim() ? row.title.trim() : undefined,
         updatedAt: parseEpochMs(row.updatedAt ?? row.updated_at ?? row.modifiedAt),
         createdAt: parseEpochMs(row.createdAt ?? row.created_at),
@@ -529,6 +549,8 @@ export function listAcpSessions(installed: InstalledDriver, acpArgs: string[], c
 }
 
 export function previewAcpSession(installed: InstalledDriver, acpArgs: string[], threadId: string, cwd?: string, limit = 20): Promise<ThreadPreview | null> {
+  if (!isValidAcpThreadId(threadId)) return Promise.resolve(null)
+  if (cwd && !isAbsolute(cwd)) return Promise.resolve(null)
   const turnsOut: ThreadPreviewTurn[] = []
   let userBuf = '', assistantBuf = '', idx = 0
   const flushUser = () => { if (userBuf) { turnsOut.push({ id: `u-${++idx}`, role: 'user', text: userBuf }); userBuf = '' } }
@@ -540,7 +562,16 @@ export function previewAcpSession(installed: InstalledDriver, acpArgs: string[],
     else if (u.sessionUpdate === 'agent_message_chunk') { flushUser(); assistantBuf += extractText(u.content) ?? '' }
   }, async (rpc, caps) => {
     if (!caps.loadSession && !caps.load_session && !caps.sessionCapabilities?.load && !caps.session_capabilities?.load) return null
+    if (cwd && (caps.sessionCapabilities?.list || caps.session_capabilities?.list)) {
+      const listed = await rpc('session/list', { cwd }).catch(() => null)
+      if (listed && Array.isArray(listed.sessions)) {
+        const matched = (listed.sessions as Row[]).find((r) => (r?.sessionId ?? r?.id) === threadId)
+        if (matched ? !sameCwd(cwd, typeof matched.cwd === 'string' && matched.cwd ? matched.cwd : undefined) : !listed.nextCursor) return null
+      }
+    }
     const res = await rpc('session/load', { cwd: cwd || tmpdir(), mcpServers: [], sessionId: threadId })
+    if (caps.sessionCapabilities?.close || caps.session_capabilities?.close) await rpc('session/close', { sessionId: threadId }, 1500).catch(() => {})
+    if (cwd && typeof res.cwd === 'string' && res.cwd && !sameCwd(cwd, res.cwd)) return null
     flushUser(); flushAssistant()
     const controls = Array.isArray(res.configOptions) ? parseConfigOptions(res.configOptions) : undefined
     const title = typeof res.title === 'string' && res.title.trim() ? res.title.trim() : turnsOut.find((t) => t.role === 'user')?.text.slice(0, 120)

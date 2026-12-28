@@ -404,7 +404,7 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         --tdu-info-bg: #e8f1ff; --tdu-info-fg: #1b4699; --tdu-info-stroke: #b8d2fb;
         --tdu-ok-bg: #e4f5ed; --tdu-ok-fg: #0f5c41; --tdu-ok-stroke: #a6dfc5;
         --tdu-err-bg: #fde9ee; --tdu-err-fg: #a11535; --tdu-err-stroke: #f4b8c6;
-        position: fixed; bottom: 16px; left: 16px; right: auto; top: auto; z-index: 2147483647;
+        position: fixed; top: 56px; right: 16px; left: auto; bottom: auto; z-index: var(--z-update, 15);
         display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm, 8px);
         padding: var(--space-md-nudge, 10px) var(--space-md, 12px);
         max-width: min(440px, calc(100vw - 32px));
@@ -462,9 +462,43 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
       #tycho-desktop-update-bar .tdu-btn-primary:hover { border-color: var(--accent-hover, var(--tdu-accent-hover)); background-color: var(--accent-hover, var(--tdu-accent-hover)); }
       #tycho-desktop-update-bar .tdu-btn-secondary { border: 1px solid var(--stroke-default, var(--tdu-border)); background-color: var(--surface-card, var(--tdu-btn-bg)); color: var(--ink-primary, var(--tdu-fg)); }
       #tycho-desktop-update-bar .tdu-btn-secondary:hover { background-color: var(--surface-hover, var(--tdu-btn-hover)); }
+      #tycho-desktop-update-bar[inert], #tycho-desktop-update-bar[data-modal-inert="true"] { pointer-events: none; }
       @media (forced-colors: active) { #tycho-desktop-update-bar { background-color: Canvas; color: CanvasText; border-color: ButtonBorder; box-shadow: none; } }
     `;
     (document.head || document.documentElement).appendChild(style);
+  };
+
+  let modalObserver = null;
+  const hasOpenModal = () => Boolean(
+    document.querySelector(
+      'dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]), [role="alertdialog"][aria-modal="true"]:not([hidden])'
+    )
+  );
+  const syncUpdateBarInert = () => {
+    const bar = document.getElementById('tycho-desktop-update-bar');
+    if (!bar) {
+      if (modalObserver) { modalObserver.disconnect(); modalObserver = null; }
+      return;
+    }
+    if (hasOpenModal()) {
+      bar.setAttribute('inert', '');
+      bar.setAttribute('aria-hidden', 'true');
+      bar.dataset.modalInert = 'true';
+    } else if (bar.dataset.modalInert === 'true') {
+      bar.removeAttribute('inert');
+      bar.removeAttribute('aria-hidden');
+      delete bar.dataset.modalInert;
+    }
+  };
+  const ensureModalObserver = () => {
+    if (modalObserver || !document.body || typeof MutationObserver !== 'function') return;
+    modalObserver = new MutationObserver(syncUpdateBarInert);
+    modalObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['open', 'aria-modal', 'role', 'hidden'],
+    });
   };
 
   let dismissedVersion = null;
@@ -475,6 +509,7 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
       const existing = document.getElementById('tycho-desktop-update-bar');
       if (!state || !state.version || (state.status === 'available' && dismissedVersion === state.version)) {
         if (existing) existing.remove();
+        syncUpdateBarInert();
         return;
       }
       ensureUpdateBarStyle();
@@ -522,12 +557,14 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         close.type = 'button';
         close.className = 'tdu-btn tdu-btn-secondary';
         close.textContent = '稍后';
-        close.onclick = () => { dismissedVersion = state.version; bar.remove(); };
+        close.onclick = () => { dismissedVersion = state.version; bar.remove(); syncUpdateBarInert(); };
         actions.appendChild(close);
 
         bar.appendChild(actions);
       }
       if (!existing && document.body) document.body.appendChild(bar);
+      ensureModalObserver();
+      syncUpdateBarInert();
     };
     if (document.body) mount();
     else window.addEventListener('DOMContentLoaded', mount, { once: true });
@@ -1964,14 +2001,18 @@ mod tests {
             "/api/desktop/revoke",
             "/api/desktop/node",
             "desktop_sign_origin",
-            "bottom: 16px;",
-            "left: 16px;",
+            "top: 56px;",
+            "right: 16px;",
+            "z-index: var(--z-update, 15);",
+            "pointer-events: none",
+            "aria-modal",
             "prefers-color-scheme: dark",
             "data-theme=\"dark\"",
             CURRENT_VERSION,
         ] {
             assert!(script.contains(symbol), "init script missing {symbol}");
         }
+        assert!(!script.contains("2147483647"));
         assert!(!script.contains("private_seed"));
         assert!(!script.contains("install_secret"));
         assert!(!script.contains("top:10px;right:14px"));

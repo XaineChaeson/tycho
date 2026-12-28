@@ -25,11 +25,17 @@ export function turnOptions(settings: Record<string, string> = {}, caps?: CodexC
   const isReadOnly = readOnly === 'true' || readOnly === '1'
   if (isReadOnly) {
     permissions = resolveReadOnlyProfile(profiles)
+    if (!permissions && profiles?.length) {
+      throw Error('当前 Codex 会话未提供只读权限配置，拒绝降级为可写模式')
+    }
     if (approvalPolicy === 'never') {
       approvalPolicy = policies?.includes('on-request') ? 'on-request' : undefined
     }
   } else if (permissions === 'read-only' && profiles?.length && !profiles.includes('read-only')) {
     permissions = resolveReadOnlyProfile(profiles)
+    if (!permissions) {
+      throw Error('当前 Codex 会话未提供只读权限配置，拒绝降级为可写模式')
+    }
   }
   return { model, effort, permissions, approvalPolicy }
 }
@@ -40,9 +46,10 @@ export type CatalogUpdater = ((active: Row) => void) & {
   readonly approvalPolicies: readonly string[]
 }
 
-function modelEfforts(m: Row | undefined): Option[] {
+function modelEfforts(m: Row | undefined): Option[] | undefined {
+  if (!m || !Array.isArray(m.supportedReasoningEfforts)) return undefined
   return menuOrder(
-    (m?.supportedReasoningEfforts ?? [])
+    m.supportedReasoningEfforts
       .map((v: Row | string): Option | null => {
         if (typeof v === 'string' && v) return { id: v, label: v }
         if (v && typeof v === 'object' && typeof v.reasoningEffort === 'string' && v.reasoningEffort) {
@@ -63,8 +70,8 @@ function mapModelOption(m: Row): Option {
   const rawDefault = m.defaultReasoningEffort ?? m.defaultEffort
   const defaultEffort = typeof rawDefault === 'string' && rawDefault ? rawDefault : undefined
   const meta =
-    efforts.length || defaultEffort
-      ? { ...(efforts.length ? { efforts } : {}), ...(defaultEffort ? { defaultEffort } : {}) }
+    efforts !== undefined || defaultEffort
+      ? { ...(efforts !== undefined ? { efforts } : {}), ...(defaultEffort ? { defaultEffort } : {}) }
       : undefined
   return {
     id: m.model,
@@ -105,7 +112,7 @@ async function fetchCatalogData(client: Client, cwd: string, timeoutMs?: number)
     list('permissionProfile/list', { cwd }).catch(() => []),
     client
       .call('configRequirements/read', {}, timeoutMs)
-      .then((r) => r.requirements?.allowedApprovalPolicies ?? ['untrusted', 'on-request', 'never'])
+      .then((r) => r.requirements?.allowedApprovalPolicies ?? ['on-request', 'never'])
       .catch(() => []),
   ])
   return { models, profiles, policy }
@@ -115,14 +122,7 @@ export async function probeCodexControls(client: Client, cwd: string, timeoutMs 
   const { models, profiles, policy } = await fetchCatalogData(client, cwd, timeoutMs)
   const visibleModels = models.filter((m) => !m.hidden && typeof m.model === 'string')
   const defaultModel = visibleModels.find((m) => m.isDefault) ?? visibleModels[0]
-  let effortOptions = modelEfforts(defaultModel)
-  if (!effortOptions.length) {
-    const union = new Map<string, Option>()
-    for (const m of visibleModels) {
-      for (const opt of modelEfforts(m)) if (!union.has(opt.id)) union.set(opt.id, opt)
-    }
-    effortOptions = menuOrder([...union.values()])
-  }
+  const effortOptions = modelEfforts(defaultModel) ?? []
   const controls: Control[] = [
     {
       id: 'model',
@@ -206,7 +206,7 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
         actual: effortId,
         scope: 'turn',
         source: 'session',
-        options: modelEfforts(model),
+        options: modelEfforts(model) ?? [],
       },
       {
         id: 'permissions',

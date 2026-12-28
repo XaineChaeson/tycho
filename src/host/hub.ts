@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, rmdirSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import type { Control, Entry, FileRef, Machine, NativeEvent, Project, State, Topic } from '../contracts/api.ts'
+import type { Control, Entry, FileRef, Machine, NativeEvent, Project, SendRequest, State, Topic, TopicMutation } from '../contracts/api.ts'
 import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
 import type { Command, InspectOp, Job, Packet, ToNode } from '../contracts/protocol.ts'
 import type { ChangeEvent, ProjectDeleteImpact, Store } from '../store/store.ts'
@@ -26,6 +26,24 @@ const PERMISSION_SETTING_KEYS = new Set(['mode', 'permissions', 'permission', 'a
 const EPHEMERAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm'])
 const TERMINAL_RECEIPT_STATES = new Set(['completed', 'end', 'failed', 'cancelled', 'unconfirmed'])
 const DRIVER_CONTROLS_NS = 'driver-controls'
+const TOPIC_CREATE_NS = 'topic-create'
+
+type TopicCreateRecord = {
+  topicId: string
+  digest: string
+  at: number
+}
+
+const isDynamicControl = (c: Control): boolean =>
+  c.id === 'model' || c.id === 'effort' || c.category === 'model' || c.category === 'effort'
+
+export function hasAuthoritativeCatalog(controls: Control[] | undefined): boolean {
+  return Boolean(
+    controls?.some(
+      (c) => (c.id === 'model' || c.category === 'model') && c.source === 'catalog' && Array.isArray(c.options) && c.options.length > 0,
+    ),
+  )
+}
 
 export function stripControlSessionState(controls: Control[]): Control[] {
   return controls
@@ -43,18 +61,19 @@ export function mergeDriverControlCatalogs(
   const liveClean = live ? stripControlSessionState(live) : []
   const cachedClean = cached ? stripControlSessionState(cached) : []
   if (!liveClean.length && !cachedClean.length) return live
+  // Authoritative fresh discovery catalog replaces stale session-observed entries cleanly (including removals).
+  if (hasAuthoritativeCatalog(liveClean)) return liveClean
   const byId = new Map<string, Control>()
   for (const c of liveClean) byId.set(c.id, c)
   for (const c of cachedClean) {
     const existing = byId.get(c.id)
     if (!existing) {
-      byId.set(c.id, c)
+      if (!liveClean.length || isDynamicControl(c)) byId.set(c.id, c)
       continue
     }
     // Live probed controls take priority for static CLI options and full catalogs;
-    // cached session controls enrich dynamic model/effort controls or fill missing options.
-    const isDynamic = c.id === 'model' || c.id === 'effort' || c.category === 'model' || c.category === 'effort'
-    if (isDynamic && existing.source !== 'catalog' && existing.source !== 'session' && c.options.length > existing.options.length) {
+    // cached session controls enrich non-catalog dynamic model/effort controls when discovery had none.
+    if (isDynamicControl(c) && existing.source !== 'catalog' && existing.source !== 'session' && c.options.length > existing.options.length) {
       byId.set(c.id, c)
     }
   }
@@ -109,6 +128,28 @@ function unlinkDeletedArtifacts(
     }
   }
   return count
+}
+
+function normalizeSettings(value: unknown): Record<string, string> {
+  if (value === undefined) return {}
+  ensure(value && typeof value === 'object' && !Array.isArray(value), '选项格式错误', 400, 'INVALID_OPTIONS')
+  const defined: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (val === undefined) continue // undefined = inherit (omit key); "" = explicit reset (preserve!)
+    defined[key] = val
+  }
+  return options(defined)
+}
+
+function isTurboSend(settings: Record<string, string> | undefined, confirmTurbo?: boolean): boolean {
+  if (confirmTurbo === true) return true
+  if (!settings) return false
+  if (settings.mode === 'turbo') return true
+  for (const key of EPHEMERAL_TURBO_KEYS) {
+    const val = settings[key]
+    if (val !== undefined && val !== '' && val !== 'false' && val !== '0') return true
+  }
+  return false
 }
 
 function stripEphemeralTurbo(settings: Record<string, string>): Record<string, string> {
@@ -282,7 +323,7 @@ export class Hub {
       }
     }
     if (patch.settings || existing?.settings) {
-      next.settings = stripEphemeralTurbo(options(patch.settings ?? existing?.settings))
+      next.settings = stripEphemeralTurbo(normalizeSettings(patch.settings ?? existing?.settings))
     }
     next.mcp = patch.mcp === undefined ? existing?.mcp : patch.mcp === true
     next.chat = patch.chat === undefined ? existing?.chat : patch.chat !== false
@@ -341,7 +382,7 @@ export class Hub {
     }
   }
 
-  topic(patch: Partial<Topic>): Topic {
+  topic(patch: TopicMutation): Topic {
     if (patch.id) {
       const existing = this.store.needTopic(required(patch.id))
       if (patch.name) existing.name = required(patch.name, '话题', 300)
@@ -412,9 +453,9 @@ export class Hub {
         }
       }
 
-      if (patch.settings) existing.settings = stripEphemeralTurbo(options(patch.settings))
+      if (patch.settings !== undefined) existing.settings = stripEphemeralTurbo(normalizeSettings(patch.settings))
       else existing.settings = stripEphemeralTurbo(existing.settings)
-      if (patch.settings || patch.archived !== undefined || rebinding) {
+      if (patch.settings !== undefined || patch.archived !== undefined || rebinding) {
         existing.revision = (existing.revision ?? 0) + 1
       }
       if (patch.archived !== undefined) existing.archived = Boolean(patch.archived)
@@ -435,14 +476,43 @@ export class Hub {
     ensure(machine.folders.includes(cwd), '请选择已登记的目录')
     ensure(machine.drivers.some((d) => d.id === driver), '机器没有该工具')
 
+    const createdName = required(patch.name || '新对话', '话题', 300)
+    const createdSettings = stripEphemeralTurbo(normalizeSettings(patch.settings ?? project.settings))
+    const clientCreateId =
+      patch.clientCreateId !== undefined ? required(patch.clientCreateId, '创建请求编号', 160).trim() : undefined
+    const createDigest = clientCreateId
+      ? canonicalDigest({
+          project: project.id,
+          node: machine.id,
+          cwd,
+          driver,
+          name: createdName,
+          settings: createdSettings,
+          from: patch.from ?? null,
+          thread: patch.thread ?? null,
+        })
+      : undefined
+
+    if (clientCreateId && createDigest) {
+      const prior = this.store.getMeta<TopicCreateRecord>(TOPIC_CREATE_NS, clientCreateId)
+      if (prior) {
+        ensure(prior.digest === createDigest, '同一创建请求编号的参数不一致', 409, 'IDEMPOTENCY_CONFLICT')
+        const existing = this.store.getTopic(prior.topicId)
+        if (existing) {
+          if (existing.thread && !existing.archived) this.observe(existing.id)
+          return existing
+        }
+      }
+    }
+
     const created: Topic = {
       id: uid(),
       project: project.id,
       node: machine.id,
       cwd,
       driver,
-      name: required(patch.name || '新对话', '话题', 300),
-      settings: stripEphemeralTurbo(options(patch.settings ?? project.settings)),
+      name: createdName,
+      settings: createdSettings,
       updated: Date.now(),
     }
 
@@ -457,12 +527,18 @@ export class Hub {
       const bound = this.store.findTopicByThread(created.node, created.driver, created.thread)
       if (bound) {
         ensure(bound.project === created.project && bound.cwd === created.cwd, '原线程已绑定到另一位置', 409)
+        if (clientCreateId && createDigest) {
+          this.store.putMeta<TopicCreateRecord>(TOPIC_CREATE_NS, clientCreateId, { topicId: bound.id, digest: createDigest, at: Date.now() }, project.id)
+        }
         if (!bound.archived) this.observe(bound.id)
         return bound
       }
     }
 
     this.store.putTopic(created)
+    if (clientCreateId && createDigest) {
+      this.store.putMeta<TopicCreateRecord>(TOPIC_CREATE_NS, clientCreateId, { topicId: created.id, digest: createDigest, at: Date.now() }, project.id)
+    }
     if (created.from) {
       const previous = this.store.needTopic(created.from)
       this.record(created.id, {
@@ -607,6 +683,9 @@ export class Hub {
 
   command(topic: Topic, command: Command, id: string = uid()): string {
     ensure(!this.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
+    if (command.op === 'send' && isTurboSend(command.input.settings)) {
+      ensure(this.live.has(topic.node), '目标机器离线，禁止将 Turbo 模式消息排入离线队列', 409, 'TURBO_OFFLINE_BLOCKED')
+    }
     const job: Job = { id, topic, command }
     this.store.putOutbox(job)
     if (command.op === 'send') {
@@ -637,14 +716,7 @@ export class Hub {
     return provided
   }
 
-  send(input: {
-    topic: string
-    id: string
-    text: string
-    revision?: number
-    files?: FileRef[]
-    settings?: Record<string, string>
-  }): { id: string } {
+  send(input: SendRequest): { id: string } {
     return this.store.write(() => {
       const id = required(input.id, '请求编号', 160)
       const topic = this.store.needTopic(required(input.topic, '话题'))
@@ -659,8 +731,12 @@ export class Hub {
         ensure(file.project === topic.project, '附件不属于当前项目')
         return { path: file.path, mime: file.mime, name: file.name }
       })
-      const settings = input.settings ? options(input.settings) : undefined
-      const hash = canonicalDigest([topic.id, text, files, settings])
+      const settings = input.settings !== undefined ? normalizeSettings(input.settings) : undefined
+      const digestSettings =
+        input.confirmTurbo === true && settings && !settings.confirmTurbo
+          ? { ...settings, confirmTurbo: 'true' }
+          : settings
+      const hash = canonicalDigest([topic.id, text, files, digestSettings])
       const prior = this.store.getReceipt(id)
       if (prior) {
         ensure(prior.digest === hash, '同一请求编号的内容不一致', 409, 'IDEMPOTENCY_CONFLICT')
@@ -679,6 +755,15 @@ export class Hub {
       this.allowed(project, topic.node)
       ensure(!topic.archived && !project.archived, '已归档，无法发送')
 
+      const baseEffective = this.resolveSendSettings(topic.settings, settings)
+      const effectiveSettings =
+        input.confirmTurbo === true && baseEffective.mode === 'turbo' && !baseEffective.confirmTurbo
+          ? { ...baseEffective, confirmTurbo: 'true' }
+          : baseEffective
+      if (isTurboSend(effectiveSettings, input.confirmTurbo)) {
+        ensure(this.live.has(topic.node), '目标机器离线，禁止将 Turbo 模式消息排入离线队列', 409, 'TURBO_OFFLINE_BLOCKED')
+      }
+
       this.store.putReceipt({ id, digest: hash, topic: topic.id, state: 'pending', at: Date.now() })
       this.record(topic.id, { type: 'user', text, id, state: 'pending', detail: { files } })
       topic.settings = stripEphemeralTurbo(topic.settings)
@@ -687,7 +772,6 @@ export class Hub {
         topic.name = text.trim().slice(0, 42) || files?.[0].name || topic.name
       }
       this.store.putTopic(topic)
-      const effectiveSettings = this.resolveSendSettings(topic.settings, settings)
       this.command(topic, { op: 'send', input: { id, text, files, settings: effectiveSettings } }, `send:${id}`)
       this.changed()
       return { id }
@@ -726,6 +810,7 @@ export class Hub {
       await promise
       this.store.write(() => {
         this.store.removePendingRequest(topicId, requestId)
+        this.changed()
       })
     } catch (err) {
       this.store.removeOutbox(jobId)
@@ -744,6 +829,11 @@ export class Hub {
     this.observed.set(id, new Set())
     previous?.close()
     this.store.putMachine(machine)
+    for (const driver of machine.drivers ?? []) {
+      if (hasAuthoritativeCatalog(driver.controls)) {
+        this.store.removeMeta(DRIVER_CONTROLS_NS, `${id}:${driver.id}`)
+      }
+    }
     this.changed()
     if (!opts.deferOutbox) {
       this.flushOutbox(id, link)
@@ -855,14 +945,9 @@ export class Hub {
       if (!this.record(topicId, event, dedupeSource)) return
 
       if (event.type === 'controls' && Array.isArray(event.controls) && event.controls.length > 0 && topic.node && topic.driver) {
-        const incoming = stripControlSessionState(event.controls)
+        const incoming = stripControlSessionState(event.controls).map((c) => ({ ...c, source: 'session' as const }))
         if (incoming.length > 0) {
-          const cacheKey = `${topic.node}:${topic.driver}`
-          const prior = this.store.getMeta<Control[]>(DRIVER_CONTROLS_NS, cacheKey) ?? []
-          const mergedMap = new Map<string, Control>()
-          for (const c of prior) mergedMap.set(c.id, c)
-          for (const c of incoming) mergedMap.set(c.id, c)
-          this.store.putMeta(DRIVER_CONTROLS_NS, cacheKey, [...mergedMap.values()], topic.node)
+          this.store.putMeta(DRIVER_CONTROLS_NS, `${topic.node}:${topic.driver}`, incoming, topic.node)
         }
       }
 

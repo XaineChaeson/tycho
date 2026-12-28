@@ -67,6 +67,16 @@ test(
                 { id: 'm2', label: '高阶模型' },
               ],
             },
+            {
+              id: 'effort',
+              label: '推理强度',
+              category: 'effort',
+              actual: 'high',
+              options: [
+                { id: '', label: '默认重置' },
+                { id: 'high', label: '高' },
+              ],
+            },
           ],
         })
         return {
@@ -209,87 +219,88 @@ test(
     const wait = async (text: string) => p.getByText(text, { exact: true }).first().waitFor()
 
     await p.goto(`${url}/#p=${project.id}&v=chat&t=${topic.id}`)
-    await p.locator('input[name=password]').fill(secret)
+    await p.getByLabel('连接密钥').fill(secret)
     await click('连接')
 
-    // === 1. Control.category routing, actual-vs-next display, sticky warning & risky confirm modal ===
-    await wait('标准审查')
-    await p.getByRole('button', { name: '标准审查', exact: true }).click()
-    await wait('原生当前值 · 标准审查')
+    // === 1. Control.category routing, sticky warning, inline risky confirm, custom persistent control & 3-state "" effort ===
+    const permBtn = p.getByRole('button', { name: /^权限 · / })
+    await permBtn.waitFor()
+    await permBtn.click()
     await wait('DSH 权限会被原生端持久记住。')
 
-    await p.getByLabel('执行策略', { exact: true }).selectOption('turbo')
-    await wait('下条生效 · 完全自动 (Turbo)')
-    await click('应用选择')
-    // Risky confirmation modal must appear
-    await wait('确认更改原生权限')
-    // Cancel must NOT mutate topic settings
-    await p.locator('dialog[open]').getByRole('button', { name: '取消', exact: true }).click()
+    await p.getByRole('radio', { name: /完全自动 \(Turbo\)/ }).click()
+    const confirmStrip = p.getByRole('alert')
+    await confirmStrip.waitFor()
+    await confirmStrip.getByRole('button', { name: '取消', exact: true }).click()
     assert.equal(host.store.needTopic(topic.id).settings.custom_perm, undefined)
 
-    // Re-open popover, select turbo, apply and confirm
-    await p.getByRole('button', { name: '标准审查', exact: true }).click()
-    await p.getByLabel('执行策略', { exact: true }).selectOption('turbo')
-    await click('应用选择')
-    await wait('确认更改原生权限')
-    await click('确认应用')
-    await p.waitForFunction(() => document.querySelector('.control.permission')?.textContent?.includes('标准审查 → 完全自动 (Turbo)'))
+    await p.getByRole('radio', { name: /完全自动 \(Turbo\)/ }).click()
+    await p.getByRole('alert').getByRole('button', { name: '确认应用', exact: true }).click()
+    await p.getByRole('button', { name: /权限 · 完全自动 \(Turbo\)/ }).waitFor()
     assert.equal(host.store.needTopic(topic.id).settings.custom_perm, 'turbo')
+
+    await p.getByRole('button', { name: /^测试适配器 · 标准模型/ }).click()
+    await p.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '默认重置', exact: true }).click()
+    await p.keyboard.press('Escape')
+    await p.waitForFunction(() => true)
+    assert.equal(host.store.needTopic(topic.id).settings.effort, '')
 
     // === 2. Native thread list, preview & in-place rebind ===
     const topicsCountBefore = host.hub.state().topics.length
-    await p.locator('.control.location').click()
-    await wait('选择执行环境')
-    await wait('新线程乙')
-    await p.locator('.thread-item').filter({ hasText: '新线程乙' }).click()
+    await p.getByRole('button', { name: /^设备甲 · / }).click()
+    const locSheet = p.getByRole('dialog', { name: '选择执行环境' })
+    await locSheet.waitFor()
+    await locSheet.getByRole('button', { name: /新线程乙/ }).click()
     await wait('新线程乙预览')
     await wait('预览里的用户消息')
     await wait('预览里的助手答复')
 
-    // Click in-place rebind -> same topic ID, updated thread='th-beta', no extra topic created
-    await click('重新绑定当前话题')
-    await p.locator('dialog.setup-modal').waitFor({ state: 'hidden' })
+    await locSheet.getByRole('button', { name: '重新绑定当前话题', exact: true }).click()
+    await locSheet.waitFor({ state: 'hidden' })
     assert.equal(host.store.needTopic(topic.id).thread, 'th-beta')
     assert.equal(host.hub.state().topics.length, topicsCountBefore)
     assert.equal(new URLSearchParams(new URL(p.url()).hash.slice(1)).get('t'), topic.id)
 
     // === 3. priorThread banner on unbound migrated topic + one-click preview & bind ===
     await p.goto(`${url}/#p=${project.id}&v=chat&t=${unboundId}`)
-    await p.locator('.prior-banner').waitFor({ state: 'visible' })
-    assert.ok((await p.locator('.prior-banner').innerText()).includes('th-legacy-99'))
+    await wait('原线程提示')
+    await p.getByText('th-legacy-99').waitFor()
     await click('预览并绑定原线程')
-    await wait('选择执行环境')
+    await locSheet.waitFor()
     await wait('旧版历史线程')
     await wait('来自2.9.44的原始问题')
-    assert.equal(await p.getByLabel('原生线程编号（可选）').inputValue(), 'th-legacy-99')
+    assert.equal(await locSheet.getByLabel('原生线程编号（可选）').inputValue(), 'th-legacy-99')
 
-    await click('重新绑定当前话题')
-    await p.locator('dialog.setup-modal').waitFor({ state: 'hidden' })
+    await locSheet.getByRole('button', { name: '重新绑定当前话题', exact: true }).click()
+    await locSheet.waitFor({ state: 'hidden' })
     assert.equal(host.store.needTopic(unboundId).thread, 'th-legacy-99')
     assert.equal(host.store.needTopic(unboundId).node, 'local')
     assert.equal(host.store.getMeta('priorThread', unboundId), undefined)
-    await p.locator('.prior-banner').waitFor({ state: 'hidden' })
+    await p.getByText('原线程提示', { exact: true }).waitFor({ state: 'hidden' })
 
-    // === 4. Live Machine Re-probe & Sign-in Cancel ===
-    await click('账号与机器')
-    await click('机器节点')
-    await wait('测试适配器 1.0.1')
-    await wait('尚未登录')
+    // === 4. Live Machine Re-probe & Sign-in Cancel (Settings Shell -> Nodes -> NodeSheet) ===
+    await p.locator('#sidebar').getByRole('button', { name: /^设置/ }).click()
+    await click('节点与工具')
+    await click('设备甲')
+    const nodeSheet = p.getByRole('dialog', { name: '设备甲' })
+    await nodeSheet.getByText('测试适配器 1.0.1', { exact: true }).waitFor()
+    await nodeSheet.getByText('尚未登录', { exact: true }).waitFor()
 
     probePhase = 2
-    await p.locator('button[aria-label="刷新机器"]').click()
-    await wait('测试适配器 2.0.0')
-    await wait('alice@e***.org · 已登录')
+    await nodeSheet.getByRole('button', { name: '重新探测', exact: true }).click()
+    await nodeSheet.getByText('测试适配器 2.0.0', { exact: true }).waitFor()
+    await nodeSheet.getByText('alice@e***.org · 已登录', { exact: true }).waitFor()
 
     let cancelRequested = false
     await p.route('**/api/sign-in/cancel', async (route) => {
       cancelRequested = true
       await route.continue()
     })
-    await p.getByRole('button', { name: '重新登录', exact: true }).first().click()
-    await p.locator('dialog[open] a', { hasText: '打开登录页面' }).waitFor({ state: 'visible' })
-    await p.locator('dialog[open]').getByRole('button', { name: '取消', exact: true }).click()
-    await p.locator('dialog[open]').waitFor({ state: 'hidden' })
+    await nodeSheet.getByRole('button', { name: '重新登录', exact: true }).first().click()
+    const signInDlg = p.getByRole('dialog', { name: '登录 测试适配器' })
+    await signInDlg.getByRole('link', { name: '打开登录页面', exact: true }).waitFor()
+    await signInDlg.getByRole('button', { name: '取消', exact: true }).click()
+    await signInDlg.waitFor({ state: 'hidden' })
     assert.equal(cancelRequested, true, 'Cancelling sign-in modal must call POST /api/sign-in/cancel')
     await p.unroute('**/api/sign-in/cancel')
 

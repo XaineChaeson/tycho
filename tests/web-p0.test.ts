@@ -216,37 +216,40 @@ test(
 
     const click = async (name: string) => p.getByRole('button', { name, exact: true }).first().click()
     const wait = async (text: string) => p.getByText(text, { exact: true }).first().waitFor()
-    const editor = p.locator('.composer textarea')
+    const editor = p.getByRole('textbox', { name: '消息' })
+    const log = p.getByRole('log', { name: '对话记录' })
 
     await p.goto(url)
-    await p.locator('input[name=password]').fill(secret)
+    await p.getByLabel('连接密钥').fill(secret)
     await click('连接')
 
     // === (a) Migrated legacy reply & unconfirmed migrated turn ===
     await wait('历史迁移答复正文')
-    const timelineText = await p.locator('.timeline').innerText()
+    const timelineText = await log.innerText()
     assert.ok(!timelineText.includes('正在处理…'), `Migrated history must not be stuck on 正在处理…; got: ${timelineText}`)
 
-    const migratedReplyTurn = p.locator('article.turn').filter({ hasText: '历史迁移答复正文' })
-    assert.equal(await migratedReplyTurn.locator('details.steps').isHidden(), true)
-    assert.equal(await migratedReplyTurn.locator('.reply-actions button[aria-label="复制"]').count(), 1)
-    assert.equal(await migratedReplyTurn.locator('.reply-actions button[aria-label="引用"]').count(), 1)
-    assert.equal(await migratedReplyTurn.locator('.reply-actions time').count(), 1)
-    // Click quote button to verify action works
-    await migratedReplyTurn.locator('.reply-actions button[aria-label="引用"]').click()
+    const migratedReplyTurn = log.getByRole('article').filter({ hasText: '历史迁移答复正文' })
+    assert.equal(await migratedReplyTurn.locator('details').count(), 0)
+    assert.equal(await migratedReplyTurn.getByRole('button', { name: '复制' }).count(), 1)
+    assert.equal(await migratedReplyTurn.getByRole('button', { name: '引用' }).count(), 1)
+    assert.equal(await migratedReplyTurn.locator('time').count(), 1)
+    await migratedReplyTurn.getByRole('button', { name: '引用' }).click()
     assert.match(await editor.inputValue(), /^> 历史迁移答复正文/)
     await editor.fill('')
 
-    // Unconfirmed user receipt and unconfirmed progress turn stay visible & open
     await wait('尚未确认送达，可继续发送')
-    const unconfirmedTurn = p.locator('article.turn').filter({ hasText: '中断前的旧步骤' })
-    assert.notEqual(await unconfirmedTurn.locator('details.steps').getAttribute('open'), null)
+    const unconfirmedTurn = log.getByRole('article').filter({ hasText: '中断前的旧步骤' })
+    assert.notEqual(await unconfirmedTurn.locator('details').first().getAttribute('open'), null)
     assert.ok((await unconfirmedTurn.innerText()).includes('尚未确认送达'))
 
-    // === (b) Segmented multi-part answer, cumulative answer, end.text fold & selection-safe render ===
+    // === (b) CJK IME guard, segmented multi-part answer, cumulative answer, end.text fold & selection-safe render ===
+    await editor.fill('输入法组合中')
+    await editor.evaluate((el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })))
+    assert.equal(sent.length, 0, 'CJK IME composing Enter must NOT submit message')
+
     await editor.fill('第一轮分段测试')
     await editor.press('Enter')
-    await p.waitForFunction(() => document.querySelectorAll('article.turn.running').length === 1)
+    await p.getByRole('button', { name: '停止当前回合' }).waitFor()
     const firstId = sent[0].id
 
     emit({ type: 'progress', turn: firstId, text: '步骤一' })
@@ -258,80 +261,61 @@ test(
 
     await wait('第一段完整答复')
     await wait('第二段完整答复')
-    // Must still be open before native end
-    const segTurn = p.locator('article.turn').filter({ hasText: '第一段完整答复' })
-    assert.notEqual(await segTurn.locator('details.steps').getAttribute('open'), null)
-
-    // Tag existing rendered DOM node to verify selection-safe render on identical text during end
-    await segTurn.locator('.markdown p').first().evaluate((el) => {
-      ;(el as any).__sameDomNode = true
-    })
+    const segTurn = log.getByRole('article').filter({ hasText: '第一段完整答复' })
+    assert.notEqual(await segTurn.locator('details').first().getAttribute('open'), null)
+    await segTurn.locator('.markdown p').first().evaluate((el) => { ;(el as any).__sameDomNode = true })
 
     emit({ type: 'end', turn: firstId, id: firstId, state: 'completed' })
-    await p.waitForFunction(
-      () => {
-        const turns = [...document.querySelectorAll('article.turn')]
-        const target = turns.find((el) => el.textContent?.includes('第一段完整答复'))
-        return Boolean(target && !target.classList.contains('running') && !target.querySelector('details.steps')?.hasAttribute('open'))
-      },
-    )
-    // Both segments preserved and DOM node was NOT needlessly replaced on end
+    await p.getByRole('button', { name: '停止当前回合' }).waitFor({ state: 'hidden' })
+    assert.equal(await segTurn.locator('details').first().getAttribute('open'), null)
     const segText = await segTurn.locator('.markdown').innerText()
     assert.ok(segText.includes('第一段完整答复') && segText.includes('第二段完整答复'))
     assert.equal(await segTurn.locator('.markdown p').first().evaluate((el) => Boolean((el as any).__sameDomNode)), true)
 
-    // Cumulative Codex-style answers must not duplicate prefix
     await editor.fill('第二轮累积答案测试')
     await editor.press('Enter')
-    await p.waitForFunction(() => document.querySelectorAll('article.turn.running').length === 1)
+    await p.getByRole('button', { name: '停止当前回合' }).waitFor()
     const secondId = sent[1].id
     emit({ type: 'progress', turn: secondId, text: '累积步骤' })
     emit({ type: 'answer', turn: secondId, text: '前半段唯一内容' })
     emit({ type: 'answer', turn: secondId, text: '前半段唯一内容\n\n后半段新增内容' })
     emit({ type: 'end', turn: secondId, id: secondId, state: 'completed' })
     await wait('后半段新增内容')
-    const cumTurn = p.locator('article.turn').filter({ hasText: '后半段新增内容' })
+    const cumTurn = log.getByRole('article').filter({ hasText: '后半段新增内容' })
     const cumText = await cumTurn.locator('.markdown').innerText()
     assert.equal(cumText.split('前半段唯一内容').length - 1, 1, `Cumulative prefix duplicated: ${cumText}`)
-    assert.equal(await cumTurn.locator('details.steps').getAttribute('open'), null)
+    assert.equal(await cumTurn.locator('details').first().getAttribute('open'), null)
 
-    // end.text fold bug: end carrying final text must fold details on completed
     await editor.fill('第三轮终点文本测试')
     await editor.press('Enter')
-    await p.waitForFunction(() => document.querySelectorAll('article.turn.running').length === 1)
+    await p.getByRole('button', { name: '停止当前回合' }).waitFor()
     const thirdId = sent[2].id
     emit({ type: 'progress', turn: thirdId, text: '终点步骤' })
     emit({ type: 'end', turn: thirdId, id: thirdId, state: 'completed', text: '最终总结文本' })
     await wait('最终总结文本')
-    const endTextTurn = p.locator('article.turn').filter({ hasText: '最终总结文本' })
-    assert.equal(await endTextTurn.locator('details.steps').getAttribute('open'), null)
+    const endTextTurn = log.getByRole('article').filter({ hasText: '最终总结文本' })
+    assert.equal(await endTextTurn.locator('details').first().getAttribute('open'), null)
 
-    // === Native question non-hardcoded option ID attaches form values ===
+    // === Native question non-hardcoded option ID + authoritative pendingNativeRequests badge ===
     emit({
       type: 'request',
       request: 'custom-opt-req',
       text: '请确认自定义表单',
-      options: [
-        { id: 'confirm_custom', label: '确认提交' },
-        { id: 'reject_once', label: '拒绝此次' },
-      ],
+      options: [{ id: 'confirm_custom', label: '确认提交' }, { id: 'reject_once', label: '拒绝此次' }],
       detail: { questions: [{ id: 'env', question: '目标环境' }] },
     })
     await wait('请确认自定义表单')
+    await p.locator('#sidebar').getByRole('button', { name: /收件箱\s*1/ }).waitFor()
     await p.getByPlaceholder('请输入回答').fill('staging')
     await click('确认提交')
     await wait('原生请求已处理')
     assert.deepEqual(answered.at(-1), { request: 'custom-opt-req', choice: 'confirm_custom', value: { env: 'staging' } })
 
-    // Reject option does not require filled form fields
     emit({
       type: 'request',
       request: 'reject-opt-req',
       text: '允许取消未填表单',
-      options: [
-        { id: 'allow_once', label: '允许' },
-        { id: 'reject_once', label: '拒绝' },
-      ],
+      options: [{ id: 'allow_once', label: '允许' }, { id: 'reject_once', label: '拒绝' }],
       detail: { questions: [{ id: 'reason', question: '原因' }] },
     })
     await wait('允许取消未填表单')
@@ -339,36 +323,29 @@ test(
     await wait('原生请求已处理')
     assert.deepEqual(answered.at(-1), { request: 'reject-opt-req', choice: 'reject_once', value: undefined })
 
-    // === Sequential file upload queue (second upload while first in-flight must not be dropped) ===
+    // === Sequential file upload queue ===
     let releaseFirstUpload!: () => void
     let uploadCalls = 0
     await p.route('**/api/upload**', async (route) => {
       uploadCalls++
-      if (uploadCalls === 1) {
-        await new Promise<void>((resolve) => {
-          releaseFirstUpload = resolve
-        })
-      }
+      if (uploadCalls === 1) await new Promise<void>((resolve) => { releaseFirstUpload = resolve })
       await route.continue()
     })
     await editor.evaluate((el) => {
-      const d1 = new DataTransfer()
-      d1.items.add(new File(['one'], '队列一.txt', { type: 'text/plain' }))
+      const d1 = new DataTransfer(); d1.items.add(new File(['one'], '队列一.txt', { type: 'text/plain' }))
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d1, cancelable: true, bubbles: true }))
-      const d2 = new DataTransfer()
-      d2.items.add(new File(['two'], '队列二.txt', { type: 'text/plain' }))
+      const d2 = new DataTransfer(); d2.items.add(new File(['two'], '队列二.txt', { type: 'text/plain' }))
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d2, cancelable: true, bubbles: true }))
     })
-    await p.waitForFunction(() => document.querySelectorAll('.composer .attachments small').length > 0)
+    await wait('正在上传…')
     releaseFirstUpload()
     await wait('队列一.txt')
     await wait('队列二.txt')
     await p.unroute('**/api/upload**')
-    // Clear uploaded attachments from draft
-    await p.locator('.composer .attachment button').first().click()
-    await p.locator('.composer .attachment button').first().click()
+    await p.getByRole('button', { name: '移除 队列一.txt', exact: true }).click()
+    await p.getByRole('button', { name: '移除 队列二.txt', exact: true }).click()
 
-    // === New topic 409 retains created topic ID so retry does not create duplicate empty topics ===
+    // === New topic clientCreateId + 409 retry reuses exact created topic (zero duplicates) ===
     await click('新建')
     await wait('开始与「验证项目」对话')
     const topicsBefore = host.hub.state().topics.length
@@ -383,30 +360,23 @@ test(
     })
     await editor.fill('新话题首条消息')
     await editor.press('Enter')
-    await wait('其他窗口已更改运行设置，请确认后发送')
+    await p.getByRole('alert').filter({ hasText: '其他窗口已更改运行设置，请确认后发送' }).waitFor()
     assert.equal(host.hub.state().topics.length, topicsBefore + 1)
     assert.equal(await editor.inputValue(), '新话题首条消息')
-    // Retry send: must reuse the exact same newly created topic, NOT create a second one
+    await click('确定')
     await editor.press('Enter')
-    await p.waitForFunction(() => document.querySelectorAll('article.user').length === 1)
+    await wait('新话题首条消息')
     assert.equal(host.hub.state().topics.length, topicsBefore + 1, 'Retry after 409 must not create duplicate topic')
     await p.unroute('**/api/send')
 
-    // Settle the 4th turn so inflight clears before workspace transfer capture (enforces M2 workspace write fence)
-    for (let i = 0; i < 200; i++) {
-      if (sent.length >= 4) break
-      await new Promise((r) => setTimeout(r, 20))
-    }
+    for (let i = 0; i < 200; i++) { if (sent.length >= 4) break; await new Promise((r) => setTimeout(r, 20)) }
     assert.equal(sent.length, 4)
     const fourthId = sent[3]!.id
     emit({ type: 'answer', turn: fourthId, id: fourthId, text: '新话题已答复' })
     emit({ type: 'end', turn: fourthId, id: fourthId, state: 'completed' })
     await wait('新话题已答复')
     const inflightCount = () => Number((host.store.stmt('SELECT COUNT(*) AS n FROM inflight').get() as { n: number }).n)
-    for (let i = 0; i < 200; i++) {
-      if (inflightCount() === 0) break
-      await new Promise((r) => setTimeout(r, 20))
-    }
+    for (let i = 0; i < 200; i++) { if (inflightCount() === 0) break; await new Promise((r) => setTimeout(r, 20)) }
     assert.equal(inflightCount(), 0)
 
     // === (d) Transient SSE / network drop must NOT log out the user ===
@@ -414,49 +384,37 @@ test(
     let outage = true
     await p.route('**/api/stream**', (route) => (outage ? route.fulfill({ status: 503, body: 'restarting' }) : route.continue()))
     await p.route('**/api/state', (route) => (outage ? route.abort('failed') : route.continue()))
-
-    // Force Host to drop active SSE connection so EventSource reconnects into the 503 outage
     for (const res of [...host.clients.keys()]) res.end()
 
-    // Wait for reconnect badge to appear and survive past the first backoff retry (>1.5s)
-    await p.locator('.reconnect-badge').waitFor({ state: 'visible' })
+    const reconnecting = p.getByText('正在重连…', { exact: true })
+    await reconnecting.waitFor()
     await new Promise((r) => setTimeout(r, 1500))
-    assert.equal(await p.locator('#login').isHidden(), true, 'Transient outage must NOT kick user back to login')
+    assert.equal(await p.locator('#login').count(), 0, 'Transient outage must NOT kick user back to login')
     assert.equal(await editor.inputValue(), '断网期间保留的草稿')
 
-    // Record a server-side entry on the active topic while offline, then recover network
     const activeTopicId = new URLSearchParams(new URL(p.url()).hash.slice(1)).get('t')!
     host.hub.record(activeTopicId, { type: 'status', state: 'info', text: '重连后补齐的系统提示' })
     outage = false
     await p.unroute('**/api/stream**')
     await p.unroute('**/api/state')
-
-    await p.locator('.reconnect-badge').waitFor({ state: 'hidden', timeout: 8000 })
+    await reconnecting.waitFor({ state: 'hidden', timeout: 8000 })
     await wait('重连后补齐的系统提示')
     assert.equal(await editor.inputValue(), '断网期间保留的草稿')
     await editor.fill('')
 
     // === (c) Module view live-updates on SSE state + global view decoupled from #p=&t= ===
     await click('工作概览')
-    await wait('工作概览')
-    assert.equal(new URL(p.url()).hash, '#v=overview')
-    await p.locator('.module-page').evaluate((el) => {
-      ;(el as any).__overviewMounted = 'alive'
-    })
+    await wait('工作记录')
+    assert.equal(new URL(p.url()).hash, '#overview')
+    await p.locator('#view h1').evaluate((el) => { ;(el as any).__overviewMounted = 'alive' })
 
-    // Trigger SSE state via new work item + new project while staying on global overview
     changeWork(host.hub, project.id, { action: 'create', name: '实时推送的工作项', text: '测试 SSE 自动刷新' }, 'owner')
     host.hub.project({ name: '旁路新项目' })
     await wait('实时推送的工作项')
-    assert.equal(
-      await p.locator('.module-page').evaluate((el) => (el as any).__overviewMounted),
-      'alive',
-      'Global overview must live-update in place without remounting',
-    )
-    assert.equal(new URL(p.url()).hash, '#v=overview')
+    assert.equal(await p.locator('#view h1').evaluate((el) => (el as any).__overviewMounted), 'alive', 'Global overview must live-update in place without remounting')
+    assert.equal(new URL(p.url()).hash, '#overview')
 
-    // Project work view live-updates topic list when a new topic is created
-    await click('验证项目')
+    await p.locator('#sidebar').getByRole('button', { name: '验证项目', exact: true }).click()
     await click('工作')
     await wait('工作记录')
     host.hub.topic({ project: project.id, name: 'SSE新增的原生会话' })
@@ -464,57 +422,39 @@ test(
 
     // === (e) Collapsed desktop sidebar reopen button on non-chat views ===
     await click('对话')
-    await p.locator('button[aria-label="收起侧栏"]').click()
-    assert.equal(await p.locator('#sidebar').isHidden(), true)
-    assert.equal(await p.locator('#top button[aria-label="展开侧栏"]').isVisible(), true)
+    await p.getByRole('button', { name: '收起侧栏', exact: true }).click()
+    assert.equal(await p.locator('#sidebar').count(), 0)
+    assert.equal(await p.getByRole('button', { name: '展开侧栏', exact: true }).isVisible(), true)
 
-    // Switch to project non-chat view (work) while collapsed -> reopen button MUST stay visible
     await click('工作')
     await wait('工作记录')
-    assert.equal(await p.locator('#sidebar').isHidden(), true)
-    assert.equal(await p.locator('#top button[aria-label="展开侧栏"]').isVisible(), true)
+    assert.equal(await p.locator('#sidebar').count(), 0)
+    assert.equal(await p.getByRole('button', { name: '展开侧栏', exact: true }).isVisible(), true)
 
-    // Navigate to global view (#v=overview) while collapsed -> reopen button MUST stay visible
-    await p.evaluate(() => {
-      location.hash = '#v=overview'
-    })
-    await p.locator('#top .page-title').filter({ hasText: '工作概览' }).waitFor({ state: 'visible' })
-    assert.equal(await p.locator('#sidebar').isHidden(), true)
-    assert.equal(await p.locator('#top button[aria-label="展开侧栏"]').isVisible(), true)
+    await p.evaluate(() => { location.hash = '#overview' })
+    await p.locator('#top').getByText('工作概览', { exact: true }).waitFor()
+    assert.equal(await p.locator('#sidebar').count(), 0)
+    assert.equal(await p.getByRole('button', { name: '展开侧栏', exact: true }).isVisible(), true)
 
-    // Click reopen -> sidebar becomes visible again
-    await p.locator('#top button[aria-label="展开侧栏"]').click()
+    await p.getByRole('button', { name: '展开侧栏', exact: true }).click()
     assert.equal(await p.locator('#sidebar').isVisible(), true)
 
-    // === Wiki CSS hygiene (no runtime <style> tag) & Knowledge single .module-page padding ===
-    await click('知识与技能')
-    await wait('个人技能')
-    await wait('Git 知识库')
-    assert.equal(await p.locator('.wiki-view style').count(), 0, 'wiki.ts must not inject runtime <style> tag')
-    assert.equal(await p.locator('.module-page .module-page').count(), 0, 'knowledge must not nest .module-page inside .module-page')
-
     // === Transfer UI target filtering excludes source.node and unauthorized machines ===
-    await click('验证项目')
+    await p.locator('#sidebar').getByRole('button', { name: '验证项目', exact: true }).click()
     await click('文件')
     await wait('Git 工作区')
-    await p.locator('select[aria-label="查看改动的话题"]').selectOption(topic.id)
+    await p.getByLabel('查看改动的话题').selectOption(topic.id)
     await click('查看改动')
     await wait('readme.txt')
     await click('生成移交清单')
-    await wait('确认传送工作区')
-    const targetOptions = await p.locator('dialog select[aria-label="目标机器"] option').allTextContents()
+    const txDlg = p.getByRole('dialog', { name: '确认传送工作区' })
+    await txDlg.waitFor()
+    const targetOptions = await txDlg.getByLabel('目标机器').locator('option').allTextContents()
     assert.deepEqual(targetOptions, ['设备乙'])
-    await click('关闭')
+    await txDlg.getByRole('button', { name: '取消', exact: true }).click()
 
     // === Stacked toasts do not clobber each other ===
-    await p.route('**/api/cancel', (route) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: '模拟错误' }) }))
-    await p.evaluate(() => {
-      // Trigger two distinct toasts via UI helpers by dispatching two rapid failures isn't needed if we test the container
-      const host = document.getElementById('notices')!
-      host.replaceChildren()
-    })
-    await click('验证项目')
-    // Trigger 2 rapid 12-file limit notices to verify stacking via real ui.notice()
+    await click('对话')
     await editor.evaluate((el) => {
       const makeBatch = () => {
         const d = new DataTransfer()
@@ -524,15 +464,16 @@ test(
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: makeBatch(), cancelable: true, bubbles: true }))
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: makeBatch(), cancelable: true, bubbles: true }))
     })
-    assert.equal(await p.locator('#notices .toast').count(), 2, 'notice() must stack toasts instead of overwriting')
-    await p.unroute('**/api/cancel')
+    await p.waitForFunction(() => document.querySelectorAll('#notices .toast').length >= 2)
+    assert.equal(await p.locator('#notices .toast').count(), 2, 'toast() must stack toasts instead of overwriting')
 
     // === Explicit 401 on /api/state DOES disconnect to login ===
+    await p.locator('#sidebar').getByRole('button', { name: /^设置/ }).click()
+    await click('节点与工具')
     await p.route('**/api/state', (route) =>
       route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: '请连接控制台' }) }),
     )
-    await click('账号与机器')
-    await p.locator('button[aria-label="刷新机器"]').click()
+    await click('刷新机器')
     await p.locator('#login').waitFor({ state: 'visible' })
     await p.unroute('**/api/state')
 

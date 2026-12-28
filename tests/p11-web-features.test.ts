@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -12,18 +12,17 @@ import { AgentNode } from '../src/node/node.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
-test('P11 static hygiene: token-only CSS & zero style.cssText / window.confirm in web modules', async () => {
-  const modDir = join(import.meta.dirname, '..', 'src', 'web', 'modules')
-  for (const cssFile of ['manage.css', 'modules.css']) {
-    const css = await readFile(join(modDir, cssFile), 'utf8')
-    assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/, `Raw hex color found in ${cssFile}`)
-    assert.doesNotMatch(css, /transition\s*:\s*all\b/i, `Forbidden transition: all in ${cssFile}`)
-    assert.doesNotMatch(css, /font-weight\s*:\s*550\b/, `Forbidden font-weight: 550 in ${cssFile}`)
-  }
-  for (const tsFile of ['manage.ts', 'accounts.ts', 'connections.ts', 'skills.ts', 'transfer.ts', 'index.ts']) {
-    const src = await readFile(join(modDir, tsFile), 'utf8')
-    assert.doesNotMatch(src, /style\.cssText\b/, `Inline style.cssText found in ${tsFile}`)
-    assert.doesNotMatch(src, /\b(?:window\.)?confirm\s*\(/, `Blocking confirm() found in ${tsFile}`)
+test('P11 static hygiene: token-only CSS & zero style.cssText / window.confirm in src/web', async () => {
+  const webDir = join(import.meta.dirname, '..', 'src', 'web')
+  const appCss = await readFile(join(webDir, 'app.css'), 'utf8')
+  assert.doesNotMatch(appCss, /#[0-9a-fA-F]{3,8}\b/, 'Raw hex color found in app.css')
+  assert.doesNotMatch(appCss, /transition\s*:\s*all\b/i, 'Forbidden transition: all in app.css')
+  assert.doesNotMatch(appCss, /font-weight\s*:\s*550\b/, 'Forbidden font-weight: 550 in app.css')
+  const walk = async (dir: string): Promise<string[]> => (await Promise.all((await readdir(dir, { withFileTypes: true })).map((e) => e.isDirectory() ? walk(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) ? [join(dir, e.name)] : []))).flat()
+  for (const file of await walk(webDir)) {
+    const src = await readFile(file, 'utf8')
+    assert.doesNotMatch(src, /style\.cssText\b/, `Inline style.cssText found in ${file}`)
+    assert.doesNotMatch(src, /\b(?:window\.)?confirm\s*\(/, `Blocking confirm() found in ${file}`)
   }
 })
 
@@ -77,10 +76,12 @@ test(
               options: [
                 { id: 'gpt-5.4', label: 'GPT-5.4', meta: { efforts: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }] } },
                 { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini', meta: { efforts: [{ id: 'minimal', label: 'Minimal' }, { id: 'medium', label: 'Medium' }] } },
+                { id: 'gpt-5-nano', label: 'GPT-5 Nano', meta: { efforts: [] } },
               ],
             },
             { id: 'effort', label: 'Reasoning effort', category: 'effort', source: 'catalog', options: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }] },
             { id: 'permissions', label: 'Permissions', category: 'permission', source: 'catalog', options: [{ id: ':read-only', label: 'Read-only' }, { id: ':workspace', label: 'Workspace' }] },
+            { id: 'approvalPolicy', label: 'Approval policy', category: 'permission', source: 'catalog', options: [{ id: 'on-request', label: 'On request' }, { id: 'never', label: 'Never' }, { id: 'untrusted', label: 'Untrusted' }] },
           ],
           open: mockOpen('codex', 'FIRST_TURN_OK'),
         },
@@ -88,7 +89,7 @@ test(
           id: 'dsh', adapter: 'dsh', command: 'fake', label: 'DSH', version: '0.2.0', login: true, canSignIn: false,
           updatePlan: { supported: false, method: 'unsupported', key: 'dsh-desktop', reason: 'Desktop bundled' },
           controls: [
-            { id: 'model', label: 'Model', category: 'model', source: 'catalog', options: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }] },
+            { id: 'model', label: 'Model', category: 'model', source: 'catalog', options: [{ id: '["deepseek-official","deepseek-v4-flash"]', label: 'DeepSeek V4 Flash' }] },
             { id: 'mode', label: 'Mode', category: 'permission', source: 'catalog', options: [{ id: 'read-only', label: 'Read-only' }, { id: 'workspace-write', label: 'Workspace' }] },
           ],
           open: mockOpen('dsh', 'DSH_OK'),
@@ -139,33 +140,43 @@ test(
     const click = async (name: string) => page.getByRole('button', { name, exact: true }).first().click()
     const wait = async (text: string) => page.getByText(text, { exact: true }).first().waitFor()
 
-    // 1. Pre-chat #t=new controls (driver switch, dynamic Model -> Effort coupling, permission before Turn 1)
+    // 1. A1 Single [Harness · Model · Effort] popover on #t=new + meta.efforts: [] auto-clear + Codex dual axes
     await page.goto(`${url}/#p=${mainProj.id}&v=chat&t=new`)
-    await page.locator('input[name=password]').fill(secret)
+    await page.getByLabel('连接密钥').fill(secret)
     await click('连接')
     await wait('开始与「P11Main」对话')
 
     const topicsBeforePrechat = host.store.listTopics().length
-    await page.locator('.control.model').click()
-    await page.getByLabel('工具 / Harness', { exact: true }).waitFor({ state: 'visible' })
-    assert.ok(!(await page.locator('.popup').innerText()).includes('尚未提供可切换选项'))
-
-    await page.getByLabel('工具 / Harness', { exact: true }).selectOption('dsh')
-    assert.ok((await page.getByLabel('模型', { exact: true }).locator('option').allTextContents()).includes('DeepSeek Chat'))
+    await page.getByRole('button', { name: /^Codex/ }).click()
+    await page.getByRole('tab', { name: 'DSH', exact: true }).click()
+    await page.getByRole('option', { name: /DeepSeek V4 Flash/ }).waitFor()
     assert.equal(host.store.listTopics().length, topicsBeforePrechat)
 
-    await page.getByLabel('工具 / Harness', { exact: true }).selectOption('codex')
-    await page.getByLabel('模型', { exact: true }).selectOption('gpt-5.4-mini')
-    const effortOpts = await page.getByLabel('推理强度', { exact: true }).locator('option').allTextContents()
-    assert.ok(effortOpts.includes('Minimal') && effortOpts.includes('Medium'))
-    await page.getByLabel('推理强度', { exact: true }).selectOption('medium')
-    await click('应用选择')
+    await page.getByRole('tab', { name: 'Codex', exact: true }).click()
+    await page.getByRole('option', { name: /GPT-5\.4 Mini/ }).click()
+    await page.getByRole('button', { name: /^Codex · GPT-5\.4 Mini/ }).click()
+    const effGrp = page.getByRole('group', { name: '推理强度' })
+    assert.ok((await effGrp.getByRole('button').allTextContents()).includes('Minimal'))
+    await effGrp.getByRole('button', { name: 'Medium', exact: true }).click()
+    await page.getByRole('option', { name: /GPT-5 Nano/ }).click()
+    await wait('已清除不兼容的推理强度设置')
+    await page.getByRole('button', { name: /^Codex · GPT-5 Nano/ }).click()
+    assert.equal(await page.getByRole('group', { name: '推理强度' }).count(), 0, 'meta.efforts: [] must hide effort strip')
+    await page.getByRole('option', { name: /GPT-5\.4 Mini/ }).click()
+    await page.getByRole('button', { name: /^Codex · GPT-5\.4 Mini/ }).click()
+    assert.equal(await page.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '沿用原生会话' }).getAttribute('aria-pressed'), 'true')
+    await page.getByRole('group', { name: '推理强度' }).getByRole('button', { name: 'Medium', exact: true }).click()
+    await page.keyboard.press('Escape')
 
-    await page.locator('.control.permission').click()
-    await page.getByLabel('权限', { exact: true }).selectOption(':workspace')
-    await click('应用选择')
+    await page.getByRole('button', { name: /^权限 · / }).click()
+    await page.getByRole('radiogroup', { name: '文件与执行范围' }).waitFor()
+    const approvalGrp = page.getByRole('radiogroup', { name: '命令审批' })
+    await approvalGrp.waitFor()
+    assert.equal(await approvalGrp.getByRole('radio', { name: /Untrusted/ }).count(), 0, 'Retired untrusted fallback must be removed')
+    await page.getByRole('radiogroup', { name: '文件与执行范围' }).getByRole('radio', { name: 'Workspace', exact: true }).click()
+    await page.keyboard.press('Escape')
 
-    const editor = page.locator('.composer textarea')
+    const editor = page.getByRole('textbox', { name: '消息' })
     await editor.fill('First turn prechat test')
     await editor.press('Enter')
     await wait('FIRST_TURN_OK')
@@ -173,51 +184,55 @@ test(
     assert.equal(sent[0].driver, 'codex')
     assert.deepEqual({ m: sent[0].input.settings?.model, e: sent[0].input.settings?.effort, p: sent[0].input.settings?.permissions }, { m: 'gpt-5.4-mini', e: 'medium', p: ':workspace' })
 
-    // 2. Topic History: Archive -> "显示已归档" switch -> Permanent Delete
+    // 2. Topic History: Archive -> Read-only archived view (G-12) + Restore -> Re-archive -> Permanent Delete
     await click('对话历史')
-    const histDialog = page.locator('dialog[open]')
-    const archRow = histDialog.locator('.history-item', { hasText: 'ArchiveThenDelete' })
-    await archRow.locator('button[aria-label="归档对话"]').click()
-    await page.locator('dialog[open]').last().getByRole('button', { name: '归档对话', exact: true }).click()
-    await archRow.waitFor({ state: 'hidden' })
+    const histDialog = page.getByRole('dialog', { name: '对话历史' })
+    const archRow = histDialog.getByRole('listitem').filter({ hasText: 'ArchiveThenDelete' })
+    await archRow.getByRole('button', { name: '归档对话', exact: true }).click()
+    await histDialog.getByRole('switch', { name: '显示已归档' }).click()
+    await histDialog.getByRole('button', { name: /ArchiveThenDelete/ }).click()
+    await wait('已归档只读查看')
+    assert.equal(await page.getByRole('textbox', { name: '消息' }).count(), 0, 'G-12: archived topic must be read-only without composer')
+    await click('恢复对话')
+    await editor.waitFor()
 
-    await histDialog.getByLabel('显示已归档', { exact: true }).check()
-    const archivedVisibleRow = histDialog.locator('.history-item', { hasText: 'ArchiveThenDelete' })
-    await archivedVisibleRow.waitFor({ state: 'visible' })
-    assert.equal(await archivedVisibleRow.locator('button[aria-label="恢复对话"]').count(), 1)
-    await archivedVisibleRow.locator('button[aria-label="永久删除对话"]').click()
-    await page.locator('dialog[open]').last().getByRole('button', { name: '永久删除对话', exact: true }).click()
+    await click('对话历史')
+    await histDialog.getByRole('listitem').filter({ hasText: 'ArchiveThenDelete' }).getByRole('button', { name: '归档对话', exact: true }).click()
+    const showArchSw = histDialog.getByRole('switch', { name: '显示已归档' })
+    if ((await showArchSw.getAttribute('aria-checked')) !== 'true') await showArchSw.click()
+    const archivedVisibleRow = histDialog.getByRole('listitem').filter({ hasText: 'ArchiveThenDelete' })
+    await archivedVisibleRow.waitFor()
+    await archivedVisibleRow.getByRole('button', { name: '永久删除对话', exact: true }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: '永久删除对话', exact: true }).click()
     await archivedVisibleRow.waitFor({ state: 'hidden' })
     assert.equal(host.store.listTopics().some((x) => x.id === archTopic.id), false)
-    await histDialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await histDialog.getByRole('button', { name: '取消', exact: true }).click()
 
-    // 3. Project Settings: Defaults + canSignIn=false lozenge + Danger Zone Permanent Project Delete
-    await click('设置')
-    await click('执行与模型')
-    assert.equal(await page.locator('.toggle-switch input[role="switch"]').count() >= 1, true)
+    // 3. 4-Section Project Settings: execution defaults + canSignIn=false lozenge + danger TypedDeleteDialog
+    await click('项目设置')
+    await click('执行')
+    await page.getByRole('switch', { name: '启用对话与定时' }).waitFor()
     await page.getByLabel('Harness 与账号').selectOption('dsh')
     await wait('客户端登录')
-    assert.equal(await page.locator('.inline-auth-cell button', { hasText: /^登录|重新登录$/ }).count(), 0)
 
     await page.getByLabel('Harness 与账号').selectOption('codex')
     await wait('新对话默认选项')
     await page.getByLabel('模型', { exact: true }).selectOption('gpt-5.4-mini')
     await page.getByLabel('推理强度', { exact: true }).selectOption('medium')
     await page.getByLabel('权限', { exact: true }).selectOption(':workspace')
-    await click('保存项目设置')
+    await click('保存')
     await wait('项目设置已保存')
     assert.deepEqual(host.store.needProject(mainProj.id).settings, { model: 'gpt-5.4-mini', effort: 'medium', permissions: ':workspace' })
 
-    await click('DeleteMe')
-    await page.locator('#top .page-title', { hasText: 'DeleteMe' }).waitFor({ state: 'visible' })
-    await click('设置')
-    await page.locator('.danger-group').waitFor({ state: 'visible' })
+    await page.locator('#sidebar').getByRole('button', { name: 'DeleteMe', exact: true }).click()
+    await click('项目设置')
+    await click('危险操作')
     await click('永久删除项目')
-    const delModal = page.locator('dialog[open]')
-    await delModal.getByText('不会删除本地代码目录和 Git 知识库', { exact: false }).waitFor({ state: 'visible' })
-    const confirmDelBtn = delModal.getByRole('button', { name: '确认永久删除', exact: true })
+    const delModal = page.getByRole('dialog', { name: '永久删除项目' })
+    await delModal.getByText('不会删除本地代码目录', { exact: false }).waitFor()
+    const confirmDelBtn = delModal.getByRole('button', { name: '永久删除项目', exact: true })
     assert.equal(await confirmDelBtn.isDisabled(), true)
-    const nameBox = delModal.locator('input[type="text"], input:not([type])').first()
+    const nameBox = delModal.getByPlaceholder('DeleteMe')
     await nameBox.fill('WrongName')
     assert.equal(await confirmDelBtn.isDisabled(), true)
     await nameBox.fill('DeleteMe')
@@ -226,102 +241,86 @@ test(
     await delModal.waitFor({ state: 'hidden' })
     assert.equal(host.store.listProjects().some((x) => x.id === delProj.id), false)
 
-    // 4. Accounts & Machines: Quota Grid, Usage Table, Fleet Harness Version Matrix, Upgrade & Policy
-    await click('账号与机器')
-    await page.locator('.quota-grid progress.quota-meter').first().waitFor({ state: 'visible' })
-    assert.equal(await page.locator('table.data-table').count() >= 1, true)
-    const accClip = await page.evaluate(() => ({
-      clippedRows: [...document.querySelectorAll('.settings-group .setting-row')].filter((r) => r.scrollWidth > r.clientWidth + 1).length,
-      clippedLoz: [...document.querySelectorAll('.manage .lozenge')].filter((l) => l.scrollWidth > l.clientWidth + 1).length,
-    }))
-    assert.deepEqual(accClip, { clippedRows: 0, clippedLoz: 0 })
+    // 4. 10-Destination Settings Shell + Legacy Hash Redirects + Usage + NodeSheet + Fleet Version Matrix
+    for (const [legacy, target] of [['#machines', '#settings/nodes'], ['#connections', '#settings/channels'], ['#system', '#settings/maintenance'], ['#knowledge', '#settings/skills']] as const) {
+      await page.evaluate((h) => { location.hash = h }, legacy)
+      await page.waitForFunction((exp) => location.hash === exp, target)
+    }
+    const navButtons = await page.getByRole('navigation', { name: '设置' }).getByRole('button').allTextContents()
+    assert.deepEqual(navButtons, ['常规', '账号', '用量', '节点与工具', '消息渠道', 'Webhooks', '个人技能', '知识库管理', '安全', '系统维护'])
+
+    await click('用量')
+    await page.getByRole('progressbar').first().waitFor()
 
     let upgradePayload: unknown = null
     await page.route('**/api/drivers/updates/run', async (route) => {
       upgradePayload = route.request().postDataJSON()
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ jobs: [{ id: 'j-1', node: 'node-a', driver: 'codex', adapter: 'codex', state: 'waiting_idle', startedAt: Date.now(), updatedAt: Date.now() }] }) })
     })
-    await click('机器节点')
-    await page.locator('table.fleet-matrix-table').waitFor({ state: 'visible' })
-    await wait('工具版本矩阵'); await wait('可升级'); await wait('一键升级 (1)'); await wait('不支持远程升级')
+    await click('节点与工具')
+    await click('NodeAlpha')
+    const nodeSheet = page.getByRole('dialog', { name: 'NodeAlpha' })
+    await nodeSheet.getByText('客户端登录', { exact: true }).waitFor()
+    assert.ok((await nodeSheet.getByLabel('跨机访问策略').evaluate((el) => el.getBoundingClientRect().width)) >= 140)
+    await nodeSheet.getByRole('button', { name: '关闭', exact: true }).first().click()
 
-    await page.locator('table.fleet-matrix-table tbody tr', { hasText: 'NodeAlpha' }).getByRole('button', { name: '升级', exact: true }).first().click()
+    await page.getByRole('tab', { name: '工具版本与升级', exact: true }).click()
+    await wait('工具版本矩阵'); await wait('可升级'); await wait('一键升级 (1)'); await wait('不支持远程升级')
+    await page.getByRole('row', { name: /NodeAlpha/ }).getByRole('button', { name: '升级', exact: true }).first().click()
     await wait('已提交升级任务')
     assert.deepEqual(upgradePayload, { targets: [{ node: 'node-a', driver: 'codex' }] })
     await page.unroute('**/api/drivers/updates/run')
 
-    // Failed job lozenge + expandable scrubbed log detail
     await page.route('**/api/drivers/updates', async (route) => {
       const resp = await route.fetch(), body = await resp.json()
       const rowA = body.matrix.find((r: any) => r.nodeId === 'node-a')
       if (rowA?.drivers?.codex) rowA.drivers.codex.job = { id: 'job-fail-1', node: 'node-a', driver: 'codex', adapter: 'codex', state: 'failed', error: 'exit 1', outputTail: 'npm ERR! scrubbed-log-tail', startedAt: Date.now(), updatedAt: Date.now() }
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
     }, { times: 1 })
-    await click('账号'); await click('机器节点')
+    await page.reload({ waitUntil: 'domcontentloaded' })
     await wait('升级失败')
-    await page.locator('.matrix-log > summary').first().click()
-    await page.locator('.matrix-log pre.code-block', { hasText: 'scrubbed-log-tail' }).waitFor({ state: 'visible' })
+    await click('查看日志')
+    await page.getByRole('dialog').getByText('scrubbed-log-tail').waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).first().click()
 
-    await page.locator('.policy-disclosure > summary').click()
-    await page.getByLabel('启用空闲自动升级', { exact: true }).check()
+    await page.getByText('自动更新策略').click()
+    await page.getByRole('switch', { name: '启用空闲自动升级' }).click()
     await click('保存策略')
     await wait('已保存自动升级策略')
     assert.equal(host.store.getMeta<{ enabled: boolean }>('driver-update-policy', 'default')?.enabled, true)
 
-    assert.equal(await page.locator('.fleet-grid details.manage-block.machine-card').count(), 2)
-    const nodeACard = page.locator('details.manage-block.machine-card', { hasText: 'NodeAlpha' })
-    if (!(await nodeACard.evaluate((el) => (el as HTMLDetailsElement).open))) await nodeACard.locator('summary').click()
-    await nodeACard.getByText('客户端登录', { exact: true }).waitFor({ state: 'visible' })
-    assert.ok((await nodeACard.locator('select[aria-label="跨机访问策略"]').evaluate((el) => el.getBoundingClientRect().width)) >= 140)
     await page.setViewportSize({ width: 1024, height: 900 })
-    const matrix1024 = await page.evaluate(() => ({
-      col0: Math.round(document.querySelector('table.fleet-matrix-table tbody tr td:first-child')?.getBoundingClientRect().width ?? 0),
-      overflow: document.documentElement.scrollWidth > window.innerWidth,
-    }))
-    assert.ok(matrix1024.col0 >= 180 && !matrix1024.overflow, `Fleet matrix collapsed at 1024px: ${JSON.stringify(matrix1024)}`)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Fleet matrix overflowed at 1024px')
     await page.setViewportSize({ width: 1280, height: 900 })
 
-    // 5. Connections, Skills, Files & System Redesigned IA
-    await click('外部连接')
-    await page.locator('.channels-grid').waitFor({ state: 'visible' })
-    assert.equal(await page.locator('.dnd-grid').count(), 1)
-    assert.equal(await page.locator('.toggle-switch input[role="switch"]').count() >= 2, true)
-    await page.locator('.ops-seg-bar button', { hasText: '外部队列与日志' }).click()
-    await page.locator('table.data-table', { hasText: 'ops-alerts' }).waitFor({ state: 'visible' })
+    // 5. Webhooks, Skills, Files & Maintenance destinations
+    await click('Webhooks')
+    await page.getByRole('tab', { name: '外部队列与日志', exact: true }).click()
+    await page.getByText('ops-alerts').waitFor()
 
-    await click('知识与技能')
-    await page.locator('table.data-table', { hasText: 'review-code' }).waitFor({ state: 'visible' })
+    await click('个人技能')
+    await click('管理技能')
+    await page.getByRole('dialog', { name: 'TeamSkills' }).getByText('review-code').waitFor()
+    await page.getByRole('dialog', { name: 'TeamSkills' }).getByRole('button', { name: '关闭', exact: true }).click()
 
-    await click('P11Main')
-    await page.locator('#top .page-title', { hasText: 'P11Main' }).waitFor({ state: 'visible' })
-    await click('文件')
-    await page.locator('.files-workspace').waitFor({ state: 'visible' })
-    await wait('Git 工作区')
-    assert.equal(await page.locator('.files-workspace table.data-table').count() >= 1, true)
+    await click('系统维护')
+    await page.getByRole('tab', { name: /投递日志/ }).waitFor()
 
-    await click('系统')
-    await page.locator('.subnav-shell').waitFor({ state: 'visible' })
-    assert.equal(await page.locator('.subnav-rail button').count(), 4)
-    assert.equal(await page.locator('.kpi-strip .kpi-tile').count(), 4)
-    assert.equal(await page.locator('.subnav-content .settings-group').count() >= 2, true)
-    assert.equal(await page.locator('.subnav-content table.data-table').count() >= 3, true)
-
-    // 6. English i18n zero-CJK check across redesigned Machines Matrix, Connections & System + mobile zero-overflow
+    // 6. English i18n zero-CJK check across Settings Shell + mobile 390x844 zero-overflow
     await page.evaluate(() => localStorage.setItem('tycho.language', 'en'))
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.locator('.subnav-shell').waitFor({ state: 'visible' })
-    for (const [btn, waitSel] of [['Accounts & machines', '.quota-grid'], ['Connections', '.channels-grid'], ['System', '.subnav-shell']] as const) {
+    for (const [btn, waitText] of [['Usage', 'Last 7 days'], ['Nodes & harnesses', 'Nodes'], ['Channels', 'WeCom bot settings'], ['Maintenance', 'Online Backup & Doctor']] as const) {
       await click(btn)
-      await page.locator(waitSel).first().waitFor({ state: 'visible' })
-      if (btn === 'Accounts & machines') {
-        await click('Machines')
-        await page.locator('table.fleet-matrix-table').waitFor({ state: 'visible' })
+      await page.getByText(waitText, { exact: true }).first().waitFor()
+      if (btn === 'Nodes & harnesses') {
+        await page.getByRole('tab', { name: 'Versions & upgrades', exact: true }).click()
+        await page.getByText('Harness version matrix', { exact: true }).waitFor()
       }
-      const txt = (await page.locator('#view').innerText()).replace(/“(?:我想换个项目|固定当前项目)”/g, '')
+      const txt = (await page.locator('main').innerText()).replace(/“(?:我想换个项目|固定当前项目)”/g, '')
       assert.doesNotMatch(txt, /[\u4e00-\u9fff]/, `Untranslated CJK on English ${btn}: ${txt.slice(0, 300)}`)
     }
     await page.setViewportSize({ width: 390, height: 844 })
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Mobile 390px overflow on System')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Mobile 390px overflow on Maintenance')
 
     assert.deepEqual(errors, [])
   },

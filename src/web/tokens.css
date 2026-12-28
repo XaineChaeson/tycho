@@ -28,7 +28,7 @@
   --sidebar-width: 256px; --sidebar-width-compact: 224px; --subnav-width: 200px; --topbar-height: 48px;
   --content-max-chat: 920px; --content-max-module: 1040px; --content-max-wiki: 1200px;
   --companion-width: clamp(340px, 34vw, 480px);
-  --z-base: 0; --z-sticky: 10; --z-drawer-backdrop: 20; --z-drawer: 30;
+  --z-base: 0; --z-sticky: 10; --z-update: 15; --z-drawer-backdrop: 20; --z-drawer: 30;
   --z-popover: 40; --z-modal: 50; --z-toast: 60;
 
   /* 5. Motion */

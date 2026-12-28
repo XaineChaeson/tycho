@@ -22,6 +22,8 @@ export type DriverUpdateAttemptReceipt = {
   finishedAt?: number
   beforeVersion?: string
   afterVersion?: string
+  activeExecutable?: string
+  installedPrefix?: string
   exitCode?: number | null
   fallbackUsed?: string
   retriedDirect?: boolean
@@ -34,6 +36,8 @@ type UpdaterOverride = { disabled?: boolean; argv?: string[]; env?: Record<strin
 export type ResolvedPlanInternal = {
   plan: DriverUpdatePlan
   adapter: string
+  lockKey: string
+  resolvedPath?: string
   argv?: string[]
   env?: Record<string, string>
   timeoutMs: number
@@ -61,30 +65,45 @@ const BUN_MARKERS = ['/.bun/bin/', '/bun/install/global/']
 const NPM_MARKERS = ['/node_modules/', '/appdata/roaming/npm/', '/.nvm/', '/fnm', '/volta/', '/npm-global/', '/.tycho/cli/', '/n/bin/', '/nodenv/']
 const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
 
+const activeInstallLocks = new Map<string, string>()
+
 const normLower = (p: string) => p.replace(/\\/g, '/').toLowerCase()
 const hashPlanKey = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16)
 const isFile = (p: string) => { try { return statSync(p).isFile() } catch { return false } }
 const realOrSelf = (p: string) => { try { return realpathSync(p) } catch { return p } }
 
-function locateExecutable(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string {
+  const lower = key.toLowerCase()
+  return Object.entries(env).find(([k, v]) => k.toLowerCase() === lower && typeof v === 'string')?.[1] ?? ''
+}
+
+function compareSemverLoose(a: string | undefined, b: string | undefined): number {
+  const parse = (raw: string | undefined) => {
+    const m = raw ? /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(raw.trim()) : null
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ?? ''] as const : null
+  }
+  const pa = parse(a), pb = parse(b)
+  if (!pa || !pb) return 0
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return (pa[i] as number) - (pb[i] as number)
+  return pa[3] === pb[3] ? 0 : !pa[3] ? 1 : !pb[3] ? -1 : pa[3] < pb[3] ? -1 : 1
+}
+
+export function locateDriverExecutable(command: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
   const trimmed = command.trim()
   if (!trimmed) return undefined
-  const exts = platform === 'win32' ? (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : ['']
+  const exts = platform === 'win32' ? (getEnvCaseInsensitive(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').map((s) => s.trim()).filter(Boolean) : ['']
   const check = (base: string): string | undefined => {
-    if (isFile(base)) return base
-    if (platform === 'win32') {
-      const lower = base.toLowerCase()
-      for (const ext of exts) {
-        if (!lower.endsWith(ext.toLowerCase()) && isFile(`${base}${ext}`)) return `${base}${ext}`
-      }
-    }
-    return undefined
+    if (platform !== 'win32') return isFile(base) ? base : undefined
+    const lower = base.toLowerCase()
+    if (exts.some((e) => lower.endsWith(e.toLowerCase())) && isFile(base)) return base
+    for (const e of exts) if (!lower.endsWith(e.toLowerCase()) && isFile(`${base}${e}`)) return `${base}${e}`
+    return isFile(base) ? base : undefined
   }
   if (isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
     const found = check(resolve(trimmed))
     return found ? realOrSelf(found) : undefined
   }
-  for (const dir of (env.PATH || env.Path || '').split(delimiter)) {
+  for (const dir of getEnvCaseInsensitive(env, 'PATH').split(delimiter)) {
     if (!dir) continue
     const found = check(join(dir, trimmed))
     if (found) return realOrSelf(found)
@@ -118,64 +137,67 @@ function inferNpmPrefix(realPath: string, platform: NodeJS.Platform): string | u
   return undefined
 }
 
-function verifyDshNpmPrefix(realPath: string, platform: NodeJS.Platform): string | undefined {
-  const norm = normLower(realPath)
-  if (norm.includes('.app/contents/') || norm.includes('/resources/runtime/')) return undefined
-  let dir = dirname(realPath)
-  for (let i = 0; i < 8; i++) {
+function verifyPackageOwnership(pkgPath: string, expectedPkg: string, repoPattern?: RegExp): boolean {
+  if (!isFile(pkgPath)) return false
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: string; repository?: unknown }
+    if (pkg.name !== expectedPkg) return false
+    if (!repoPattern) return true
+    const repo = typeof pkg.repository === 'string' ? pkg.repository : typeof (pkg.repository as { url?: unknown } | undefined)?.url === 'string' ? String((pkg.repository as { url: string }).url) : ''
+    return !repo || repoPattern.test(repo)
+  } catch { return false }
+}
+
+function detectVerifiedNpmPrefix(realPath: string, expectedPkg: string, platform: NodeJS.Platform, repoPattern?: RegExp): string | undefined {
+  const pkgParts = expectedPkg.split('/')
+  for (let i = 0, dir = dirname(realPath); i < 8; i++) {
     const pkgPath = join(dir, 'package.json')
-    if (isFile(pkgPath)) {
-      try {
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: string; repository?: unknown }
-        if (pkg.name === '@deepseek-ai/dsh') {
-          const repoStr = typeof pkg.repository === 'string'
-            ? pkg.repository
-            : typeof (pkg.repository as { url?: unknown } | undefined)?.url === 'string'
-              ? String((pkg.repository as { url: string }).url)
-              : ''
-          if (!repoStr || /deepseek/i.test(repoStr)) return inferNpmPrefix(pkgPath, platform)
-        }
-      } catch { /* ignore invalid package.json */ }
-    }
+    if (verifyPackageOwnership(pkgPath, expectedPkg, repoPattern)) { const inferred = inferNpmPrefix(pkgPath, platform); if (inferred) return inferred }
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
+  const binDir = dirname(realPath), parentDir = dirname(binDir)
+  for (const [prefix, pkgPath] of [
+    [binDir, join(binDir, 'node_modules', ...pkgParts, 'package.json')],
+    [parentDir, join(parentDir, 'lib', 'node_modules', ...pkgParts, 'package.json')],
+    [parentDir, join(parentDir, 'node_modules', ...pkgParts, 'package.json')],
+  ] as const) {
+    if (verifyPackageOwnership(pkgPath, expectedPkg, repoPattern)) return prefix
+  }
   return undefined
 }
 
-const npmCommandArgs = (pkg: string, prefix?: string, extra: string[] = []): string[] => [
-  'npm', 'install', '-g', `${pkg}@latest`, '--no-audit', '--no-fund', '--prefer-online',
+const verifyDshNpmPrefix = (realPath: string, platform: NodeJS.Platform) =>
+  normLower(realPath).includes('.app/contents/') || normLower(realPath).includes('/resources/runtime/')
+    ? undefined
+    : detectVerifiedNpmPrefix(realPath, '@deepseek-ai/dsh', platform, /deepseek/i)
+
+function resolveNpmInvoker(prefix: string | undefined, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  if (prefix) {
+    const nodeBin = join(prefix, platform === 'win32' ? 'node.exe' : join('bin', 'node'))
+    const npmCli = [join(prefix, 'node_modules', 'npm', 'bin', 'npm-cli.js'), join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')].find(isFile)
+    if (isFile(nodeBin) && npmCli) return [nodeBin, npmCli]
+    const npmShim = join(prefix, platform === 'win32' ? 'npm.cmd' : join('bin', 'npm'))
+    if (isFile(npmShim)) return [npmShim]
+  }
+  return [locateDriverExecutable('npm', env, platform) ?? 'npm']
+}
+
+const npmCommandArgs = (
+  pkg: string,
+  prefix: string | undefined,
+  extra: string[] = [],
+  invoker: string[] = ['npm'],
+): string[] => [
+  ...invoker, 'install', '-g', `${pkg}@latest`, '--no-audit', '--no-fund', '--prefer-online',
   ...extra, ...(prefix ? ['--prefix', prefix] : []),
 ]
 
-function buildPlan(
-  adapter: string,
-  method: string,
-  spec: {
-    supported: boolean
-    reason?: string
-    argv?: string[]
-    env?: Record<string, string>
-    timeoutMs?: number
-    usesNpmCache?: boolean
-    npmPackage?: string
-    npmPrefix?: string
-    allowTychoLocalFallback?: boolean
-  },
-): ResolvedPlanInternal {
+function buildPlan(adapter: string, method: string, spec: { supported: boolean; reason?: string; argv?: string[]; env?: Record<string, string>; timeoutMs?: number; usesNpmCache?: boolean; npmPackage?: string; npmPrefix?: string; resolvedPath?: string; driverId?: string; allowTychoLocalFallback?: boolean }): ResolvedPlanInternal {
   const key = hashPlanKey({ adapter, method, supported: spec.supported, argv: spec.argv, prefix: spec.npmPrefix, reason: spec.reason })
-  return {
-    adapter,
-    plan: { supported: spec.supported, method, key, ...(spec.reason ? { reason: spec.reason } : {}) },
-    argv: spec.argv,
-    env: spec.env,
-    timeoutMs: spec.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    usesNpmCache: spec.usesNpmCache,
-    npmPackage: spec.npmPackage,
-    npmPrefix: spec.npmPrefix,
-    allowTychoLocalFallback: spec.allowTychoLocalFallback,
-  }
+  const lockKey = spec.npmPrefix ? `prefix:${normLower(spec.npmPrefix)}` : spec.resolvedPath ? `bin:${normLower(spec.resolvedPath)}` : `drv:${adapter}:${spec.driverId ?? ''}`
+  return { adapter, lockKey, resolvedPath: spec.resolvedPath, plan: { supported: spec.supported, method, key, ...(spec.reason ? { reason: spec.reason } : {}) }, argv: spec.argv, env: spec.env, timeoutMs: spec.timeoutMs ?? DEFAULT_TIMEOUT_MS, usesNpmCache: spec.usesNpmCache, npmPackage: spec.npmPackage, npmPrefix: spec.npmPrefix, allowTychoLocalFallback: spec.allowTychoLocalFallback }
 }
 
 function officialInstallerArgv(platform: NodeJS.Platform, ps1Url: string, shUrl: string): string[] {
@@ -203,19 +225,21 @@ export function resolveDriverUpdatePlanInternal(installed: InstalledDriver, opts
     }
   }
 
-  const resolvedPath = locateExecutable(installed.command, env, platform)
+  const resolvedPath = locateDriverExecutable(installed.command, env, platform)
   const lowerPath = resolvedPath ? normLower(resolvedPath) : ''
   const hasMarker = (markers: string[]) => Boolean(lowerPath && markers.some((m) => lowerPath.includes(m)))
+  const baseSpec = { resolvedPath, driverId: installed.id }
   const pkgManagerPlan = (brewPkg: string, npmPkg: string): ResolvedPlanInternal | undefined => {
-    if (hasMarker(BREW_MARKERS)) return buildPlan(adapter, 'brew', { supported: true, argv: ['brew', 'upgrade', brewPkg], env: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } })
-    if (hasMarker(PNPM_MARKERS)) return buildPlan(adapter, 'pnpm', { supported: true, argv: ['pnpm', 'add', '-g', `${npmPkg}@latest`] })
-    if (hasMarker(BUN_MARKERS)) return buildPlan(adapter, 'bun', { supported: true, argv: ['bun', 'add', '-g', `${npmPkg}@latest`] })
+    if (hasMarker(BREW_MARKERS)) return buildPlan(adapter, 'brew', { ...baseSpec, supported: true, argv: ['brew', 'upgrade', brewPkg], env: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } })
+    if (hasMarker(PNPM_MARKERS)) return buildPlan(adapter, 'pnpm', { ...baseSpec, supported: true, argv: ['pnpm', 'add', '-g', `${npmPkg}@latest`] })
+    if (hasMarker(BUN_MARKERS)) return buildPlan(adapter, 'bun', { ...baseSpec, supported: true, argv: ['bun', 'add', '-g', `${npmPkg}@latest`] })
     return undefined
   }
   const npmPlan = (npmPkg: string, prefix?: string) =>
     buildPlan(adapter, 'npm', {
+      ...baseSpec,
       supported: true,
-      argv: npmCommandArgs(npmPkg, prefix),
+      argv: npmCommandArgs(npmPkg, prefix, [], resolveNpmInvoker(prefix, env, platform)),
       usesNpmCache: true,
       npmPackage: npmPkg,
       npmPrefix: prefix,
@@ -224,52 +248,51 @@ export function resolveDriverUpdatePlanInternal(installed: InstalledDriver, opts
 
   if (adapter === 'codex') {
     if (platform === 'win32' && lowerPath.includes('/programs/openai/codex/bin/codex.exe')) {
-      return buildPlan(adapter, 'codex-desktop-unsupported', { supported: false, reason: 'Windows 桌面版 Codex 请在应用内更新，或通过 ~/.tycho/executor-updaters.json 自定义' })
+      return buildPlan(adapter, 'codex-desktop-unsupported', { ...baseSpec, supported: false, reason: 'Windows 桌面版 Codex 请在应用内更新，或通过 ~/.tycho/executor-updaters.json 自定义' })
     }
     const pm = pkgManagerPlan('codex', '@openai/codex')
     if (pm) return pm
-    return npmPlan('@openai/codex', resolvedPath && hasMarker(NPM_MARKERS) ? inferNpmPrefix(resolvedPath, platform) : undefined)
+    const verifiedPrefix = resolvedPath ? detectVerifiedNpmPrefix(resolvedPath, '@openai/codex', platform) : undefined
+    return npmPlan('@openai/codex', verifiedPrefix ?? (resolvedPath && hasMarker(NPM_MARKERS) ? inferNpmPrefix(resolvedPath, platform) : undefined))
   }
 
   if (adapter === 'claude') {
     if (!resolvedPath) {
-      return buildPlan(adapter, 'claude-official-installer', { supported: true, argv: officialInstallerArgv(platform, 'https://claude.ai/install.ps1', 'https://claude.ai/install.sh') })
+      return buildPlan(adapter, 'claude-official-installer', { ...baseSpec, supported: true, argv: officialInstallerArgv(platform, 'https://claude.ai/install.ps1', 'https://claude.ai/install.sh') })
     }
     const pm = pkgManagerPlan('claude-code', '@anthropic-ai/claude-code')
     if (pm) return pm
-    if (hasMarker(NPM_MARKERS)) return npmPlan('@anthropic-ai/claude-code', inferNpmPrefix(resolvedPath, platform))
-    if (lowerPath.includes('/claude-data/')) {
-      return buildPlan(adapter, 'claude-install-repair', { supported: true, argv: [resolvedPath, 'install', 'latest', '--force'], env: { NONINTERACTIVE: '1' } })
+    const verifiedPrefix = detectVerifiedNpmPrefix(resolvedPath, '@anthropic-ai/claude-code', platform)
+    if (verifiedPrefix || hasMarker(NPM_MARKERS)) {
+      return npmPlan('@anthropic-ai/claude-code', verifiedPrefix ?? inferNpmPrefix(resolvedPath, platform))
     }
-    return buildPlan(adapter, 'claude-builtin', { supported: true, argv: [resolvedPath, 'update'], env: { NONINTERACTIVE: '1' } })
+    if (lowerPath.includes('/claude-data/')) {
+      return buildPlan(adapter, 'claude-install-repair', { ...baseSpec, supported: true, argv: [resolvedPath, 'install', 'latest', '--force'], env: { NONINTERACTIVE: '1' } })
+    }
+    return buildPlan(adapter, 'claude-builtin', { ...baseSpec, supported: true, argv: [resolvedPath, 'update'], env: { NONINTERACTIVE: '1' } })
   }
 
   if (adapter === 'agy') {
     if (!resolvedPath) {
-      return buildPlan(adapter, 'agy-official-installer', { supported: true, argv: officialInstallerArgv(platform, 'https://antigravity.google/cli/install.ps1', 'https://antigravity.google/cli/install.sh') })
+      return buildPlan(adapter, 'agy-official-installer', { ...baseSpec, supported: true, argv: officialInstallerArgv(platform, 'https://antigravity.google/cli/install.ps1', 'https://antigravity.google/cli/install.sh') })
     }
-    if (hasMarker(BREW_MARKERS)) return buildPlan(adapter, 'brew', { supported: true, argv: ['brew', 'upgrade', 'antigravity'], env: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } })
-    return buildPlan(adapter, 'agy-builtin', { supported: true, argv: [resolvedPath, 'update'] })
+    if (hasMarker(BREW_MARKERS)) return buildPlan(adapter, 'brew', { ...baseSpec, supported: true, argv: ['brew', 'upgrade', 'antigravity'], env: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } })
+    return buildPlan(adapter, 'agy-builtin', { ...baseSpec, supported: true, argv: [resolvedPath, 'update'] })
   }
 
   if (adapter === 'dsh') {
-    if (lowerPath.includes('.app/contents/') || lowerPath.includes('/resources/runtime/')) {
-      return buildPlan(adapter, 'dsh-desktop-unsupported', { supported: false, reason: '桌面版 dsh 请在应用内更新，或通过 ~/.tycho/executor-updaters.json 自定义' })
-    }
+    if (lowerPath.includes('.app/contents/') || lowerPath.includes('/resources/runtime/')) return buildPlan(adapter, 'dsh-desktop-unsupported', { ...baseSpec, supported: false, reason: '桌面版 dsh 请在应用内更新，或通过 ~/.tycho/executor-updaters.json 自定义' })
     const verifiedPrefix = resolvedPath ? verifyDshNpmPrefix(resolvedPath, platform) : undefined
     if (verifiedPrefix) {
       return buildPlan(adapter, 'npm-dsh', {
-        supported: true,
-        argv: npmCommandArgs('@deepseek-ai/dsh', verifiedPrefix, ['--registry=https://registry.npmjs.org', '--@deepseek-ai:registry=https://registry.npmjs.org']),
-        usesNpmCache: true,
-        npmPackage: '@deepseek-ai/dsh',
-        npmPrefix: verifiedPrefix,
+        ...baseSpec, supported: true, usesNpmCache: true, npmPackage: '@deepseek-ai/dsh', npmPrefix: verifiedPrefix,
+        argv: npmCommandArgs('@deepseek-ai/dsh', verifiedPrefix, ['--registry=https://registry.npmjs.org', '--@deepseek-ai:registry=https://registry.npmjs.org'], resolveNpmInvoker(verifiedPrefix, env, platform)),
       })
     }
-    return buildPlan(adapter, 'dsh-unsupported', { supported: false, reason: '桌面版或非 npm 版 dsh 请在应用内更新，或通过 ~/.tycho/executor-updaters.json 自定义' })
+    return buildPlan(adapter, 'dsh-unsupported', { ...baseSpec, supported: false, reason: '桌面版或非 npm 版 dsh 请在应用内更新，或通过 ~/.tycho/executor-updaters.json 自定义' })
   }
 
-  return buildPlan(adapter, 'unsupported', { supported: false, reason: '该工具暂不支持一键升级' })
+  return buildPlan(adapter, 'unsupported', { ...baseSpec, supported: false, reason: '该工具暂不支持一键升级' })
 }
 
 export const resolveDriverUpdatePlan = (installed: InstalledDriver, opts?: PlanResolveOptions): DriverUpdatePlan =>
@@ -410,15 +433,23 @@ export async function executeDriverUpdate(params: {
     throw new Fault('本地安装方式已变更，请先重新探测后再升级', 409, 'PLAN_MISMATCH')
   }
 
+  const existingLock = activeInstallLocks.get(resolved.lockKey)
+  if (existingLock && existingLock !== attemptId) {
+    return { ...baseReceipt, status: 'busy' }
+  }
+  activeInstallLocks.set(resolved.lockKey, attemptId)
+
   const running: DriverUpdateAttemptReceipt = { ...baseReceipt, status: 'running' }
   writeDriverUpdateReceipt(nodeDataDir, running)
 
+  const platform = planOpts?.platform ?? process.platform
   const baseEnv = prependExecPath({ ...process.env, ...(installed.env ?? {}), ...(planOpts?.env ?? {}), ...(resolved.env ?? {}) })
   const deadline = startedAt + resolved.timeoutMs
   let cacheDir: string | undefined
   let combinedOutput = ''
   let retriedDirect = false
   let fallbackUsed: string | undefined
+  let installedPrefix = resolved.npmPrefix
 
   const runWithCache = (argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<CommandRunResult> => {
     const runArgv = resolved.usesNpmCache && cacheDir ? [...argv, '--cache', cacheDir] : [...argv]
@@ -448,26 +479,35 @@ export async function executeDriverUpdate(params: {
         const remaining = deadline - Date.now()
         if (remaining > 2_000) {
           fallbackUsed = 'npm-tycho-local'
-          res = await runWithCache(npmCommandArgs(resolved.npmPackage, localPrefix), retriedDirect ? stripProxyEnv(baseEnv) : baseEnv, remaining)
+          installedPrefix = localPrefix
+          const fallbackEnv = retriedDirect ? stripProxyEnv(baseEnv) : baseEnv
+          res = await runWithCache(
+            npmCommandArgs(resolved.npmPackage, localPrefix, [], resolveNpmInvoker(resolved.npmPrefix, fallbackEnv, platform)),
+            fallbackEnv,
+            remaining,
+          )
           combinedOutput = `${combinedOutput}\n[npm-tycho-local fallback]\n${res.output}`
         }
       }
     }
 
     const tail = scrubOutputTail(combinedOutput)
-    const common = {
-      ...running,
-      finishedAt: Date.now(),
-      exitCode: res.exitCode,
-      ...(fallbackUsed ? { fallbackUsed } : {}),
-      ...(retriedDirect ? { retriedDirect: true } : {}),
-      ...(tail ? { outputTail: tail } : {}),
-    }
+    const activeExecutable = locateDriverExecutable(installed.command, baseEnv, platform) ?? resolved.resolvedPath
+    const common = { ...running, finishedAt: Date.now(), exitCode: res.exitCode, ...(activeExecutable ? { activeExecutable } : {}), ...(installedPrefix ? { installedPrefix } : {}), ...(fallbackUsed ? { fallbackUsed } : {}), ...(retriedDirect ? { retriedDirect: true } : {}), ...(tail ? { outputTail: tail } : {}) }
     if (res.exitCode === 0) {
       const afterVersion = await params.onAfterSuccess?.().catch(() => undefined)
-      const succeeded: DriverUpdateAttemptReceipt = { ...common, status: 'succeeded', exitCode: 0, afterVersion }
-      writeDriverUpdateReceipt(nodeDataDir, succeeded)
-      return succeeded
+      const versionAdvanced = Boolean(baseReceipt.beforeVersion && afterVersion && compareSemverLoose(afterVersion, baseReceipt.beforeVersion) > 0)
+      const prefixMatchesActive = Boolean(installedPrefix && activeExecutable && inside(installedPrefix, activeExecutable))
+      const shadowErr = fallbackUsed === 'npm-tycho-local' && !prefixMatchesActive && !versionAdvanced
+        ? '升级包已写入备用目录 ~/.tycho/cli，但当前生效命令仍指向原路径，未完成激活'
+        : resolved.npmPackage && resolved.resolvedPath && !prefixMatchesActive && !versionAdvanced && baseReceipt.beforeVersion
+          ? '升级命令已退出，但当前生效可执行文件版本未更新（新包可能安装到了未生效的前缀目录）'
+          : undefined
+      const done: DriverUpdateAttemptReceipt = shadowErr
+        ? { ...common, status: 'failed', afterVersion, error: shadowErr }
+        : { ...common, status: 'succeeded', exitCode: 0, afterVersion }
+      writeDriverUpdateReceipt(nodeDataDir, done)
+      return done
     }
     const failed: DriverUpdateAttemptReceipt = { ...common, status: 'failed', error: res.error || `升级命令退出码 ${res.exitCode ?? 'unknown'}` }
     writeDriverUpdateReceipt(nodeDataDir, failed)
@@ -483,6 +523,7 @@ export async function executeDriverUpdate(params: {
     writeDriverUpdateReceipt(nodeDataDir, failed)
     return failed
   } finally {
+    if (activeInstallLocks.get(resolved.lockKey) === attemptId) activeInstallLocks.delete(resolved.lockKey)
     if (cacheDir) rmSync(cacheDir, { recursive: true, force: true })
   }
 }

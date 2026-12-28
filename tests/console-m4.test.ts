@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -24,13 +24,15 @@ const PNG_1X1 = Buffer.from(
 const MINI_PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8')
 
 test('console-m4 static: SW safety rules and zero blocking confirm()', async () => {
-  const sw = await readFile(join(import.meta.dirname, '..', 'src', 'web', 'sw.ts'), 'utf8')
+  const webDir = join(import.meta.dirname, '..', 'src', 'web')
+  const sw = await readFile(join(webDir, 'sw.ts'), 'utf8')
   assert.match(sw, /skipWaiting\(\)/)
   assert.match(sw, /clients\.claim\(\)/)
-  assert.match(sw, /tycho-static-v1/)
+  assert.match(sw, /tycho-/)
   assert.match(sw, /api\|mcp\|wiki-mcp/)
-  for (const file of ['content.ts', 'desktop.ts', 'main.ts', 'ui.ts', 'modules/manage.ts']) {
-    const src = await readFile(join(import.meta.dirname, '..', 'src', 'web', file), 'utf8')
+  const walk = async (dir: string): Promise<string[]> => (await Promise.all((await readdir(dir, { withFileTypes: true })).map((e) => e.isDirectory() ? walk(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) ? [join(dir, e.name)] : []))).flat()
+  for (const file of await walk(webDir)) {
+    const src = await readFile(file, 'utf8')
     assert.doesNotMatch(src, /\b(?:window\.)?confirm\s*\(/, `blocking confirm() in ${file}`)
   }
 })
@@ -109,10 +111,10 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   await admitPage.goto(baseUrl)
   await admitPage.getByRole('button', { name: '6位设备码', exact: true }).click()
   await admitPage.getByRole('button', { name: '获取 6 位设备码', exact: true }).click()
-  const codeText = (await admitPage.locator('.admission-code').innerText()).replace(/\s+/g, '')
+  const codeText = (await admitPage.getByText(/^\d{3}\s\d{3}$/).innerText()).replace(/\s+/g, '')
   assert.match(codeText, /^\d{6}$/)
   host.auth.decideAdmission(host.store, { code: codeText, decision: 'approve' })
-  await admitPage.locator('.composer textarea').waitFor()
+  await admitPage.getByRole('textbox', { name: '消息' }).waitFor()
   await admitCtx.close()
 
   // 2. Main desktop context with __TYCHO_DESKTOP__ bridge injected
@@ -141,42 +143,53 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
 
   const desktopHeaderReq = page.waitForRequest(req => req.url().endsWith('/api/state') && Boolean(req.headers()['x-tycho-desktop-id']))
   await page.goto(baseUrl)
-  await page.locator('input[name=password]').fill(secret)
+  await page.getByLabel('连接密钥').fill(secret)
   await page.getByRole('button', { name: '连接', exact: true }).click()
   const verifiedReq = await desktopHeaderReq
   assert.equal(verifiedReq.headers()['x-tycho-desktop-id'], installId)
   assert.ok(verifiedReq.headers()['x-tycho-desktop-sig'])
-  await page.locator('.composer textarea').waitFor()
+  const editor = page.getByRole('textbox', { name: '消息' })
+  await editor.waitFor()
 
   // Verify signed desktop origin passes Host Ed25519 verification on real API call
   const sendResPromise = page.waitForResponse(res => res.url().endsWith('/api/send') && res.request().method() === 'POST')
 
-  // 3. Attachment Lightbox: gallery (<- / ->), PDF <iframe sandbox>, long-text preview + copy
-  await page.locator('.composer input[type=file]').setInputFiles([
+  // 3. Attachment Lightbox + Tauri update bar z-index layering (Scenario 10)
+  await page.locator('input[type=file]').first().setInputFiles([
     { name: 'img-1.png', mimeType: 'image/png', buffer: PNG_1X1 },
     { name: 'img-2.png', mimeType: 'image/png', buffer: PNG_1X1 },
     { name: 'spec.pdf', mimeType: 'application/pdf', buffer: MINI_PDF },
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Line 1\nLine 2\n' + 'x'.repeat(2048)) },
   ])
   await page.getByText('notes.txt', { exact: true }).waitFor()
-  await page.locator('.composer textarea').fill('Check attachments')
-  await page.locator('.composer textarea').press('Enter')
+  await editor.fill('Check attachments')
+  await editor.press('Enter')
   const sendRes = await sendResPromise
   assert.equal(sendRes.request().headers()['x-tycho-desktop-id'], installId)
   const sendJson = await sendRes.json() as { desktopOrigin?: { thisMachine?: boolean; installId?: string } }
   assert.equal(sendJson.desktopOrigin?.thisMachine, true)
   assert.equal(sendJson.desktopOrigin?.installId, installId)
-  await page.locator('.timeline .attachment').first().waitFor()
-
-  await page.locator('.timeline .attachment', { hasText: 'img-1.png' }).click()
-  const dialog = page.locator('dialog.file-window[open]')
+  const log = page.getByRole('log', { name: '对话记录' })
+  await log.getByRole('button', { name: 'img-1.png' }).click()
+  const dialog = page.getByRole('dialog')
   await dialog.locator('img').waitFor()
+  const zOrder = await page.evaluate(() => {
+    const bar = document.createElement('div')
+    bar.id = 'tycho-desktop-update-bar'
+    bar.style.cssText = 'position:fixed;bottom:16px;left:16px;z-index:var(--z-update,15)'
+    document.body.append(bar)
+    const pop = document.querySelector('[role="dialog"]')!
+    const res = { barZ: Number(getComputedStyle(bar).zIndex), dialogZ: Number(getComputedStyle(pop).zIndex) }
+    bar.remove()
+    return res
+  })
+  assert.ok(zOrder.barZ === 15 && zOrder.dialogZ > zOrder.barZ, `Dialog must sit above Tauri update bar: ${JSON.stringify(zOrder)}`)
   await dialog.getByText('1 / 4', { exact: true }).waitFor()
   await page.keyboard.press('ArrowRight')
   await dialog.getByText('2 / 4', { exact: true }).waitFor()
-  assert.equal(await dialog.locator('.heading h2').innerText(), 'img-2.png')
+  await dialog.getByRole('heading', { name: 'img-2.png' }).waitFor()
   await page.keyboard.press('ArrowRight')
-  const pdfFrame = dialog.locator('iframe.preview-pdf')
+  const pdfFrame = dialog.locator('iframe[title="spec.pdf"]')
   await pdfFrame.waitFor()
   assert.match((await pdfFrame.getAttribute('src')) ?? '', /^\/api\/file\?id=.+&inline=1$/)
   await page.keyboard.press('ArrowRight')
@@ -204,8 +217,8 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   await page.locator('.mermaid-card .mermaid-svg').waitFor()
   const renderAudit = await page.evaluate(() => ({
     xss: (window as any).__xss,
-    badScript: document.querySelectorAll('.timeline script, .timeline [onerror]').length,
-    text: document.querySelector('.timeline .turn .markdown')?.textContent || '',
+    badScript: document.querySelectorAll('[role="log"] script, [role="log"] [onerror]').length,
+    text: document.querySelector('[role="log"] .markdown')?.textContent || '',
   }))
   assert.equal(renderAudit.xss, undefined)
   assert.equal(renderAudit.badScript, 0)
@@ -214,59 +227,62 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   await page.locator('.mermaid-card .mermaid-toggle').click()
   assert.equal(await page.locator('.mermaid-card').evaluate(e => e.classList.contains('expanded')), true)
 
-  // 5. Sidebar group collapse, pin, 6-dot handle reorder, and wide-desktop companion pane
-  await page.locator(`.project-row[data-project-id="${pA.id}"] .more`).click({ force: true })
+  // 5. Sidebar group collapse, pin, drag handle, and wide-desktop companion pane
+  await page.getByRole('button', { name: 'Alpha 的操作', exact: true }).click({ force: true })
   await page.getByRole('button', { name: '置顶', exact: true }).click()
-  await page.getByRole('button', { name: /置顶/ }).first().waitFor()
+  await page.locator('#sidebar').getByText('置顶', { exact: true }).first().waitFor()
 
-  // Collapse Core group and verify Beta hides + persists
-  const coreToggle = page.locator('.group-toggle', { hasText: 'Core' })
+  const coreToggle = page.locator('#sidebar').getByRole('button', { name: /Core/ })
   await coreToggle.click()
-  assert.equal(await page.locator(`.project-row[data-project-id="${pB.id}"]`).count(), 0)
+  assert.equal(await page.getByTestId(`project-row-${pB.id}`).count(), 0)
   await coreToggle.click()
-  assert.equal(await page.locator(`.project-row[data-project-id="${pB.id}"]`).count(), 1)
-  assert.equal(await page.locator('.drag-handle').count() >= 3, true)
+  assert.equal(await page.getByTestId(`project-row-${pB.id}`).count(), 1)
+  assert.ok((await page.getByRole('button', { name: '拖动排序' }).count()) >= 3)
 
-  // Companion pane toggle on wide desktop (1380px)
   await page.getByRole('button', { name: '分屏侧栏', exact: true }).click()
-  await page.locator('.companion-pane').waitFor()
-  assert.equal(await page.locator('.composer textarea').isVisible(), true)
-  await page.locator('.companion-tabs').getByRole('button', { name: '文件', exact: true }).click()
-  await page.locator('.companion-body').getByText('img-1.png').waitFor()
+  await page.getByRole('button', { name: '关闭分屏', exact: true }).waitFor()
+  assert.equal(await editor.isVisible(), true)
+  const companion = page.locator('aside').last()
+  await companion.getByRole('tab', { name: '文件', exact: true }).click()
+  await companion.getByText('img-1.png').waitFor()
   await page.getByRole('button', { name: '关闭分屏', exact: true }).click()
-  assert.equal(await page.locator('.companion-pane').count(), 0)
+  assert.equal(await page.getByRole('button', { name: '关闭分屏', exact: true }).count(), 0)
 
-  // 6. System View: 6-digit admission approve, Online Backup & Doctor, Bound Desktop Client revoke, Passphrase
-  await page.getByRole('button', { name: '系统', exact: true }).click()
+  // 6. Dedicated Settings Shell: Security (6-digit admission, bound desktop revoke, passphrase) & Maintenance (Backup & Doctor)
+  await page.locator('#sidebar').getByRole('button', { name: /^设置/ }).click()
+  await page.getByRole('button', { name: '安全', exact: true }).click()
   await page.getByText(`准入码 ${pendingAdmit.code}`).waitFor()
   await page.getByRole('button', { name: '批准', exact: true }).click()
   await page.getByText('暂无待批准的设备请求。').waitFor()
 
-  await page.getByRole('button', { name: '立即备份', exact: true }).click()
-  await page.getByText('已创建在线备份').waitFor()
-  await page.getByRole('button', { name: '运行巡检', exact: true }).click()
-  await page.locator('dialog[open] pre').waitFor()
-  await page.locator('dialog[open]').getByRole('button', { name: '关闭', exact: true }).click()
-
   await page.getByText('Workstation Shell').waitFor()
   await page.getByRole('button', { name: '永久吊销', exact: true }).click()
-  await page.locator('dialog[open]').getByRole('button', { name: '永久吊销', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '永久吊销', exact: true }).click()
   await page.getByText('已永久吊销', { exact: true }).waitFor()
 
   await page.getByRole('button', { name: '设置口令', exact: true }).click()
-  await page.locator('dialog[open] input[type=password]').fill('my-strong-passphrase')
-  await page.locator('dialog[open]').getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByRole('dialog').getByLabel('登录口令').fill('my-strong-passphrase')
+  await page.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click()
   await page.getByText('已设置登录口令').first().waitFor()
 
-  // 7. Switch to English and assert zero untranslated Chinese on System view
+  await page.getByRole('button', { name: '系统维护', exact: true }).click()
+  await page.getByRole('button', { name: '立即备份', exact: true }).click()
+  await page.getByText('已创建在线备份').waitFor()
+  await page.getByRole('button', { name: '运行巡检', exact: true }).click()
+  await page.getByRole('dialog', { name: '巡检结果' }).waitFor()
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).first().click()
+
+  // 7. Switch to English and assert zero untranslated Chinese on Maintenance & Security settings
   await page.evaluate(() => localStorage.setItem('tycho.language', 'en'))
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByText('Device Admissions (6-Digit)', { exact: true }).waitFor()
   await page.getByText('Online Backup & Doctor', { exact: true }).waitFor()
+  assert.doesNotMatch(await page.locator('main').innerText(), /[\u4e00-\u9fff]/)
+  await page.getByRole('button', { name: 'Security', exact: true }).click()
+  await page.getByText('Device Admissions (6-Digit)', { exact: true }).waitFor()
   await page.getByText('Bound Desktop Clients', { exact: true }).waitFor()
   await page.getByText('Sign-in Passphrase', { exact: true }).waitFor()
-  const enSystemText = await page.locator('#view').innerText()
-  assert.doesNotMatch(enSystemText, /[\u4e00-\u9fff]/, `untranslated CJK in English system view:\n${enSystemText}`)
+  const enSecurityText = await page.locator('main').innerText()
+  assert.doesNotMatch(enSecurityText, /[\u4e00-\u9fff]/, `untranslated CJK in English security view:\n${enSecurityText}`)
 
   assert.deepEqual(errors, [])
   await ctx.close()

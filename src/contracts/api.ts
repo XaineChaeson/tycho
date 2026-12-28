@@ -1,18 +1,14 @@
 import type {
   Control,
-  DiscoverResult,
   DriverUpdatePlan,
-  FileRef,
-  GatewaySpec,
   NativeEvent,
-  Option,
-  ThreadPreview,
-  ThreadPreviewTurn,
-  ThreadSummary,
-  Usage as TurnUsage,
-} from './native.ts'
+  ProbeStatus,
+  StateActivity,
+} from './browser.ts'
 
 export type {
+  AssetManifest,
+  AssetManifestEntry,
   Control,
   DiscoverResult,
   DriverUpdatePlan,
@@ -20,11 +16,16 @@ export type {
   GatewaySpec,
   NativeEvent,
   Option,
+  PendingNativeRequest,
+  ProbeStatus,
+  SendRequest,
+  StateActivity,
   ThreadPreview,
   ThreadPreviewTurn,
   ThreadSummary,
-  TurnUsage,
-}
+  TopicMutation,
+  Usage as TurnUsage,
+} from './browser.ts'
 
 export type Project = {
   id: string
@@ -75,6 +76,8 @@ export type Driver = {
   controls?: Control[]
   canSignIn?: boolean
   updatePlan?: DriverUpdatePlan
+  probeStatus?: ProbeStatus
+  probeError?: string
 }
 
 export type Machine = {
@@ -124,6 +127,7 @@ export type State = {
   nodes: Machine[]
   topics: Topic[]
   seq: number
+  activity?: StateActivity
 }
 
 export type Context = {

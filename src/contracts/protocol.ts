@@ -1,5 +1,5 @@
 import type { Machine, Topic } from './api.ts'
-import type { Input, NativeEvent } from './native.ts'
+import type { Input, NativeEvent } from './browser.ts'
 
 export type Command =
   | { op: 'send'; input: Input }

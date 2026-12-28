@@ -8,13 +8,11 @@ const SHORT_TTL = 15 * 60_000
 const MAX_TTL = 7 * 24 * 60 * 60_000
 const CARD_NS = 'action-card'
 
-const CARD_DEFS = {
+const ACTIVE_CARD_DEFS = {
   oauth_login_codex: ['登录 Codex 账号', 'accounts', 'global', SHORT_TTL],
   oauth_login_claude: ['登录 Claude 账号', 'accounts', 'global', SHORT_TTL],
   oauth_login_agy: ['登录 AGY 账号', 'accounts', 'global', SHORT_TTL],
   oauth_login_dsh: ['登录 DSH 账号', 'accounts', 'global', SHORT_TTL],
-  account_create_api_key: ['创建账号 API 密钥', 'accounts', 'global', SHORT_TTL],
-  account_rotate_api_key: ['轮换账号 API 密钥', 'accounts', 'global', SHORT_TTL],
   admit_device_or_machine: ['准入新设备或机器', 'machines', 'global', SHORT_TTL],
   passphrase_manage: ['管理控制台口令', 'security', 'global', SHORT_TTL],
   wecom_secret_set: ['配置企业微信密钥', 'connections', 'project', SHORT_TTL],
@@ -28,9 +26,26 @@ const CARD_DEFS = {
   maintenance_cutover: ['执行系统维护切换', 'maintenance', 'global', SHORT_TTL],
 } as const
 
-export type ActionCardKind = keyof typeof CARD_DEFS
+// G-01: Managed API account creation/rotation targets retired from active catalog;
+// kept non-enumerable in ACTION_CARD_SPECS so v73 migration & existing card cleanup remain intact.
+const LEGACY_CARD_DEFS = {
+  account_create_api_key: ['创建账号 API 密钥', 'accounts', 'global', SHORT_TTL],
+  account_rotate_api_key: ['轮换账号 API 密钥', 'accounts', 'global', SHORT_TTL],
+} as const
+
+export const DISABLED_ACTION_CARD_KINDS = new Set<string>(Object.keys(LEGACY_CARD_DEFS))
+
+export type ActiveActionCardKind = keyof typeof ACTIVE_CARD_DEFS
+export type ActionCardKind = ActiveActionCardKind | keyof typeof LEGACY_CARD_DEFS
 export type ActionCardStatus = 'open' | 'in_progress' | 'completed' | 'cancelled' | 'expired'
-export type ActionCardSpec = { kind: ActionCardKind; title: string; page: string; scope: 'project' | 'global'; ttlMs: number }
+export type ActionCardSpec = {
+  kind: ActionCardKind
+  title: string
+  page: string
+  scope: 'project' | 'global'
+  ttlMs: number
+  disabled?: boolean
+}
 export type ActionCard = {
   id: string; kind: ActionCardKind; title: string; page: string; scope: 'project' | 'global'
   project?: string; actor: string; origin: string; reason: string; params: Record<string, unknown>
@@ -39,13 +54,22 @@ export type ActionCard = {
   cancelledAt?: number; cancelledBy?: string; receiptSummary?: string
 }
 
-export const ACTION_CARD_KINDS = Object.keys(CARD_DEFS) as ActionCardKind[]
-export const ACTION_CARD_SPECS = Object.fromEntries(
+export const ACTION_CARD_KINDS = Object.keys(ACTIVE_CARD_DEFS) as ActiveActionCardKind[]
+const cardSpecs = Object.fromEntries(
   ACTION_CARD_KINDS.map((kind) => {
-    const [title, page, scope, ttlMs] = CARD_DEFS[kind]
+    const [title, page, scope, ttlMs] = ACTIVE_CARD_DEFS[kind]
     return [kind, { kind, title, page, scope, ttlMs }]
   }),
 ) as Record<ActionCardKind, ActionCardSpec>
+for (const kind of Object.keys(LEGACY_CARD_DEFS) as Array<keyof typeof LEGACY_CARD_DEFS>) {
+  const [title, page, scope, ttlMs] = LEGACY_CARD_DEFS[kind]
+  Object.defineProperty(cardSpecs, kind, {
+    value: { kind, title, page, scope, ttlMs, disabled: true } satisfies ActionCardSpec,
+    enumerable: false,
+    configurable: true,
+  })
+}
+export const ACTION_CARD_SPECS: Record<ActionCardKind, ActionCardSpec> = cardSpecs
 
 export const CARD_ACTION_ALIASES: Record<string, ActionCardKind> = {
   'login.retry': 'oauth_login_codex',
@@ -122,6 +146,7 @@ export function assertNoSecrets(value: unknown): void {
 export function resolveCardKind(raw: unknown): ActionCardKind {
   const input = required(raw, '操作卡类型', 128).trim()
   const mapped = CARD_ACTION_ALIASES[input] ?? input
+  ensure(!DISABLED_ACTION_CARD_KINDS.has(mapped), '托管 API 账号的创建与轮换已停用，仅保留现有记录清理', 400, 'ACTION_CARD_DISABLED')
   ensure(Object.hasOwn(ACTION_CARD_SPECS, mapped), '未知的安全操作卡类型', 400, 'UNKNOWN_ACTION_CARD')
   return mapped as ActionCardKind
 }

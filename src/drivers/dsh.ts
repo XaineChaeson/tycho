@@ -1,15 +1,15 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import YAML from 'yaml'
 import { ensure, required } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDriver, NativeConfig, Open, Option, ThreadPreview, ThreadPreviewTurn, ThreadSummary } from '../contracts/native.ts'
+import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDriver, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
-import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, previewAcpSession, probeCli } from './acp.ts'
+import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, parseConfigOptions, previewAcpSession, probeCli } from './acp.ts'
 import { headless } from './dsh-headless.ts'
-import { help, type Row } from './stdio.ts'
+import { help, pipe, probeCwdOf, type Row } from './stdio.ts'
 
 export const DSH_STICKY_WARNING =
   'DSH 权限预设会由原生端持久化写入会话文件（session.v4.jsonl.zstd）。一旦切换到高权限（如 danger-full-access），后续留空/继承不会自动回退，必须显式切回安全模式（workspace-write 或 read-only）。'
@@ -22,25 +22,107 @@ const PRESET_DESC: Record<string, string> = {
   'danger-full-access': '完全访问且免确认（会持久化写入原生会话文件 session.v4.jsonl.zstd）',
 }
 
+const MAX_DSH_COMPRESSED_BYTES = 16 * 1024 * 1024, MAX_DSH_DECOMPRESSED_BYTES = 32 * 1024 * 1024, MAX_DSH_CONFIG_FILE_BYTES = 1024 * 1024, DSH_PROBE_TIMEOUT_MS = 10_000
+const DSH_SESSION_FILENAMES = ['session.v4.jsonl.zstd', 'session.v4.jsonl'] as const, DSH_THREAD_ID_RE = /^[^\x00-\x1f\\/\r\n]{1,256}$/, DSH_SYSTEM_REMINDER_RE = /^\s*<system-reminder>/i
 const isRiskyPreset = (id: string) => /danger|full-access|never|bypass|yolo/i.test(id)
 const resolveDshHome = (env: NodeJS.ProcessEnv | undefined) => env?.DSH_HOME || join(env?.HOME ?? env?.USERPROFILE ?? homedir(), '.dsh')
+const sameWorkspace = (a: string, b: string) => (process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
+const isZstdMagic = (buf: Buffer, o = 0) => buf.length - o >= 4 && ((buf[o] === 0x28 && buf[o + 1] === 0xb5 && buf[o + 2] === 0x2f && buf[o + 3] === 0xfd) || ((buf[o]! & 0xf0) === 0x50 && buf[o + 1] === 0x2a && buf[o + 2] === 0x4d && buf[o + 3] === 0x18))
 
-function readPersistedDshEvents(dshHome: string, threadId: string): Row[] | undefined {
-  if (!threadId || /[\\/]|\.\./.test(threadId)) return undefined
-  const file = join(dshHome, 'sessions', threadId, 'session.v4.jsonl.zstd')
-  if (!existsSync(file)) return undefined
-  try {
-    const raw = zstdDecompressSync(readFileSync(file)).toString('utf8').trim()
-    return raw ? raw.split(/\r?\n/).flatMap((l) => { try { return l.trim() ? [JSON.parse(l) as Row] : [] } catch { return [] } }) : []
-  } catch { return undefined }
+export function decompressDshSessionBuffer(buf: Buffer, maxOutputLength = MAX_DSH_DECOMPRESSED_BYTES): string | undefined {
+  if (!buf.length || buf.length > MAX_DSH_COMPRESSED_BYTES) return undefined
+  if (!isZstdMagic(buf, 0)) return buf.length <= maxOutputLength ? buf.toString('utf8') : undefined
+  try { return zstdDecompressSync(buf, { maxOutputLength }).toString('utf8') }
+  catch (err) { if ((err as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') return undefined }
+  const boundaries: number[] = []
+  for (let i = 4; i <= buf.length - 4; i++) if (isZstdMagic(buf, i)) boundaries.push(i)
+  boundaries.push(buf.length)
+  const parts: Buffer[] = []
+  for (let pos = 0, total = 0; pos < buf.length && total < maxOutputLength; ) {
+    let advanced = false
+    for (const end of boundaries) {
+      if (end <= pos) continue
+      try {
+        const out = zstdDecompressSync(buf.subarray(pos, end), { maxOutputLength: maxOutputLength - total })
+        parts.push(out); total += out.length; pos = end; advanced = true; break
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') return undefined
+      }
+    }
+    if (!advanced) break
+  }
+  return parts.length ? Buffer.concat(parts).toString('utf8') : undefined
 }
 
-export function readPersistedDshPermission(dshHome: string, threadId: string): string | undefined {
-  let preset: string | undefined
-  for (const row of readPersistedDshEvents(dshHome, threadId) ?? []) {
-    if (row.type === 'permission/preset' && typeof row.data?.preset === 'string') preset = row.data.preset
+const parseDshJsonl = (text: string): Row[] =>
+  text.split(/\r?\n/).flatMap((raw) => {
+    const line = raw.trim()
+    if (!line) return []
+    try { const v = JSON.parse(line); return v && typeof v === 'object' ? [v as Row] : [] } catch { return [] }
+  })
+
+type ParsedDshSession = { file: string; rows: Row[]; id?: string; cwd?: string; createdAt?: number; generation: number; mtimeMs: number }
+
+function readDshSessionFile(file: string, expectedThreadId: string | undefined, expectedCwd: string | undefined, requireHeaderCwd: boolean): ParsedDshSession | undefined {
+  let st
+  try { st = lstatSync(file) } catch { return undefined }
+  if (!st.isFile() || st.size === 0 || st.size > MAX_DSH_COMPRESSED_BYTES) return undefined
+  let text: string | undefined
+  try { text = decompressDshSessionBuffer(readFileSync(file)) } catch { return undefined }
+  const rows = text ? parseDshJsonl(text) : []
+  if (!rows.length) return undefined
+  const header = rows.find((r) => r.type === 'session')
+  const id = typeof header?.id === 'string' && header.id ? header.id : undefined
+  const cwd = typeof header?.cwd === 'string' && header.cwd && isAbsolute(header.cwd) ? header.cwd : undefined
+  if (expectedThreadId && id && id !== expectedThreadId) return undefined
+  if (expectedCwd && (cwd ? !sameWorkspace(expectedCwd, cwd) : requireHeaderCwd)) return undefined
+  const generation = typeof header?.generation === 'number' ? header.generation : typeof header?.version === 'number' ? header.version : 0
+  const createdAt = typeof header?.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : undefined
+  return { file, rows, id, cwd, createdAt, generation, mtimeMs: st.mtimeMs }
+}
+
+function findDshSessionCandidates(dshHome: string, threadId: string): Array<{ file: string; twoLevel: boolean; mtimeMs: number }> {
+  if (!threadId || !DSH_THREAD_ID_RE.test(threadId) || threadId.includes('..')) return []
+  const root = join(dshHome, 'sessions')
+  if (!existsSync(root)) return []
+  const out: Array<{ file: string; twoLevel: boolean; mtimeMs: number }> = []
+  const add = (file: string, twoLevel: boolean) => { try { const st = lstatSync(file); if (st.isFile()) out.push({ file, twoLevel, mtimeMs: st.mtimeMs }) } catch {} }
+  try {
+    for (const e of readdirSync(root, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue
+      for (const name of DSH_SESSION_FILENAMES) add(e.name === threadId ? join(root, e.name, name) : join(root, e.name, threadId, name), e.name !== threadId)
+    }
+  } catch { return [] }
+  return out.sort((a, b) => b.mtimeMs - a.mtimeMs)
+}
+
+function loadDshSession(dshHome: string, threadId: string, cwd?: string): ParsedDshSession | undefined {
+  let best: ParsedDshSession | undefined
+  for (const cand of findDshSessionCandidates(dshHome, threadId)) {
+    const parsed = readDshSessionFile(cand.file, threadId, cwd, cand.twoLevel)
+    if (parsed && (!best || parsed.generation > best.generation || (parsed.generation === best.generation && parsed.mtimeMs > best.mtimeMs))) best = parsed
   }
+  return best
+}
+
+export function computeEffectiveDshPermission(rows: Row[]): string | undefined {
+  let preset: string | undefined, sandboxMode: string | undefined, approvalPolicy: string | undefined
+  for (const row of rows) {
+    if (row.type === 'permission/preset' && typeof row.data?.preset === 'string' && row.data.preset) {
+      preset = row.data.preset
+      sandboxMode = preset === 'read-only' || preset === 'workspace-write' || preset === 'danger-full-access' ? preset : undefined
+      approvalPolicy = preset === 'danger-full-access' ? 'never' : sandboxMode ? 'ask' : undefined
+    } else if (row.type === 'sandbox/mode' && typeof row.data?.mode === 'string' && row.data.mode) sandboxMode = row.data.mode
+    else if (row.type === 'approval/policy' && typeof row.data?.policy === 'string' && row.data.policy) approvalPolicy = row.data.policy
+  }
+  if (sandboxMode === 'danger-full-access' || approvalPolicy === 'never') return 'danger-full-access'
+  if (sandboxMode && (isRiskyPreset(sandboxMode) || sandboxMode === 'read-only' || sandboxMode === 'workspace-write')) return sandboxMode
   return preset
+}
+
+export function readPersistedDshPermission(dshHome: string, threadId: string, cwd?: string): string | undefined {
+  const session = loadDshSession(dshHome, threadId, cwd)
+  return session ? computeEffectiveDshPermission(session.rows) : undefined
 }
 
 function buildPresetOptions(dump: string): Option[] {
@@ -56,8 +138,7 @@ const DSH_MODEL_ID_RE = /^[a-zA-Z0-9][\w.:/-]*$/
 function buildModelOptions(dump: string, installed?: InstalledDriver): Option[] {
   const found = new Map<string, Option>()
   const add = (rawId: unknown, rawLabel?: unknown, rawDesc?: unknown) => {
-    if (typeof rawId !== 'string') return
-    const id = rawId.trim()
+    const id = typeof rawId === 'string' ? rawId.trim() : ''
     if (!id || !DSH_MODEL_ID_RE.test(id) || found.has(id)) return
     const label = typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel.trim() : id
     const description = typeof rawDesc === 'string' && rawDesc.trim() ? rawDesc.trim() : undefined
@@ -68,38 +149,21 @@ function buildModelOptions(dump: string, installed?: InstalledDriver): Option[] 
     const cfg = entry.config && typeof entry.config === 'object' ? (entry.config as Row) : entry
     const prov = typeof cfg.provider === 'string' && cfg.provider.trim() ? cfg.provider.trim() : undefined
     add(cfg.model, undefined, prov)
-    if (Array.isArray(cfg.models)) {
-      for (const m of cfg.models) {
-        if (typeof m === 'string') add(m, undefined, prov)
-        else if (m && typeof m === 'object') add((m as Row).id ?? (m as Row).value ?? (m as Row).model, (m as Row).name ?? (m as Row).label, (m as Row).description ?? prov)
-      }
-    } else if (cfg.models && typeof cfg.models === 'object') {
-      for (const [k, v] of Object.entries(cfg.models as Row)) {
-        const row = v && typeof v === 'object' ? (v as Row) : undefined
-        add(row?.id ?? row?.model ?? k, row?.name ?? row?.label, row?.description ?? prov)
-      }
-    }
+    if (Array.isArray(cfg.models)) for (const m of cfg.models) typeof m === 'string' ? add(m, undefined, prov) : m && typeof m === 'object' && add((m as Row).id ?? (m as Row).value ?? (m as Row).model, (m as Row).name ?? (m as Row).label, (m as Row).description ?? prov)
+    else if (cfg.models && typeof cfg.models === 'object') for (const [k, v] of Object.entries(cfg.models as Row)) { const r = v && typeof v === 'object' ? (v as Row) : undefined; add(r?.id ?? r?.model ?? k, r?.name ?? r?.label, r?.description ?? prov) }
   }
   let parsedOk = false
   if (dump.trim()) {
     try {
       const parsed = YAML.parse(dump, { customTags: [{ tag: 'tag:yaml.org,2002:js', identify: () => false, resolve: () => undefined }] }) as unknown
-      if (Array.isArray(parsed)) {
-        parsedOk = true
-        const rank = (e: Row) => (e?.id === 'acp' ? 0 : e?.id === 'agent-default-model' ? 1 : 2)
-        for (const item of [...parsed].sort((a, b) => rank(a as Row) - rank(b as Row))) collect(item as Row)
-      } else if (parsed && typeof parsed === 'object') {
-        parsedOk = true
-        collect(parsed as Row)
-      }
-    } catch {
-      // Fall back to line scan below.
-    }
+      const rank = (e: Row) => (e?.id === 'acp' ? 0 : e?.id === 'agent-default-model' ? 1 : 2)
+      if (Array.isArray(parsed)) { parsedOk = true; for (const item of [...parsed].sort((a, b) => rank(a as Row) - rank(b as Row))) collect(item as Row) }
+      else if (parsed && typeof parsed === 'object') { parsedOk = true; collect(parsed as Row) }
+    } catch {}
   }
   if (!parsedOk && dump.trim()) {
-    const parts = dump.split(/^- id: /m)
-    const ordered = [...parts].sort((a, b) => (/^acp\r?\n/.test(a) ? 0 : /^agent-default-model\r?\n/.test(a) ? 1 : 2) - (/^acp\r?\n/.test(b) ? 0 : /^agent-default-model\r?\n/.test(b) ? 1 : 2))
-    for (const part of ordered) {
+    const rank = (s: string) => (/^acp\r?\n/.test(s) ? 0 : /^agent-default-model\r?\n/.test(s) ? 1 : 2)
+    for (const part of dump.split(/^- id: /m).sort((a, b) => rank(a) - rank(b))) {
       const prov = /^\s+provider:\s*['"]?([a-zA-Z0-9][\w.:/-]*)['"]?\s*$/m.exec(part)?.[1]
       for (const m of part.matchAll(/^\s+model:\s*['"]?([a-zA-Z0-9][\w.:/-]*)['"]?\s*$/gm)) add(m[1], undefined, prov)
     }
@@ -109,26 +173,99 @@ function buildModelOptions(dump: string, installed?: InstalledDriver): Option[] 
 }
 
 function buildDshCatalogControls(dump: string, installed?: InstalledDriver): Control[] {
-  const controls: Control[] = []
-  const models = buildModelOptions(dump, installed)
-  if (models.length) {
-    controls.push({ id: 'model', label: '模型', category: 'model', scope: 'session', source: 'catalog', options: models })
-  }
-  const presets = buildPresetOptions(dump)
-  if (presets.length) {
-    controls.push({
-      id: 'mode', label: '权限模式', scope: 'launch', category: 'permission', source: 'catalog',
-      sticky: true, requiresConfirm: presets.some((p) => p.risky), warning: DSH_STICKY_WARNING, options: presets,
-    })
-  }
-  return controls
+  const models = buildModelOptions(dump, installed), presets = buildPresetOptions(dump)
+  return [
+    ...(models.length ? [{ id: 'model', label: '模型', category: 'model' as const, scope: 'session' as const, source: 'catalog' as const, options: models }] : []),
+    ...(presets.length ? [{ id: 'mode', label: '权限模式', scope: 'launch' as const, category: 'permission' as const, source: 'catalog' as const, sticky: true, requiresConfirm: presets.some((p) => p.risky), warning: DSH_STICKY_WARNING, options: presets }] : []),
+  ]
 }
 
-async function probeDshControls(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(7000)): Promise<Control[]> {
-  const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: cwd || homedir(), signal })
-  const res = await probeCli(resolved.command, [...(resolved.args ?? []), 'acp', '--dump-default-config'], resolved.env, signal, cwd || homedir())
-  return buildDshCatalogControls(res.exit === 0 ? `${res.out}\n${res.err}` : '', installed)
+function copyMinimalDshConfig(realHome: string, tempHome: string): boolean {
+  let copied = false
+  const copySafe = (src: string, dst: string) => {
+    try {
+      const st = lstatSync(src)
+      if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_DSH_CONFIG_FILE_BYTES) return
+      mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); copied = true
+    } catch {}
+  }
+  for (const n of ['.credentials.yaml', 'config.yaml', 'config.yml']) copySafe(join(realHome, n), join(tempHome, n))
+  const copyProfiles = (srcDir: string, dstDir: string, depth: number) => {
+    if (depth > 3) return
+    try {
+      if (!lstatSync(srcDir).isDirectory() || lstatSync(srcDir).isSymbolicLink()) return
+      for (const e of readdirSync(srcDir, { withFileTypes: true })) {
+        if (e.isSymbolicLink() || e.name === 'sessions' || e.name === 'storages') continue
+        const s = join(srcDir, e.name), d = join(dstDir, e.name)
+        if (e.isDirectory()) copyProfiles(s, d, depth + 1)
+        else if (e.isFile() && /\.(?:ya?ml|json)$/i.test(e.name)) copySafe(s, d)
+      }
+    } catch {}
+  }
+  copyProfiles(join(realHome, 'profiles'), join(tempHome, 'profiles'), 0)
+  return copied
 }
+
+async function probeDshAcpInIsolatedHome(resolved: NativeConfig, realHome: string, signal: AbortSignal): Promise<{ controls: Control[]; provisional: boolean; error?: string }> {
+  const tempHome = mkdtempSync(join(tmpdir(), 'tycho-dsh-probe-'))
+  let child: ReturnType<typeof pipe> | undefined
+  try {
+    const copied = copyMinimalDshConfig(realHome, tempHome)
+    const hasEnv = Boolean((resolved.env === undefined ? process.env.DEEPSEEK_API_KEY : resolved.env.DEEPSEEK_API_KEY)?.trim() || resolved.env?.OPENAI_BASE_URL || resolved.env?.DEEPSEEK_BASE_URL || resolved.env?.ANTHROPIC_BASE_URL)
+    const pending = new Map<number, { resolve: (r: Row) => void; reject: (e: Error) => void }>()
+    let seq = 0
+    child = pipe({ command: resolved.command, env: { ...process.env, ...(resolved.env ?? {}), DSH_HOME: tempHome }, cwd: tempHome, signal }, [...(resolved.args ?? []), 'acp'], (msg) => {
+      if (!msg.method && msg.id != null) {
+        const req = pending.get(msg.id); if (!req) return; pending.delete(msg.id)
+        if (msg.error) req.reject(Error(String(msg.error.message ?? msg.error.code)))
+        else req.resolve(msg.result ?? {})
+      }
+    })
+    child.done.then((err) => { for (const req of pending.values()) req.reject(err) })
+    const rpc = (method: string, params: Row, ms = 6000) => {
+      const id = ++seq, w = Promise.withResolvers<Row>(), t = setTimeout(() => w.reject(Error(`${method} timeout`)), ms)
+      pending.set(id, w)
+      try { child!.write({ jsonrpc: '2.0', id, method, params }) } catch (e) { w.reject(e instanceof Error ? e : Error(String(e))) }
+      return w.promise.finally(() => { clearTimeout(t); pending.delete(id) })
+    }
+    const init = await rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'tycho', version: '3' }, clientCapabilities: {} }, 5000)
+    const session = await rpc('session/new', { cwd: tempHome, mcpServers: [] }, 6000)
+    if (typeof session.sessionId === 'string' && (init.agentCapabilities?.sessionCapabilities?.close || init.agentCapabilities?.session_capabilities?.close)) {
+      await rpc('session/close', { sessionId: session.sessionId }, 1500).catch(() => {})
+    }
+    const rawOptions = Array.isArray(session.configOptions) ? parseConfigOptions(session.configOptions) : []
+    const effortCtrl = rawOptions.find((c) => c.id === 'effort')
+    const controls: Control[] = rawOptions.filter((c) => c.options.length > 0).map(({ current, actual: _a, ...rest }) => ({
+      ...rest,
+      source: 'catalog' as const,
+      ...(rest.id === 'model' && effortCtrl?.options.length
+        ? { options: rest.options.map((o) => (rest.options.length === 1 || o.id === current ? { ...o, meta: { ...(o.meta ?? {}), efforts: effortCtrl.options } } : o)) }
+        : {}),
+    }))
+    return { controls, provisional: !copied && !hasEnv }
+  } catch (err) {
+    return { controls: [], provisional: true, error: err instanceof Error ? err.message.slice(0, 200) : 'DSH ACP 探测失败' }
+  } finally {
+    await child?.close().catch(() => {})
+    try { rmSync(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) } catch {}
+  }
+}
+
+async function probeDshControlsDetailed(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)): Promise<{ controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }> {
+  const realHome = resolveDshHome(installed.env), resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: cwd || homedir(), signal })
+  const [dumpRes, acpRes] = await Promise.all([
+    probeCli(resolved.command, [...(resolved.args ?? []), 'acp', '--dump-default-config'], resolved.env, signal, cwd || homedir()),
+    probeDshAcpInIsolatedHome(resolved, realHome, signal),
+  ])
+  const dumpControls = buildDshCatalogControls(dumpRes.exit === 0 ? `${dumpRes.out}\n${dumpRes.err}` : '', installed), modeCtrl = dumpControls.find((c) => c.id === 'mode')
+  if (acpRes.controls.some((c) => c.id === 'model' && c.options.length > 0)) {
+    return { controls: [...acpRes.controls.filter((c) => c.id !== 'mode'), ...(modeCtrl ? [modeCtrl] : [])], probeStatus: acpRes.provisional && !installed.gateway ? 'provisional' : 'ok' }
+  }
+  return dumpControls.length ? { controls: dumpControls, probeStatus: 'provisional' } : { controls: [], probeStatus: 'failed', probeError: acpRes.error || 'DSH 选项探测失败' }
+}
+
+const probeDshControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)) =>
+  (await probeDshControlsDetailed(installed, cwd, signal)).controls
 
 const safeResetPreset = (presets: Option[]) =>
   presets.find((p) => p.id === 'workspace-write')?.id ?? presets.find((p) => p.id === 'read-only')?.id ?? presets.find((p) => !p.risky)?.id
@@ -154,7 +291,7 @@ export const dsh: Open = async (initial, emit) => {
   const dshHome = resolveDshHome(cfg.env)
 
   let thread = cfg.thread, handoff: AbortController | undefined, panel: Control[] = []
-  let stickyMode = thread ? readPersistedDshPermission(dshHome, thread) : undefined
+  let stickyMode = thread ? readPersistedDshPermission(dshHome, thread, cfg.cwd) : undefined
 
   const show = (current = stickyMode) => {
     const options = panel.filter((c) => c.id !== 'mode')
@@ -169,7 +306,7 @@ export const dsh: Open = async (initial, emit) => {
   }
 
   const connect = () => openACP({ ...cfg, thread, settings: {} }, (e) => {
-    if (e.type === 'thread') { thread = e.thread; if (!stickyMode && thread) stickyMode = readPersistedDshPermission(dshHome, thread) }
+    if (e.type === 'thread') { thread = e.thread; if (!stickyMode && thread) stickyMode = readPersistedDshPermission(dshHome, thread, cfg.cwd) }
     if (e.type === 'controls') { panel = e.controls ?? []; show(); return }
     emit(e)
   }, [], () => ({ args }), { normalizeUsage: normalizeAcpUsage })
@@ -182,7 +319,8 @@ export const dsh: Open = async (initial, emit) => {
       const isReadOnly = readOnly === 'true' || readOnly === '1'
       let resolvedMode: string | undefined = rawMode
       if (isReadOnly) {
-        resolvedMode = presets.find((p) => p.id === 'read-only')?.id ?? safeResetPreset(presets)
+        resolvedMode = presets.find((p) => p.id === 'read-only')?.id
+        if (!resolvedMode) throw Error('当前 DSH 未配置只读权限预设，拒绝降级为可写模式')
       } else if (resetPermission === 'true' || resetPermission === '1' || (rawMode && SAFE_RESET_ALIASES.has(rawMode))) {
         resolvedMode = safeResetPreset(presets)
         if (!resolvedMode) throw Error('当前 DSH 未配置可重置的安全权限预设')
@@ -198,7 +336,7 @@ export const dsh: Open = async (initial, emit) => {
         if (active) { await active.close(); active = undefined }
         await headless(cfg, (e) => { if (e.type === 'start') { stickyMode = targetMode; show(stickyMode) } emit(e) },
           sessionId, input, targetMode, handoff.signal, { approvalPolicy: isRiskyPreset(targetMode) ? undefined : 'ask' })
-        stickyMode = readPersistedDshPermission(dshHome, sessionId) ?? targetMode
+        stickyMode = readPersistedDshPermission(dshHome, sessionId, cfg.cwd) ?? targetMode
         show(stickyMode)
       } finally { handoff = undefined }
     },
@@ -233,35 +371,73 @@ function inspectDshCredentials(env: NodeJS.ProcessEnv | undefined): Partial<Disc
   } catch { return {} }
 }
 
-function listLocalDshSessions(dshHome: string, limit: number): ThreadSummary[] {
+function extractDshText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() || undefined
+  if (Array.isArray(value)) {
+    return value.filter((p) => p?.type === 'text' && typeof p.text === 'string' && p.text).map((p) => p.text as string).join('\n\n').trim() || undefined
+  }
+  return value && typeof value === 'object' ? extractDshText((value as Row).content ?? (value as Row).text) : undefined
+}
+
+function parseDshTurns(rows: Row[]): { title?: string; turns: ThreadPreviewTurn[]; preset?: string } {
+  const turns: ThreadPreviewTurn[] = []
+  let title: string | undefined, idx = 0
+  for (const row of rows) {
+    if (row.type === 'session/title' && typeof row.data?.title === 'string' && row.data.title.trim()) { title = row.data.title.trim(); continue }
+    const at = typeof row.time === 'number' && Number.isFinite(row.time) ? Math.round(row.time) : undefined
+    if (row.type === 'user/message' || row.type === 'message/user' || row.data?.role === 'user') {
+      const kind = row.data?.source && typeof row.data.source === 'object' ? row.data.source.kind : undefined
+      if (typeof kind === 'string' && kind !== 'user') continue
+      const text = extractDshText(row.data?.content ?? row.data?.text)
+      if (!text || (!kind && DSH_SYSTEM_REMINDER_RE.test(text))) continue
+      turns.push({ id: typeof row.data?.id === 'string' ? row.data.id : `u-${++idx}`, role: 'user', text, ...(at !== undefined ? { at } : {}) })
+    } else if (row.type === 'assistant/message' || row.type === 'message/assistant' || row.data?.role === 'assistant') {
+      const text = extractDshText(row.data?.message ?? row.data?.content ?? row.data?.text)
+      if (!text) continue
+      const msgId = typeof row.data?.message?.id === 'string' ? row.data.message.id : undefined
+      turns.push({ id: msgId ?? `a-${++idx}`, role: 'assistant', text, state: 'completed', ...(at !== undefined ? { at } : {}) })
+    }
+  }
+  return { title: title ?? turns.find((t) => t.role === 'user')?.text.split(/\r?\n/)[0]?.trim().slice(0, 120), turns, preset: computeEffectiveDshPermission(rows) }
+}
+
+function listLocalDshSessions(dshHome: string, cwd: string | undefined, limit: number): ThreadSummary[] {
   const dir = join(dshHome, 'sessions')
   if (!existsSync(dir)) return []
-  const items: ThreadSummary[] = []
+  const candidates: Array<{ id: string; file: string; mtimeMs: number }> = []
+  const pickFile = (folder: string) => DSH_SESSION_FILENAMES.map((n) => join(folder, n)).find((f) => existsSync(f))
+  const add = (id: string, file: string | undefined) => { if (!file) return; try { const st = lstatSync(file); if (st.isFile()) candidates.push({ id, file, mtimeMs: st.mtimeMs }) } catch {} }
   try {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const file = join(dir, entry.name, 'session.v4.jsonl.zstd')
-      if (entry.isDirectory() && existsSync(file)) items.push({ id: entry.name, updatedAt: Math.round(statSync(file).mtimeMs), source: 'dsh-local' })
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue
+      const l1 = pickFile(join(dir, e.name))
+      if (l1) { add(e.name, l1); continue }
+      for (const sub of readdirSync(join(dir, e.name), { withFileTypes: true })) {
+        if (sub.isDirectory()) add(sub.name, pickFile(join(dir, e.name, sub.name)))
+      }
     }
   } catch { return [] }
-  return items.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, limit)
+  const items: ThreadSummary[] = [], seen = new Set<string>()
+  for (const c of candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+    if (items.length >= limit) break
+    if (seen.has(c.id)) continue
+    const session = readDshSessionFile(c.file, c.id, cwd, true)
+    if (!session) continue
+    const parsed = parseDshTurns(session.rows)
+    seen.add(c.id)
+    items.push({ id: session.id ?? c.id, cwd: session.cwd, title: parsed.title, createdAt: session.createdAt, updatedAt: Math.round(c.mtimeMs), turnCount: parsed.turns.length, source: 'dsh-local' })
+  }
+  return items
 }
 
 function previewLocalDshSession(dshHome: string, threadId: string, cwd: string | undefined, limit: number): ThreadPreview | null {
-  const rows = readPersistedDshEvents(dshHome, threadId)
-  if (!rows) return null
-  const turns: ThreadPreviewTurn[] = []
-  let preset: string | undefined, idx = 0
-  for (const row of rows) {
-    if (row.type === 'permission/preset' && typeof row.data?.preset === 'string') preset = row.data.preset
-    const text = typeof row.data?.text === 'string' ? row.data.text : typeof row.data?.content === 'string' ? row.data.content : undefined
-    if (!text) continue
-    if (row.type === 'user/message' || row.type === 'message/user' || row.data?.role === 'user') turns.push({ id: `u-${++idx}`, role: 'user', text })
-    else if (row.type === 'assistant/message' || row.type === 'message/assistant' || row.data?.role === 'assistant') turns.push({ id: `a-${++idx}`, role: 'assistant', text, state: 'completed' })
-  }
+  const session = loadDshSession(dshHome, threadId, cwd)
+  if (!session) return null
+  const { title, turns, preset } = parseDshTurns(session.rows)
   const controls: Control[] | undefined = preset
     ? [{ id: 'mode', label: '权限模式', scope: 'launch', category: 'permission', source: 'cli', sticky: true, warning: DSH_STICKY_WARNING, current: preset, actual: preset, options: [{ id: preset, label: preset, ...(isRiskyPreset(preset) ? { risky: true } : {}) }] }]
     : undefined
-  return { id: threadId, cwd, title: turns.find((t) => t.role === 'user')?.text.slice(0, 120), turns: turns.slice(-Math.max(1, limit)), totalTurns: turns.length, ...(controls ? { controls } : {}) }
+  return { id: session.id ?? threadId, cwd: session.cwd ?? cwd, title, turns: turns.slice(-Math.max(1, limit)), totalTurns: turns.length, ...(controls ? { controls } : {}) }
 }
 
 export const dshAdapter: HarnessAdapter = {
@@ -297,14 +473,21 @@ export const dshAdapter: HarnessAdapter = {
     return probeDshControls(installed, cwd)
   },
   async discover(installed): Promise<DiscoverResult> {
-    const signal = AbortSignal.timeout(7000)
-    const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: homedir(), signal })
+    const signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)
+    const probeCwd = probeCwdOf(installed)
+    const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: probeCwd || homedir(), signal })
     const ver = await probeCli(resolved.command, [...(resolved.args ?? []), '--version'], resolved.env, signal)
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
     const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn: false }
     if (!result.available) { if (ver.err.trim()) result.note = ver.err.trim().slice(-240); return result }
-    const controls = await probeDshControls(installed, undefined, signal).catch(() => [])
-    if (controls.length) result.controls = controls
+    const probed = await probeDshControlsDetailed(installed, probeCwd, signal).catch((err) => ({
+      controls: [] as Control[],
+      probeStatus: 'failed' as const,
+      probeError: err instanceof Error ? err.message.slice(0, 200) : 'DSH 选项探测失败',
+    }))
+    if (probed.controls.length) result.controls = probed.controls
+    if (probed.probeStatus) result.probeStatus = probed.probeStatus
+    if (probed.probeError) result.probeError = probed.probeError
     if (installed.gateway) return { ...result, account: installed.gateway.id ?? installed.gateway.origin }
     return { ...result, ...inspectDshCredentials(installed.env) }
   },
@@ -312,7 +495,7 @@ export const dshAdapter: HarnessAdapter = {
     const resolved = dshCommand({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || homedir(), signal: AbortSignal.timeout(8000) })
     const prefix = resolved.args ?? []
     const acpList = await listAcpSessions({ ...installed, command: resolved.command, args: resolved.args, env: resolved.env }, prefix.includes('acp') ? prefix : [...prefix, 'acp'], cwd, limit, 'dsh-acp')
-    return acpList.length ? acpList : listLocalDshSessions(resolveDshHome(installed.env), limit)
+    return acpList.length ? acpList : listLocalDshSessions(resolveDshHome(installed.env), cwd, limit)
   },
   async previewThread(installed, threadId, cwd, limit = 20): Promise<ThreadPreview | null> {
     const local = previewLocalDshSession(resolveDshHome(installed.env), threadId, cwd, limit)

@@ -39,7 +39,7 @@ async function setup() {
   return { r, cwd, project, mcp }
 }
 
-test('catalog exposes 54 Core config actions across 10 domains + all 17 security Action Cards', async (t) => {
+test('catalog exposes 54 Core config actions across 10 domains + all 15 active security Action Cards', async (t) => {
   const { r, mcp } = await setup()
   t.after(() => r.close())
 
@@ -49,7 +49,7 @@ test('catalog exposes 54 Core config actions across 10 domains + all 17 security
 
   assert.equal(proposals.length, Object.keys(CORE_ACTIONS).length)
   assert.ok(proposals.length >= 50, `expected >= 50 core actions, got ${proposals.length}`)
-  assert.equal(cards.length, 17)
+  assert.equal(cards.length, 15)
   assert.deepEqual(
     cards.map((c: any) => c.kind).sort(),
     [...ACTION_CARD_KINDS].sort(),
@@ -322,9 +322,9 @@ test('Action Cards lifecycle (open -> in_progress -> complete/cancel/expire) wit
   const { r, project, mcp } = await setup()
   t.after(() => r.close())
 
-  // 1. All 17 kinds exposed via GET /api/action-cards
+  // 1. All 15 active kinds exposed via GET /api/action-cards
   const initial = await r.api('action-cards')
-  assert.equal(initial.kinds.length, 17)
+  assert.equal(initial.kinds.length, 15)
   assert.equal(initial.items.length, 0)
 
   // 2. MCP request_action_card scrubs secrets from reason & strips secret keys from params

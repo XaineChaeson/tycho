@@ -1,14 +1,21 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2024",
     "module": "NodeNext",
-    "strict": true,
-    "allowImportingTsExtensions": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "lib": ["ES2024", "DOM", "DOM.Iterable"],
-    "types": ["node"],
-    "verbatimModuleSyntax": true
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2024"],
+    "types": ["node"]
   },
+  "include": [
+    "src/cli/**/*.ts",
+    "src/contracts/**/*.ts",
+    "src/drivers/**/*.ts",
+    "src/host/**/*.ts",
+    "src/migration/**/*.ts",
+    "src/modules/**/*.ts",
+    "src/node/**/*.ts",
+    "src/store/**/*.ts",
+    "src/util/**/*.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

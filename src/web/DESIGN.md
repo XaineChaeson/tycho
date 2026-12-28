@@ -270,7 +270,7 @@ Tycho 3.0 is a calm, instrument-grade personal AI workspace and multi-machine op
 - **Surface Modes:**
   - **`Operate` (Primary):** Navigation rail, topbar, Overview, Inbox, Work, Schedules, Accounts & Machines, Connections, Files, Project Settings, System, and Desktop Launcher. Precision, predictable control alignment, density, and earned familiarity lead.
   - **`Read` (Embedded):** Chat assistant markdown turns, LaTeX math, Mermaid diagrams, and Git Wiki document viewer. Calm reading canvas, `15px / 1.72` leading, and `65–75ch` (`--measure-read: 72ch`) line measure lead.
-- **Implementation Architecture:** Zero-framework Vanilla TypeScript + `esbuild`, with [`src/web/tokens.css`](./tokens.css) as the single stack-agnostic `:root` CSS Custom Property source of truth shared across Web (`src/web/style.css`, `src/web/modules/*.css`) and mirrored into Tauri Desktop (`desktop/launcher/index.html` and the injected update banner in `desktop/src-tauri/src/lib.rs`).
+- **Implementation Architecture:** React 19 + TypeScript 7 (`strict`) + **`@base-ui/react`** (single overlay family) + **Tailwind CSS v4** (Preflight disabled, programmatic `@tailwindcss/node` + `@tailwindcss/oxide` via `esbuild`) + `lucide-react` + lazy `@tanstack/react-table` + `useSyncExternalStore` (SSE) + `@tanstack/react-query` (HTTP resources). [`src/web/tokens.css`](./tokens.css) remains the single stack-agnostic `:root` CSS Custom Property source of truth, bound into Tailwind v4 via `@theme inline` in [`src/web/app.css`](./app.css) and mirrored into Tauri Desktop (`desktop/launcher/index.html` and the injected update banner in `desktop/src-tauri/src/lib.rs`).
 - **Confirmed Anti-References:** No generic SaaS purple-blue gradients, no pure-black (`#000000`) dark mode, no unbundled ghost `Inter`, no nested card-in-card borders, no one-sided colored accent stripes on rounded cards, no glassmorphism blur on solid backgrounds, no emoji standing in for UI icons, and no arbitrary off-scale pixel values.
 
 **Key Characteristics:**
@@ -417,11 +417,12 @@ Tycho declares **one unambiguous depth grammar** (Fluent 2):
 | --- | ---: | --- |
 | `--z-base` | `0` | Normal document flow |
 | `--z-sticky` | `10` | Sticky table/section headers |
-| `--z-drawer-backdrop` | `20` | Mobile navigation scrim (`#shade`) |
-| `--z-drawer` | `30` | Mobile slide-over `#sidebar` |
-| `--z-popover` | `40` | Floating menus & popovers (paired with Top Layer `popover`) |
-| `--z-modal` | `50` | Dialogs & lightboxes (native `<dialog>` Top Layer) |
-| `--z-toast` | `60` | `#notices` and modal-scoped `.dialog-notices` toast stacks |
+| `--z-update` | `15` | Tauri Desktop injected `#tycho-desktop-update-bar` (strictly below drawers, popovers, modals & toasts) |
+| `--z-drawer-backdrop` | `20` | Mobile navigation scrim |
+| `--z-drawer` | `30` | Mobile slide-over navigation drawer (`#sidebar`) |
+| `--z-popover` | `40` | Floating menus, comboboxes & popovers (`@base-ui/react` Portal) |
+| `--z-modal` | `50` | Dialogs, Slide-Over Sheets, AlertDialogs, `⌘K` Command Palette & lightboxes |
+| `--z-toast` | `60` | Global & modal-accessible `@base-ui/react` Toast viewport |
 
 ### Motion Vocabulary
 
@@ -491,26 +492,42 @@ Every sibling control on a row shares an identical baseline height (eliminating 
 - **Operational Data Tables, Fleet Grids & Sticky Sub-Navigation (`.table-wrap > .data-table`, `.fleet-grid`, `.subnav-shell`):** Dense lists (sessions, bound desktops, backups, delivery logs, harness version matrix, usage, skills, project files) render inside `dataTable()` (`--surface-rail` sticky `<thead>`, `tabular-nums`, `40px` compact rows, `--surface-hover` row tint, keyboard-scrollable `.table-wrap`). Multi-machine views tile cards in `.fleet-grid` (`repeat(auto-fill, minmax(min(340px, 100%), 1fr))`), and multi-section admin pages use `.subnav-shell` (`--subnav-width: 200px` sticky left rail collapsing to a horizontal pill bar at `@container (max-width: 780px)`).
 - **Permanent Delete Guard (`deleteProjectModal`):** Irreversible project deletion fetches impact counts (`/api/project/delete-impact`), states clearly that local code folders and Git wikis are untouched, surfaces explicit opt-in checkboxes for subprojects (`includeSubprojects`) and active IM bindings/webhooks (`cascadeIm`), and requires exact project name entry before enabling `.btn.danger`.
 
-### UI Primitive Selection Matrix (L0 -> L2, 100% Token-Bound)
+### Phase 12 Approved Architecture, Navigation & Composer Contracts
 
-| Capability | Chosen Rung & Primitive | Token & Accessibility Binding |
+- **Single Overlay Family (`@base-ui/react`):** One overlay engine owns 100% of modals (`Dialog`), slide-over sheets (`Dialog` / `Drawer`), confirmations (`AlertDialog`), command palette (`Autocomplete` + `Dialog`), model/control pickers (`Combobox` / `Popover`), `Tabs`, `Switch`, `Tooltip`, and `Toast`. Competing overlay stacks (`cmdk`, `sonner`, `vaul`) are forbidden.
+  - `Escape` closes only the innermost active surface and restores focus to the initiating trigger.
+  - Modals enforce focus trapping and scroll lock; global shortcuts (`Ctrl/Cmd+K`) suspend while another overlay owns focus.
+  - Mutation errors inside a modal/sheet remain visible **inline inside that surface** (toasts are supplementary only).
+- **Unified Single `[Harness · Model · Effort ▾]` Composer Popover (User-Approved A1):** Desktop and mobile share one unified `[Harness · Model · Effort ▾]` trigger and popover alongside `[Location ▾]` and `[🛡 Permission ▾]`. Switching harness on `#t=new` updates draft state in place without creating an empty `"新对话"` topic; selecting a model or reasoning effort applies directly with zero `"应用选择"` footer; explicit `meta.efforts: []` hides effort choices cleanly; text-only effort labels avoid misleading speed/lightning icons; no global `Shift+Tab` cycling.
+- **Projects-Only Sidebar + Topbar Topic Switcher (User-Approved A2):** `#sidebar` stays strictly Projects-only (with authoritative static inflight activity dot from `State.activity.inflightTopicIds` and Inbox pending-approval count from `State.activity.pendingNativeRequests`). Switching recent topics inside a project lives in the **Topbar Topic Switcher** (`Project / Topic ▾`, showing 5 recent non-archived topics + New Chat + All History) paired with global `Ctrl/Cmd+K` Command Palette search.
+- **10-Destination Dedicated Global Settings Shell & 4-Section Project Settings:** Clicking `设置` enters a calm Dedicated Settings Shell (`← 返回工作区` + inline Settings search + grouped rail across 5 groups: **工作台与账号** [`general`, `accounts`, `usage`], **执行环境** [`nodes` + child `nodes/updates`], **集成与消息** [`channels` + child `channels/notifications`, `webhooks`], **知识与技能** [`skills`, `wiki`], **安全与系统** [`security`, `maintenance` + child `maintenance/receipts`]), preserving legacy hash redirects (`#machines`, `#connections`, `#system`, `#knowledge`). Project Settings uses a 4-section vertical sub-rail (`general`, `execution`, `collaboration`, `danger`).
+
+### UI Primitive Selection Matrix (100% Token-Bound)
+
+| Capability | Chosen Primitive | Token & Accessibility Binding |
 | --- | --- | --- |
-| Modals / Lightboxes | **L0** Native `<dialog>` + `.showModal()` | `--surface-overlay`, `--radius-xl`, `--shadow-lg`, `overscroll-behavior: contain` |
-| Accordions / Disclosures | **L0** Native `<details>` + `<summary>` | Custom Lucide chevron replacing mismatched OS triangles |
-| Responsive Sub-Containers | **L0** CSS `@container` (`inline-size`) | Adapts Companion Pane & module cards without viewport math |
-| Dates / Numbers | **L0** `Intl.DateTimeFormat` / `Intl.NumberFormat` | Paired with `font-variant-numeric: tabular-nums` |
-| Icons | **L2** `lucide` (`^1.96.0`, already installed) | Uniform stroke `1.75`, `aria-hidden="true"` inside labeled controls |
-| Overlay Positioning | **L2** `@floating-ui/dom` (installed in Stage 10A) | Collision-aware `flip`/`shift` + `autoUpdate` scroll tracking on native `[popover]` |
+| Modals, Sheets, Confirmations | **`@base-ui/react`** `Dialog`, `Drawer`, `AlertDialog` | `--surface-overlay`, `--radius-panel`, `--shadow-modal`, `--z-modal`, focus trap + restore |
+| Command Palette (`Ctrl/Cmd+K`) | **`@base-ui/react`** `Autocomplete` + `Dialog` | `--surface-overlay`, `--radius-panel`, `--z-modal`, suspended when nested overlay active |
+| Unified Model/Effort & Control Pickers | **`@base-ui/react`** `Combobox`, `Popover` | `--surface-overlay`, `--radius-panel`, `--shadow-popover`, `--z-popover`, collision-aware |
+| Tabs, Switches, Tooltips, Toasts | **`@base-ui/react`** `Tabs`, `Switch`, `Tooltip`, `Toast` | `--accent`, `--surface-selected`, `--z-toast`, single ARIA contract |
+| Complex Sortable/Filterable Grids | **`@tanstack/react-table`** (lazy chunk) | `--surface-rail` sticky `<thead>`, `tabular-nums`; simple lists stay semantic `<table>` |
+| Icons | **`lucide-react`** (named imports only) | Uniform stroke `1.75`, `aria-hidden="true"` inside labeled controls |
+| Dates / Numbers / Responsive | **L0** `Intl.*` + CSS `@container` (`inline-size`) | `font-variant-numeric: tabular-nums`; adapts Companion Pane without viewport math |
 
 ### Tauri Desktop Shell Parity Contract
 
 - **`desktop/launcher/index.html`:** Mirrors the exact Astronomical Slate-Cobalt Light/Dark hex values, `--radius-*`, `--space-*`, and `--shadow-*` tokens from `src/web/tokens.css` (removing the divergent `#284bd5` / `#10141d` palette).
-- **`desktop/src-tauri/src/lib.rs`:** Exposes `window.set_theme` through `window.__TYCHO_DESKTOP__` so toggling Auto/Light/Dark syncs the native Windows/macOS titlebar; themes `#tycho-desktop-update-bar` for both Light and Dark modes using the exact `tokens.css` palette instead of hardcoded dark Tailwind hexes.
+- **`desktop/src-tauri/src/lib.rs`:** Exposes `window.set_theme` through `window.__TYCHO_DESKTOP__` so toggling Auto/Light/Dark syncs the native Windows/macOS titlebar; themes `#tycho-desktop-update-bar` for both Light and Dark modes using the exact `tokens.css` palette and anchors its stacking at `z-index: var(--z-update, 15)` (never `2147483647`).
 
-### Stage 10B Test & Selector Preservation Contract
+### Phase 12 Semantic Test & Locator Contract (Supersedes Stage 10B Legacy DOM Selector Clauses)
 
-All refactoring MUST preserve every Playwright/CUA selector and exact `tr(...)` accessible label:
-`#login`, `input[name=password]`, `.admission-code`, `#sidebar`, `#top`, `#top .page-title`, `button[aria-label="展开侧栏"]`, `button[aria-label="收起侧栏"]`, `#view`, `.composer textarea`, `.composer input[type=file]`, `.control.permission`, `.control.location`, `.control.model`, `.timeline .attachment`, `.timeline .turn .markdown`, `.turn .process .step`, `.math-inline`, `.math-block .math-frac`, `.mermaid-card svg.mermaid-svg`, `.mermaid-card .mermaid-toggle`, `.expanded`, `.project-row[data-project-id] .more`, `.group-toggle`, `dialog[open]`, `dialog.setup-modal`, `dialog.file-window[open]`, `.heading h2`, `iframe.preview-pdf[sandbox=""]`, `#notices .toast`, `dialog[open] > .dialog-notices .toast`, `.wiki-view` (zero `<style>` tags), zero nested `.module-page .module-page`, `.wiki-history-info` non-overlapping with `回退此提交`, `.schedule-preview small`, `details.manage-block`, and exact `aria-label` selects (`跨机访问策略`, `查看改动的话题`, `目标机器`).
+> **Formal Supersession:** This section formally supersedes the Stage 10B legacy DOM selector contract (previously requiring brittle implementation-coupled selectors such as `.control.model select`, `details.manage-block`, `details.steps[open]`, `.popup`, and the obsolete empty `iframe.preview-pdf[sandbox=""]` rule).
+
+1. **Primary Verification via Semantic ARIA / Role Locators:** Automated Playwright and accessibility checks MUST locate interactive UI controls through user-facing semantics (`getByRole('button' | 'dialog' | 'alertdialog' | 'combobox' | 'listbox' | 'option' | 'tab' | 'tabpanel' | 'switch' | 'textbox', { name })`, `getByLabel(...)`, `aria-expanded`, `aria-selected`, `aria-current`) rather than internal CSS class names or `<details>`/`<select>` implementation details.
+2. **Preserved Low-Cost Structural Landmarks & Render Hooks:** Retain stable top-level landmarks (`#login`, `#sidebar`, `#top`, `#view`) and pure content-renderer hooks (`.math-inline`, `.math-block .math-frac`, `.mermaid-card`, `.mermaid-card svg.mermaid-svg`, `.mermaid-toggle`, `.expanded`). Use `data-testid` strictly for opaque entity IDs (e.g., project/topic/node row identity) when accessible names alone can collide.
+3. **Resolved Legacy Contradictions:**
+   - **Draft `#t=new` Environment Edits:** Changing Machine/CWD/Driver on `#t=new` updates draft state only and MUST NOT create an empty `"新对话"` topic until explicit thread bind or first Send.
+   - **Inline PDF Preview:** Keep Chromium/WebView2-compatible inline PDF preview backed by verified MIME detection and Host PDF CSP (`script-src 'none'; frame-ancestors 'self'`), rather than an empty `sandbox=""` attribute that breaks built-in PDF viewers.
 
 ---
 

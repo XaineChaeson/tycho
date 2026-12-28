@@ -22,7 +22,7 @@ import type {
 import { catalog, probeCodexControls, requests, turnOptions, type CatalogUpdater } from './codex-controls.ts'
 import { listRolloutThreads, readRolloutPreview, resolveCodexHome } from './codex-rollout.ts'
 import { connect, isActiveWriterError, type Client } from './codex-rpc.ts'
-import { resolveSpawn, type Row } from './stdio.ts'
+import { probeCwdOf, resolveSpawn, type Row } from './stdio.ts'
 
 const MAX_SHOWN_KEYS = 4000
 const MAX_TRACKED_TURNS = 500
@@ -811,46 +811,32 @@ export const codexAdapter: HarnessAdapter = {
   },
 
   async discover(installed): Promise<DiscoverResult> {
-    const canSignIn = Boolean(codexAdapter.signInArgs?.(installed))
+    const canSignIn = Boolean(codexAdapter.signInArgs?.(installed)), probeCwd = probeCwdOf(installed) || tmpdir()
     const { out, err, exit } = await probeCommand(installed, ['--version'], AbortSignal.timeout(7000))
     const version = exit === 0 ? /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(`${out}\n${err}`)?.[1] : undefined
     const result: DiscoverResult = { available: exit === 0, version, canSignIn }
-    if (!result.available) {
-      const note = err.trim().slice(-240)
-      if (note) result.note = note
-      return result
-    }
-    if (installed.gateway) {
-      const controls = await codexAdapter.probeControls!(installed).catch(() => [])
-      return { ...result, account: installed.gateway.id ?? installed.gateway.origin, ...(controls.length ? { controls } : {}) }
-    }
-    if (installed.args?.some((a) => !['acp', '--stdio', '--disable-telemetry'].includes(a))) {
-      const controls = await codexAdapter.probeControls!(installed).catch(() => [])
-      return controls.length ? { ...result, controls } : result
+    if (!result.available) { const note = err.trim().slice(-240); if (note) result.note = note; return result }
+    if (installed.gateway || installed.args?.some((a) => !['acp', '--stdio', '--disable-telemetry'].includes(a))) {
+      const controls = await codexAdapter.probeControls!(installed, probeCwd).catch(() => [])
+      return {
+        ...result,
+        ...(installed.gateway ? { account: installed.gateway.id ?? installed.gateway.origin } : {}),
+        ...(controls.length ? { controls, probeStatus: 'ok' as const } : { probeStatus: 'failed' as const, probeError: 'Codex 选项探测失败' }),
+      }
     }
     try {
-      await withRpc(installed, tmpdir(), 7000, async (rpc) => {
-        const [acctRes, controls] = await Promise.all([
-          rpc.call('account/read', { refreshToken: false }, 5000).catch(() => undefined),
-          probeCodexControls(rpc, tmpdir(), 4000).catch(() => []),
-        ])
+      await withRpc(installed, probeCwd, 7000, async (rpc) => {
+        const [acctRes, controls] = await Promise.all([rpc.call('account/read', { refreshToken: false }, 5000).catch(() => undefined), probeCodexControls(rpc, probeCwd, 4000).catch(() => [])])
         const account = acctRes?.account
-        if (account === null) {
-          result.login = false
-        } else if (account?.type === 'apiKey') {
-          result.login = true
-        } else if (account?.type === 'chatgpt') {
-          Object.assign(result, codexProfileFromEmail(account.email))
-          if (typeof account.planType === 'string' && account.planType) result.plan = account.planType
-        }
-        if (result.login) {
-          const limits = await rpc.call('account/rateLimits/read', {}, 3000).catch(() => undefined)
-          if (limits && typeof limits === 'object') result.usage = limits as Record<string, unknown>
-        }
-        if (controls.length) result.controls = controls
+        if (account === null) result.login = false
+        else if (account?.type === 'apiKey') result.login = true
+        else if (account?.type === 'chatgpt') { Object.assign(result, codexProfileFromEmail(account.email)); if (typeof account.planType === 'string' && account.planType) result.plan = account.planType }
+        if (result.login) { const limits = await rpc.call('account/rateLimits/read', {}, 3000).catch(() => undefined); if (limits && typeof limits === 'object') result.usage = limits as Record<string, unknown> }
+        if (controls.length) { result.controls = controls; result.probeStatus = 'ok' }
+        else { result.probeStatus = 'failed'; result.probeError = 'Codex 未返回可用选项' }
       })
-    } catch {
-      // A failed RPC probe does not invalidate binary availability.
+    } catch (err) {
+      result.probeStatus = 'failed'; result.probeError = err instanceof Error ? err.message.slice(0, 200) : 'Codex RPC 探测失败'
     }
     return result
   },

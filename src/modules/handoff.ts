@@ -713,7 +713,7 @@ export class Handoff {
   }
 
   getCheckpoint(topicId: string, opts: { requireChat?: boolean } = {}) {
-    const { topic } = this.resolveTopic(topicId, opts.requireChat ?? true)
+    const { topic } = this.resolveTopic(topicId, opts.requireChat ?? false)
     const meta = getValidCheckpoint(this.store, this.data, topic)
     return meta ? { exists: true as const, ...meta, checkpoint: meta } : { exists: false as const, topic: topic.id, checkpoint: null }
   }
@@ -795,7 +795,7 @@ export class Handoff {
     if (captureValid && saved) {
       snapshotId = saved.snapshot.id; sourceFilePath = saved.snapshot.filePath; sourceBytes = saved.snapshot.bytes
       fromCheckpoint = Boolean(saved.snapshot.fromCheckpoint); checkpointAt = saved.snapshot.checkpointAt
-    } else if (!this.hub.live.has(topic.node) && input.useCheckpoint !== false) {
+    } else if (input.useCheckpoint === true || (!this.hub.live.has(topic.node) && input.useCheckpoint !== false)) {
       const cp = getValidCheckpoint(this.store, this.data, topic)
       ensure(cp, '源机器离线且没有可用的已确认检查点', 409, 'CHECKPOINT_UNAVAILABLE')
       if (requestedId) ensure(cp.id === requestedId, '请先重新预览本次移交', 409, 'CAPTURE_EXPIRED')
@@ -858,8 +858,12 @@ export class Handoff {
               const reusePayload: PrepareSnapshot = {
                 ...snapshot, inPlace: 'reuse', targetPath: existingCopy.targetCwd, baseDigest: existingCopy.snapshotHash,
               }
-              result = await this.hub.query(node, 'prepare', JSON.stringify({ cwd, snapshot: reusePayload, id: snapshotId }))
-              reused = true
+              try {
+                result = await this.hub.query(node, 'prepare', JSON.stringify({ cwd, snapshot: reusePayload, id: snapshotId }))
+                reused = true
+              } catch (reuseErr) {
+                if (!(reuseErr instanceof Fault && reuseErr.code === 'TARGET_DIRTY')) throw reuseErr
+              }
             }
           }
         }
@@ -1103,8 +1107,8 @@ export const route: Route = async (req) => {
     cwd: required(body?.cwd),
     driver: required(body?.driver),
     login,
-    useCheckpoint: body?.useCheckpoint,
-    reuseCopy: body?.reuseCopy,
+    useCheckpoint: typeof body?.useCheckpoint === 'boolean' ? body.useCheckpoint : undefined,
+    reuseCopy: typeof body?.reuseCopy === 'boolean' ? body.reuseCopy : undefined,
     switchTopic: Boolean(body?.switchTopic),
   })
 }

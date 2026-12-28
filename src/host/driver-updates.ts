@@ -14,6 +14,7 @@ export type DriverUpdateJob = {
   adapter: string
   state: DriverUpdateJobState
   beforeVersion?: string
+  targetVersion?: string
   afterVersion?: string
   planKey?: string
   method?: string
@@ -182,6 +183,38 @@ export function isInPolicyWindow(policy: DriverUpdatePolicy, nowMs = Date.now())
     cur = (Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24) * 60 + Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
   }
   return start < end ? cur >= start && cur < end : cur >= start || cur < end
+}
+
+function verifyActiveUpgrade(
+  job: DriverUpdateJob,
+  receipt: DriverUpdateAttemptReceipt,
+  afterVersion: string | undefined,
+): string | undefined {
+  const before = job.beforeVersion
+  const target = job.targetVersion
+  const hasBefore = Boolean(parseSemver(before))
+  const hasTarget = Boolean(parseSemver(target))
+  const hasAfter = Boolean(parseSemver(afterVersion))
+  const behindTarget = hasBefore && hasTarget && isVersionBehind(before, target)
+  const upgraded = hasBefore && hasAfter && compareSemver(afterVersion, before) > 0
+  const reachedTarget = hasTarget && hasAfter && compareSemver(afterVersion, target) >= 0
+
+  if (receipt.fallbackUsed && !upgraded && !reachedTarget) {
+    return `升级安装到了备用目录 (${receipt.fallbackUsed})，但当前生效二进制未升级${afterVersion ? `（仍为 ${afterVersion}）` : ''}，请检查执行路径配置`
+  }
+  if (behindTarget) {
+    if (!hasAfter) {
+      return `升级命令已退出，但重新探测当前生效二进制未返回新版本（升级前 ${before}，目标 ${target}），升级可能落到了未生效的影子路径`
+    }
+    if (!upgraded && !reachedTarget) {
+      return `升级命令已退出，但当前生效二进制仍为 ${afterVersion}（目标 ${target}），升级可能落到了未生效的影子路径`
+    }
+  } else if (hasBefore && hasAfter && compareSemver(afterVersion, before) < 0) {
+    return `升级后当前生效二进制版本异常回退（${before} -> ${afterVersion}）`
+  } else if (!hasBefore && hasTarget && !hasAfter) {
+    return `升级命令已退出，但未能确认当前生效二进制版本（目标 ${target}）`
+  }
+  return undefined
 }
 
 export class DriverUpdateManager {
@@ -437,6 +470,21 @@ export class DriverUpdateManager {
     this.timers.set(jobId, timer)
   }
 
+  private referenceVersionFor(adapterId: string): string | undefined {
+    const upstream = this.upstreamCache ?? this.hub.store.getMeta<Record<string, UpstreamEntry>>(UPSTREAM_NS, 'default') ?? {}
+    const meta = KNOWN_ADAPTERS.find((a) => a.id === adapterId)
+    const upVer = upstream[adapterId]?.version
+    let flVer: string | undefined
+    for (const node of this.hub.store.listMachines()) {
+      for (const drv of node.drivers) {
+        if (!drv.version || !parseSemver(drv.version) || provider(drv) !== adapterId) continue
+        if (!flVer || compareSemver(drv.version, flVer) > 0) flVer = drv.version
+      }
+    }
+    if (meta?.npmPackage && upVer && (!flVer || compareSemver(upVer, flVer) >= 0)) return upVer
+    return flVer ?? upVer
+  }
+
   private applyReceipt(job: DriverUpdateJob, receipt: DriverUpdateAttemptReceipt & { busy?: boolean }): boolean {
     const now = Date.now()
     job.updatedAt = now
@@ -451,13 +499,21 @@ export class DriverUpdateManager {
       return false
     }
     if (receipt.status === 'succeeded' || receipt.status === 'failed') {
-      job.state = receipt.status
       job.outputTail = receipt.outputTail
       job.finishedAt = receipt.finishedAt ?? now
       if (receipt.status === 'succeeded') {
-        job.afterVersion = receipt.afterVersion ?? job.afterVersion
-        job.error = undefined
+        const afterVersion = receipt.afterVersion ?? job.afterVersion
+        job.afterVersion = afterVersion
+        const verificationError = verifyActiveUpgrade(job, receipt, afterVersion)
+        if (verificationError) {
+          job.state = 'failed'
+          job.error = verificationError
+        } else {
+          job.state = 'succeeded'
+          job.error = undefined
+        }
       } else {
+        job.state = 'failed'
         job.error = receipt.error || '升级失败'
       }
       return true
@@ -564,14 +620,17 @@ export class DriverUpdateManager {
       if (existingActive) { started.push(existingActive); continue }
 
       const now = Date.now()
+      const adapterId = provider(drv)
+      const targetVersion = this.referenceVersionFor(adapterId)
       const job: DriverUpdateJob = {
         id: uid(),
         attemptId: uid(),
         node: nodeId,
         driver: driverId,
-        adapter: provider(drv),
+        adapter: adapterId,
         state: 'waiting_idle',
         beforeVersion: drv.version,
+        ...(targetVersion ? { targetVersion } : {}),
         planKey: drv.updatePlan?.key,
         method: drv.updatePlan?.method,
         startedAt: now,

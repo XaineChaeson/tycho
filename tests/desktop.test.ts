@@ -1,8 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {join} from 'node:path'
 import {chromium} from 'playwright-core'
-import {buildWeb} from '../build.ts'
 import {rig} from './rig.ts'
 
 const executablePath=process.env.TYCHO_BROWSER
@@ -15,8 +13,7 @@ test('desktop: installable asset set, file gestures, shortcuts, re-observe and n
     return {async send(){throw Error('Unexpected send')},async close(){}}
   }}])
   t.after(()=>r.close())
-  r.host.config.assets=join(r.host.config.data,'public')
-  await buildWeb(r.host.config.assets)
+  assert.equal((await fetch(r.base+'/asset-manifest.json')).status,404)
   const topic=await r.create('测试设备','driver','existing')
   const browser=await chromium.launch({executablePath,headless:true})
   try{
@@ -31,7 +28,7 @@ test('desktop: installable asset set, file gestures, shortcuts, re-observe and n
     await password.fill(r.secret)
     await password.press('Enter')
     assert.deepEqual((await observe).postDataJSON(),{topic:topic.id})
-    const editor=p.locator('.composer textarea')
+    const editor=p.getByRole('textbox',{name:'消息'})
     await editor.fill('仅存于此窗口的草稿')
     const manifest=await p.evaluate(async()=>{
       await navigator.serviceWorker.ready
@@ -55,7 +52,7 @@ test('desktop: installable asset set, file gestures, shortcuts, re-observe and n
       e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,cancelable:true,bubbles:true}))
     })
     await wait('剪贴板.txt')
-    await p.locator('.timeline').evaluate(e=>{
+    await p.getByRole('log',{name:'对话记录'}).evaluate(e=>{
       const data=new DataTransfer()
       data.items.add(new File(['def'],'拖入.txt',{type:'text/plain'}))
       e.dispatchEvent(new DragEvent('drop',{dataTransfer:data,cancelable:true,bubbles:true}))

@@ -1,10 +1,10 @@
 import { stripVTControlCharacters } from 'node:util'
 import { ensure, required } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver, Open, Option, ThreadPreview, ThreadSummary, Usage } from '../contracts/native.ts'
+import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver, Open, Option, ProbeStatus, ThreadPreview, ThreadSummary, Usage } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
 import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, previewAcpSession, probeCli } from './acp.ts'
-import { help } from './stdio.ts'
+import { help, menuOrder, probeCwdOf } from './stdio.ts'
 
 export const AGY_TURBO_FLAG = '--dangerously-skip-permissions'
 export const AGY_TURBO_WARNING =
@@ -43,56 +43,127 @@ const resolveAcpArgs = (args: string[] | undefined): string[] => {
   return list.includes('acp') ? list : [...list, 'acp', '--stdio']
 }
 
+const AGY_PROBE_DEADLINE_MS = 15_000
+const AGY_SUBPROBE_TIMEOUT_MS = 12_000
+const KNOWN_EFFORT_SUFFIX_RE = /^(.+)-(off|none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/i
+const KNOWN_EFFORT_PAREN_RE = /\s*\((off|none|minimal|low|medium|high|xhigh|extra\s*high|max|ultra|persistent)\)\s*$/i
+const VALID_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/
+
+const normToken = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+export function parseAgyModels(output: string): { models: Option[]; efforts: Option[] } {
+  const rawRows: Array<{ id: string; label: string }> = [], seenRaw = new Set<string>()
+  for (const rawLine of stripVTControlCharacters(output.replace(/^\uFEFF/, '')).split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const cols = line.includes('\t') ? line.split('\t').map((c) => c.trim()) : /^([a-zA-Z0-9][a-zA-Z0-9._:/-]*)\s{2,}(.+)$/.exec(line)?.slice(1).map((c) => c.trim())
+    const id = cols?.[0] ?? '', label = cols?.[1] ?? ''
+    if (!id || !VALID_MODEL_ID_RE.test(id) || seenRaw.has(id)) continue
+    if ((id.toLowerCase() === 'id' || id.toLowerCase() === 'model') && /^(?:label|name|display\s*name)$/i.test(label)) continue
+    seenRaw.add(id); rawRows.push({ id, label: label || id })
+  }
+  type BaseEntry = { id: string; label: string; efforts: Map<string, Option>; hasKnownEffort: boolean; firstPos: number }
+  const bases = new Map<string, BaseEntry>(), deferred: Array<{ id: string; label: string; pos: number }> = []
+  const ensureBase = (id: string, label: string, hasKnownEffort: boolean, pos: number): BaseEntry => {
+    let e = bases.get(id)
+    if (!e) { e = { id, label, efforts: new Map(), hasKnownEffort, firstPos: pos }; bases.set(id, e) }
+    else if (hasKnownEffort) e.hasKnownEffort = true
+    return e
+  }
+  for (let i = 0; i < rawRows.length; i++) {
+    const { id, label } = rawRows[i]!, m = KNOWN_EFFORT_SUFFIX_RE.exec(id)
+    if (!m) { deferred.push({ id, label, pos: i }); continue }
+    const [, baseId, effortId] = m, paren = KNOWN_EFFORT_PAREN_RE.exec(label)
+    const entry = ensureBase(baseId!, (paren ? label.slice(0, paren.index).trim() : label) || baseId!, true, i)
+    if (!entry.efforts.has(effortId!)) entry.efforts.set(effortId!, { id: effortId!, label: paren?.[1]?.trim() || effortId! })
+  }
+  for (const row of deferred) {
+    const suf = /^(.+)-([a-zA-Z0-9_]+)$/.exec(row.id), paren = /\s*\(([^()]+)\)\s*$/.exec(row.label), existing = suf ? bases.get(suf[1]!) : undefined
+    if (existing?.hasKnownEffort && suf && paren && normToken(paren[1]!) === normToken(suf[2]!)) {
+      if (!existing.efforts.has(suf[2]!)) existing.efforts.set(suf[2]!, { id: suf[2]!, label: paren[1]!.trim() })
+    } else ensureBase(row.id, row.label, false, row.pos)
+  }
+  const allEfforts = new Map<string, Option>()
+  const models: Option[] = [...bases.values()].sort((a, b) => a.firstPos - b.firstPos).map((entry) => {
+    const efforts = menuOrder([...entry.efforts.values()])
+    for (const opt of efforts) if (!allEfforts.has(opt.id)) allEfforts.set(opt.id, opt)
+    return { id: entry.id, label: entry.label, meta: { efforts } }
+  })
+  return { models, efforts: menuOrder([...allEfforts.values()]) }
+}
+
+export function parseAgyUsageQuota(stdout: string): Record<string, unknown> | undefined {
+  const clean = stripVTControlCharacters(stdout.replace(/^\uFEFF/, '')).trim()
+  if (!clean) return undefined
+  let parsed: any
+  try { parsed = JSON.parse(clean) } catch {
+    const s = clean.indexOf('{'), e = clean.lastIndexOf('}')
+    if (s < 0 || e <= s) return undefined
+    try { parsed = JSON.parse(clean.slice(s, e + 1)) } catch { return undefined }
+  }
+  const groups = parsed?.command?.data?.groups
+  if (!Array.isArray(groups) || !groups.length) return undefined
+  const rateLimitsByLimitId: Record<string, Record<string, unknown>> = {}
+  groups.forEach((grp: any, gi: number) => {
+    if (!grp || typeof grp !== 'object' || !Array.isArray(grp.buckets)) return
+    const limitName = typeof grp.name === 'string' && grp.name.trim() ? grp.name.trim() : `Group ${gi + 1}`
+    const limitId = limitName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `agy-${gi}`
+    const entry: Record<string, unknown> = { limitId, limitName }
+    for (const b of grp.buckets) {
+      if (!b || typeof b !== 'object' || typeof b.remaining_fraction !== 'number' || !Number.isFinite(b.remaining_fraction)) continue
+      const remainingPercent = Math.round(Math.max(0, Math.min(1, b.remaining_fraction)) * 100)
+      const win = typeof b.window === 'string' ? b.window.toLowerCase() : ''
+      const windowDurationMins = win === '5h' ? 300 : win === 'weekly' ? 10080 : undefined
+      const slot = { ...(windowDurationMins !== undefined ? { windowDurationMins } : {}), remainingPercent, usedPercent: 100 - remainingPercent, ...(typeof b.reset_time === 'string' && b.reset_time ? { resetsAt: b.reset_time } : {}) }
+      if (win === '5h' || (!entry.primary && win !== 'weekly')) entry.primary = slot
+      else if (win === 'weekly' || !entry.secondary) entry.secondary = slot
+    }
+    if (entry.primary || entry.secondary) rateLimitsByLimitId[limitId] = entry
+  })
+  return Object.keys(rateLimitsByLimitId).length ? { rateLimitsByLimitId } : undefined
+}
+
 function parseAgyModeOptions(helpText: string): Option[] {
   const match = /^\s*--mode\b[^\n]*\(([^)\n]+)\)/m.exec(helpText)
   if (!match || !/[,|]/.test(match[1]!)) return []
-  return match[1]!
-    .replace(/^choices:/i, '')
-    .split(/[,|]/)
-    .map((s) => s.trim().replaceAll('"', ''))
-    .filter((s) => /^[a-zA-Z][\w-]*$/.test(s))
-    .map((id) => ({ id, label: id }))
+  return match[1]!.replace(/^choices:/i, '').split(/[,|]/).map((s) => s.trim().replaceAll('"', '')).filter((s) => /^[a-zA-Z][\w-]*$/.test(s)).map((id) => ({ id, label: id }))
 }
 
-function buildAgyCatalogControls(mainHelp: string, acpHelp: string): Control[] {
+export function buildAgyCatalogControls(mainHelp: string, acpHelp: string, modelsOut = ''): Control[] {
+  const controls: Control[] = [], parsed = modelsOut ? parseAgyModels(modelsOut) : { models: [], efforts: [] }
+  if (parsed.models.length) controls.push({ id: 'model', label: '模型', category: 'model', scope: 'session', source: 'catalog', options: parsed.models })
+  if (parsed.efforts.length) controls.push({ id: 'effort', label: '推理强度', category: 'effort', scope: 'session', source: 'catalog', options: parsed.efforts })
   const supportsTurbo = /^\s*--dangerously-skip-permissions(?:\s|$)/m.test(acpHelp)
-  const seen = new Set<string>()
-  const options: Option[] = []
-  for (const opt of [...parseAgyModeOptions(acpHelp), ...parseAgyModeOptions(mainHelp)]) {
-    if (seen.has(opt.id)) continue
-    seen.add(opt.id)
-    options.push(opt)
-  }
-  if (supportsTurbo && !seen.has('turbo')) {
-    options.push({
-      id: 'turbo',
-      label: 'Turbo',
-      description: 'Antigravity 会跳过大多数权限确认，仅限单次显式确认开启，不会继承。',
-      risky: true,
-    })
-  }
-  if (!options.length) return []
-  return [{
-    id: 'mode',
-    label: '权限模式',
-    category: 'mode',
-    scope: options.some((o) => o.id !== 'turbo') ? 'session' : 'launch',
-    source: 'catalog',
-    ...(supportsTurbo ? { requiresConfirm: true, warning: AGY_TURBO_WARNING } : {}),
-    options,
-  }]
+  const supportsAcpDefault = /^\s*--stdio(?:\s|$)/m.test(acpHelp) || /^\s+acp\s+/m.test(mainHelp) || parsed.models.length > 0
+  const parsedModes = [...parseAgyModeOptions(acpHelp), ...parseAgyModeOptions(mainHelp)]
+  const seen = new Set<string>(), options: Option[] = []
+  if (supportsAcpDefault && (parsedModes.length > 0 || supportsTurbo)) { seen.add('default'); options.push({ id: 'default', label: 'Default' }) }
+  for (const opt of parsedModes) { if (!seen.has(opt.id)) { seen.add(opt.id); options.push(opt) } }
+  if (supportsTurbo && !seen.has('turbo')) options.push({ id: 'turbo', label: 'Turbo', description: 'Antigravity 会跳过大多数权限确认，仅限单次显式确认开启，不会继承。', risky: true })
+  if (options.length) controls.push({ id: 'mode', label: '权限模式', category: 'mode', scope: options.some((o) => o.id !== 'turbo') ? 'session' : 'launch', source: 'catalog', ...(supportsTurbo ? { requiresConfirm: true, warning: AGY_TURBO_WARNING } : {}), options })
+  return controls
 }
 
-async function probeAgyControls(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(7000)): Promise<Control[]> {
+const boundedSubSignal = (parent: AbortSignal, ms: number) => AbortSignal.any([parent, AbortSignal.timeout(ms)])
+
+async function probeAgyControlsDetailed(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(AGY_PROBE_DEADLINE_MS)): Promise<{ controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }> {
   const prefix = cliPrefix(installed.args)
-  const [mainRes, acpRes] = await Promise.all([
-    probeCli(installed.command, [...prefix, '--help'], installed.env, signal, cwd),
-    probeCli(installed.command, [...prefix, 'acp', '--help'], installed.env, signal, cwd),
+  const [mainRes, acpRes, modelsRes] = await Promise.all([
+    probeCli(installed.command, [...prefix, '--help'], installed.env, boundedSubSignal(signal, AGY_SUBPROBE_TIMEOUT_MS), cwd),
+    probeCli(installed.command, [...prefix, 'acp', '--help'], installed.env, boundedSubSignal(signal, AGY_SUBPROBE_TIMEOUT_MS), cwd),
+    probeCli(installed.command, [...prefix, 'models'], installed.env, boundedSubSignal(signal, AGY_SUBPROBE_TIMEOUT_MS), cwd),
   ])
   const mainHelp = mainRes.exit === 0 ? `${mainRes.out}\n${mainRes.err}` : ''
   const acpHelp = acpRes.exit === 0 ? `${acpRes.out}\n${acpRes.err}` : ''
-  return buildAgyCatalogControls(mainHelp, acpHelp)
+  const controls = buildAgyCatalogControls(mainHelp, acpHelp, modelsRes.exit === 0 ? modelsRes.out : '')
+  if (controls.some((c) => c.id === 'model' && c.options.length > 0)) return { controls, probeStatus: 'ok' }
+  if (modelsRes.exit !== 0) return { controls, probeStatus: 'failed', probeError: stripVTControlCharacters(modelsRes.err || modelsRes.out).trim().slice(-200) || 'agy models 探测失败' }
+  if (/^\s+models\s+/m.test(mainHelp)) return { controls, probeStatus: 'failed', probeError: 'agy models 未返回可解析的模型列表' }
+  return { controls }
 }
+
+const probeAgyControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(AGY_PROBE_DEADLINE_MS)) =>
+  (await probeAgyControlsDetailed(installed, cwd, signal)).controls
 
 export function normalizeAgyUsage(raw: unknown): Usage | undefined {
   if (raw && typeof raw === 'object') {
@@ -229,50 +300,40 @@ export const agyAdapter: HarnessAdapter = {
     return probeAgyControls(installed, cwd)
   },
   async discover(installed): Promise<DiscoverResult> {
-    const canSignIn = Boolean(agyAdapter.signInArgs?.(installed))
-    const signal = AbortSignal.timeout(7000)
-    const prefix = cliPrefix(installed.args)
-    const ver = await probeCli(installed.command, [...prefix, '--version'], installed.env, signal)
+    const canSignIn = Boolean(agyAdapter.signInArgs?.(installed)), probeCwd = probeCwdOf(installed), signal = AbortSignal.timeout(AGY_PROBE_DEADLINE_MS), prefix = cliPrefix(installed.args)
+    const ver = await probeCli(installed.command, [...prefix, '--version'], installed.env, boundedSubSignal(signal, 7000), probeCwd)
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
     const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn }
-    if (!result.available) {
-      if (ver.err.trim()) result.note = ver.err.trim().slice(-240)
-      return result
+    if (!result.available) { if (ver.err.trim()) result.note = ver.err.trim().slice(-240); return result }
+    const controlsPromise = probeAgyControlsDetailed(installed, probeCwd, signal).catch((err) => ({ controls: [] as Control[], probeStatus: 'failed' as const, probeError: err instanceof Error ? err.message.slice(0, 200) : 'agy 选项探测失败' }))
+    const applyControls = (p: { controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }) => {
+      if (p.controls.length) result.controls = p.controls
+      if (p.probeStatus) result.probeStatus = p.probeStatus
+      if (p.probeError) result.probeError = p.probeError
     }
-    const controlsPromise = probeAgyControls(installed, undefined, signal).catch(() => [])
-    if (installed.gateway) {
-      const controls = await controlsPromise
-      return { ...result, account: installed.gateway.id ?? installed.gateway.origin, ...(controls.length ? { controls } : {}) }
-    }
-    if (installed.args?.some((arg) => !['acp', '--stdio', '--disable-telemetry'].includes(arg))) {
-      const controls = await controlsPromise
-      return controls.length ? { ...result, controls } : result
-    }
-    if (!isAtLeast164(version)) {
-      const controls = await controlsPromise
-      return { ...result, note: '需要 agy >= 1.6.4 以探测账号状态', ...(controls.length ? { controls } : {}) }
-    }
-    const [status, controls] = await Promise.all([
-      probeCli(installed.command, [...prefix, 'login', '--status'], installed.env, signal),
+    if (installed.gateway) { applyControls(await controlsPromise); return { ...result, account: installed.gateway.id ?? installed.gateway.origin } }
+    if (installed.args?.some((arg) => !['acp', '--stdio', '--disable-telemetry'].includes(arg))) { applyControls(await controlsPromise); return result }
+    if (!isAtLeast164(version)) { applyControls(await controlsPromise); return { ...result, note: '需要 agy >= 1.6.4 以探测账号状态' } }
+    const [status, probed, usageRes] = await Promise.all([
+      probeCli(installed.command, [...prefix, 'login', '--status'], installed.env, boundedSubSignal(signal, 10_000), probeCwd),
       controlsPromise,
+      probeCli(installed.command, [...prefix, 'usage', '--json'], installed.env, boundedSubSignal(signal, 10_000), probeCwd).catch(() => null),
     ])
     Object.assign(result, parseAgyStatus([status.out, status.err].filter(Boolean).join('\n'), status.exit))
     if (result.login === false && status.err.trim()) result.note = stripVTControlCharacters(status.err).trim().slice(-200)
-    if (controls.length) result.controls = controls
+    if (result.login !== false && usageRes?.exit === 0) { const quota = parseAgyUsageQuota(usageRes.out); if (quota) result.usage = quota }
+    applyControls(probed)
     return result
   },
   async listThreads(installed, cwd, limit = 20): Promise<ThreadSummary[]> {
     const acpArgs = resolveAcpArgs(installed.args)
     if (cwd) {
-      const acpThreads = await listAcpSessions(installed, acpArgs, cwd, limit, 'agy-acp')
-      if (acpThreads.length) return acpThreads
+      return listAcpSessions(installed, acpArgs, cwd, limit, 'agy-acp')
     }
+    const acpThreads = await listAcpSessions(installed, acpArgs, undefined, limit, 'agy-acp')
+    if (acpThreads.length) return acpThreads
     const res = await probeCli(installed.command, [...cliPrefix(installed.args), 'conversations', 'list', '--sort', 'age', '--limit', String(Math.max(1, limit))], installed.env, AbortSignal.timeout(6000))
-    if (res.exit === 0) {
-      const parsed = parseAgyConversations(res.out, limit)
-      if (parsed.length || !cwd) return parsed
-    }
-    return listAcpSessions(installed, acpArgs, cwd, limit, 'agy-acp')
+    return res.exit === 0 ? parseAgyConversations(res.out, limit) : []
   },
   previewThread(installed, threadId, cwd, limit = 20): Promise<ThreadPreview | null> {
     return previewAcpSession(installed, resolveAcpArgs(installed.args), threadId, cwd, limit)

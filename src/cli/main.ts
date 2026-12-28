@@ -8,6 +8,7 @@ import { Fault, ensure, required } from '../contracts/errors.ts'
 import type { Control, DiscoverResult } from '../contracts/native.ts'
 import { TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
+import { withProbeCwd } from '../drivers/stdio.ts'
 import { AuthManager } from '../host/auth.ts'
 import { Hub } from '../host/hub.ts'
 import { beginDrain, checkDrainComplete, route as maintenance } from '../host/maintenance.ts'
@@ -124,6 +125,9 @@ function stripSessionControls(controls: Control[] | undefined): Control[] | unde
   return cleaned.length ? cleaned : undefined
 }
 
+const hasModelCatalog = (controls: Control[] | undefined): boolean =>
+  Boolean(controls?.some((c) => (c.category === 'model' || c.id === 'model') && c.options.length > 0))
+
 export async function prepareNodeDrivers(profiles: Profile[], defaultCwd?: string): Promise<Installed[]> {
   const drivers: Installed[] = profiles.map((profile) => {
     const adapter = getAdapter(profile.adapter)
@@ -131,14 +135,14 @@ export async function prepareNodeDrivers(profiles: Profile[], defaultCwd?: strin
     return accounts.configureGateway({ ...profile, open: adapter.open })
   })
   await Promise.all(drivers.map(async (driver) => {
-    const runtimeDriver = { ...driver, env: driver.env ? { ...process.env, ...driver.env } : undefined }
+    const runtimeDriver = withProbeCwd({ ...driver, env: driver.env ? { ...process.env, ...driver.env } : undefined }, defaultCwd)
     const discovered: DiscoverResult = await accounts.discover(runtimeDriver).catch((): DiscoverResult => ({ available: false }))
     Object.assign(driver, discovered)
     const adapter = getAdapter(driver.adapter)
     driver.canSignIn = discovered.canSignIn ?? Boolean(accounts.signInArgs(driver))
     let controls = stripSessionControls(discovered.controls)
-    if (!controls?.length && driver.available && adapter?.probeControls) {
-      controls = stripSessionControls(await adapter.probeControls(runtimeDriver, defaultCwd).catch(() => []))
+    if (driver.available && adapter?.probeControls && discovered.probeStatus === undefined && !hasModelCatalog(controls)) {
+      controls = stripSessionControls(await adapter.probeControls(runtimeDriver, defaultCwd).catch(() => [])) ?? controls
     }
     driver.controls = controls
     try {

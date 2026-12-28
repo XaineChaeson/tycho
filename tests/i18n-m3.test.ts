@@ -20,7 +20,7 @@ async function walkTs(dir: string): Promise<string[]> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) out.push(...(await walkTs(full)))
-    else if (entry.name.endsWith('.ts')) out.push(full)
+    else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full)
   }
   return out
 }
@@ -171,23 +171,21 @@ test(
     const click = async (name: string) => p.getByRole('button', { name, exact: true }).first().click()
     const wait = async (text: string) => p.getByText(text, { exact: true }).first().waitFor()
     const assertNoChinese = async (tabLabel: string) => {
-      const text = await p.locator('#shell').innerText()
-      const cleaned = text.replace(/“(?:我想换个项目|固定当前项目)”/g, '')
+      const text = await p.locator('body').innerText()
+      const cleaned = text.replace(/“(?:我想换个项目|固定当前项目)”/g, '').replace(tabLabel === 'Settings:General' ? /\b中文\b|中文/g : /$^/, '')
       const hit = cleaned.match(/[\u4e00-\u9fff]+/g)
       assert.equal(hit, null, `Untranslated Chinese found on tab "${tabLabel}": ${JSON.stringify(hit)}`)
     }
 
     await p.goto(url)
     await wait('Connect to Tycho')
-    await p.locator('input[name=password]').fill(secret)
+    await p.getByLabel('Connection key').fill(secret)
     await click('Connect')
     await wait('Alpha Project Renamed')
 
-    // Deterministic badge tones
-    const toneA = await p.locator('.project-hit', { hasText: 'Alpha Project Renamed' }).locator('.badge').getAttribute('data-tone')
+    const toneA = await p.getByTestId(`project-row-${alpha.id}`).locator('[data-tone]').getAttribute('data-tone')
     assert.match(toneA ?? '', /^[0-5]$/)
 
-    // Verify all global tabs in English
     await click('Overview')
     await wait('Recent chats')
     await assertNoChinese('Overview')
@@ -200,73 +198,67 @@ test(
     await wait('Collaboration mail')
     await assertNoChinese('Inbox')
 
-    // Verify Action Card start -> complete flow
     await click('Start')
     await wait('Mark complete')
     await click('Mark complete')
-    await p.locator('dialog[open]').getByRole('button', { name: 'Mark complete', exact: true }).click()
-    await p.locator('dialog[open]').waitFor({ state: 'hidden' })
+    await p.getByRole('dialog').getByRole('button', { name: 'Mark complete', exact: true }).click()
+    await p.getByRole('dialog').waitFor({ state: 'hidden' })
 
-    // Verify Proposal structured diff & Revert modal
-    assert.ok((await p.locator('.diff-view').first().innerText()).includes('Updated English project note'))
+    await p.getByText('Updated English project note', { exact: false }).waitFor()
     await click('Revert')
-    await wait('Revert config change')
-    await p.locator('dialog[open]').getByRole('button', { name: 'Revert', exact: true }).click()
-    await p.locator('dialog[open]').waitFor({ state: 'hidden' })
+    await p.getByRole('alertdialog', { name: 'Revert config change' }).getByRole('button', { name: 'Revert', exact: true }).click()
+    await p.getByRole('alertdialog').waitFor({ state: 'hidden' })
     await wait('Alpha Project')
 
-    // Verify Incoming handoff attach & Collaboration mail reply
     await click('Attach as work')
     await click('Reply')
-    await wait('Reply to collaboration mail')
-    await p.locator('dialog[open] textarea').fill('Acknowledged from console')
-    await click('Send reply')
-    await p.locator('dialog[open]').waitFor({ state: 'hidden' })
+    const mailDlg = p.getByRole('dialog', { name: 'Reply to collaboration mail' })
+    await mailDlg.getByRole('textbox').fill('Acknowledged from console')
+    await mailDlg.getByRole('button', { name: 'Send reply', exact: true }).click()
+    await mailDlg.waitFor({ state: 'hidden' })
 
     await click('Schedules')
     await wait('Run history')
     await assertNoChinese('Schedules')
 
-    await click('Knowledge & skills')
-    await wait('Personal skills')
-    await wait('Git Wiki')
-    await assertNoChinese('Knowledge & skills')
+    // Verify all global Settings Shell destinations in English
+    await p.locator('#sidebar').getByRole('button', { name: /^Settings/ }).click()
+    for (const [nav, marker] of [
+      ['General', 'Appearance & theme'],
+      ['Accounts', 'Migrated legacy accounts'],
+      ['Usage', 'Last 7 days'],
+      ['Nodes & harnesses', 'Nodes'],
+      ['Channels', 'WeCom bot settings'],
+      ['Webhooks', 'Event sources'],
+      ['Personal skills', 'No personal skill sources registered yet.'],
+      ['Wiki administration', 'Connect a Git repository to organize project knowledge'],
+      ['Security', 'Device Admissions (6-Digit)'],
+      ['Maintenance', 'Operations & maintenance'],
+    ] as const) {
+      await click(nav)
+      await p.locator('main').getByText(marker, { exact: true }).first().waitFor()
+      if (nav === 'Accounts') await wait('Legacy Codex Account')
+      await assertNoChinese(`Settings:${nav}`)
+    }
 
-    await click('Accounts & machines')
-    await wait('Migrated legacy accounts')
-    await wait('Legacy Codex Account')
-    await wait('Usage & performance')
-    await assertNoChinese('Accounts & machines')
-
-    await click('Connections')
-    await wait('WeCom bot settings')
-    await assertNoChinese('Connections')
-
-    await click('System')
-    await wait('Maintenance & drain')
-    await wait('Graceful drain')
-    await assertNoChinese('System')
-
-    // Exercise Maintenance Drain -> Resume directly from System UI
     await click('Graceful drain')
     await wait('Resume service')
     await click('Resume service')
     await wait('Graceful drain')
 
-    // Verify all project tabs in English
-    await click('Alpha Project')
-    for (const tab of ['Work', 'Files', 'Project knowledge', 'Settings']) {
+    await click('Back to workspace')
+    await p.locator('#sidebar').getByRole('button', { name: 'Alpha Project', exact: true }).click()
+    for (const tab of ['Work', 'Files', 'Project knowledge', 'Project settings']) {
       await click(tab)
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 120))
       await assertNoChinese(`Project:${tab}`)
     }
 
-    // Mobile viewport check: zero horizontal overflow AND active machine/permission labels remain visible
     await click('Chat')
     await p.setViewportSize({ width: 380, height: 770 })
     assert.equal(await p.locator('body').evaluate((e) => e.scrollWidth), 380)
-    assert.equal(await p.locator('.control.location span').isVisible(), true)
-    assert.equal(await p.locator('.control.permission span').isVisible(), true)
+    assert.equal(await p.getByRole('button', { name: /Node Alpha/ }).isVisible(), true)
+    assert.equal(await p.getByRole('button', { name: /^Permissions · / }).isVisible(), true)
 
     assert.deepEqual(errors, [])
   },

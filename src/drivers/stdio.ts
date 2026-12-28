@@ -139,10 +139,28 @@ export function pipe(cfg: NativeConfig, args: string[], receive: (msg: Row) => v
   return { write, close, done }
 }
 
+export const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
+
+const PROBE_CWD_SYM = Symbol.for('tycho.probeCwd')
+
+export function withProbeCwd<T extends object>(target: T, cwd?: string): T {
+  if (!cwd) return target
+  return Object.defineProperty({ ...target }, PROBE_CWD_SYM, { value: cwd, enumerable: false })
+}
+
+export function probeCwdOf(target: unknown): string | undefined {
+  if (!target || typeof target !== 'object') return undefined
+  const val = (target as Record<symbol, unknown>)[PROBE_CWD_SYM]
+  return typeof val === 'string' && val ? val : undefined
+}
+
 export function menuOrder(options: Option[]): Option[] {
-  const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
-  const index = (x: Option) => levels.indexOf(x.id.toLowerCase())
-  return options.every((v) => index(v) >= 0) ? options.slice().sort((a, b) => index(a) - index(b)) : options
+  const rank = (x: Option) => {
+    if (x.id === '') return -1
+    const idx = EFFORT_ORDER.indexOf(x.id.toLowerCase() as (typeof EFFORT_ORDER)[number])
+    return idx >= 0 ? idx : EFFORT_ORDER.length
+  }
+  return options.slice().sort((a, b) => rank(a) - rank(b))
 }
 
 // Only live, owner-local request handles can be answered. The public id never

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { once } from 'node:events'
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import type { Entry, Topic } from '../contracts/api.ts'
+import type { AssetManifest, Entry, State, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { NativeEvent } from '../contracts/native.ts'
 import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
@@ -11,7 +11,7 @@ import { inside } from '../util/path.ts'
 import { AuthManager } from './auth.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
 import { DriverUpdateManager } from './driver-updates.ts'
-import { Hub, overlayDriverControls } from './hub.ts'
+import { hasAuthoritativeCatalog, Hub, overlayDriverControls } from './hub.ts'
 import { NodeLinkServer, type NodeVersionMeta } from './node-link.ts'
 import { SseBroker } from './sse.ts'
 
@@ -45,16 +45,81 @@ export type Config = {
   publicRoute?: Route
 }
 
-const STATIC_ASSETS: Record<string, string> = {
-  'index.html': 'text/html',
-  'app.js': 'text/javascript',
-  'style.css': 'text/css',
-  'app.css': 'text/css',
-  'favicon.svg': 'image/svg+xml',
-  'manifest.webmanifest': 'application/manifest+json',
-  'sw.js': 'text/javascript',
-  'icon-192.png': 'image/png',
-  'icon-512.png': 'image/png',
+type ResolvedAssetEntry = {
+  absPath: string
+  mime: string
+  immutable: boolean
+}
+
+const STATIC_ASSETS: Record<string, { path: string; mime: string; immutable: boolean }> = {
+  '/': { path: 'index.html', mime: 'text/html; charset=utf-8', immutable: false },
+  '/index.html': { path: 'index.html', mime: 'text/html; charset=utf-8', immutable: false },
+  '/app.js': { path: 'app.js', mime: 'text/javascript; charset=utf-8', immutable: false },
+  '/style.css': { path: 'style.css', mime: 'text/css; charset=utf-8', immutable: false },
+  '/app.css': { path: 'app.css', mime: 'text/css; charset=utf-8', immutable: false },
+  '/favicon.svg': { path: 'favicon.svg', mime: 'image/svg+xml', immutable: false },
+  '/manifest.webmanifest': { path: 'manifest.webmanifest', mime: 'application/manifest+json; charset=utf-8', immutable: false },
+  '/sw.js': { path: 'sw.js', mime: 'text/javascript; charset=utf-8', immutable: false },
+  '/icon-192.png': { path: 'icon-192.png', mime: 'image/png', immutable: false },
+  '/icon-512.png': { path: 'icon-512.png', mime: 'image/png', immutable: false },
+}
+
+const ASSET_MANIFEST_FILE = 'asset-manifest.json'
+const FORBIDDEN_RAW_PATH_RE = /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c|\\|\0/i
+
+function isSafeRelativeAssetPath(rel: string): boolean {
+  if (!rel || rel.startsWith('/') || rel.includes('\\') || rel.includes('\0')) return false
+  const lower = rel.toLowerCase()
+  if (lower === ASSET_MANIFEST_FILE || lower.endsWith(`/${ASSET_MANIFEST_FILE}`) || lower.endsWith('.map')) return false
+  const segments = rel.split('/')
+  return segments.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
+}
+
+function isSafeAssetUrlPath(urlPath: string): boolean {
+  if (!urlPath.startsWith('/') || urlPath.includes('\\') || urlPath.includes('\0')) return false
+  const lower = urlPath.toLowerCase()
+  if (lower === `/${ASSET_MANIFEST_FILE}` || lower.endsWith('.map')) return false
+  return !urlPath.split('/').includes('..')
+}
+
+function buildFallbackAllowlist(assetsRoot: string): Map<string, ResolvedAssetEntry> {
+  const out = new Map<string, ResolvedAssetEntry>()
+  for (const [urlPath, entry] of Object.entries(STATIC_ASSETS)) {
+    out.set(urlPath, {
+      absPath: resolve(assetsRoot, entry.path),
+      mime: entry.mime,
+      immutable: false,
+    })
+  }
+  return out
+}
+
+function parseAssetManifest(assetsRoot: string, raw: string): Map<string, ResolvedAssetEntry> {
+  const out = new Map<string, ResolvedAssetEntry>()
+  let parsed: AssetManifest
+  try {
+    parsed = JSON.parse(raw) as AssetManifest
+  } catch {
+    return out
+  }
+  if (!parsed || parsed.version !== 1 || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
+    return out
+  }
+  for (const [urlPath, entry] of Object.entries(parsed.files)) {
+    if (!isSafeAssetUrlPath(urlPath) || !entry || typeof entry !== 'object') continue
+    if (typeof entry.path !== 'string' || !isSafeRelativeAssetPath(entry.path)) continue
+    if (typeof entry.mime !== 'string' || !entry.mime.trim() || /[\r\n]/.test(entry.mime)) continue
+    const absPath = resolve(assetsRoot, ...entry.path.split('/'))
+    if (absPath === assetsRoot || !inside(assetsRoot, absPath)) continue
+    const immutable =
+      entry.immutable === true &&
+      entry.path.startsWith('assets/') &&
+      urlPath !== '/' &&
+      urlPath !== '/index.html' &&
+      urlPath !== '/sw.js'
+    out.set(urlPath, { absPath, mime: entry.mime.trim(), immutable })
+  }
+  return out
 }
 
 const DEFAULT_ASSETS_DIR = join(import.meta.dirname, '..', '..', 'dist')
@@ -93,14 +158,17 @@ export function json(res: ServerResponse, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
-function readPagedEntries(store: Store, topicId: string, after: number, before?: number, limit?: number): Entry[] {
+export function readPagedEntries(store: Store, topicId: string, after: number, before?: number, limit?: number): Entry[] {
+  const safeAfter = Number.isSafeInteger(after) && after > 0 ? after : 0
   const conditions = ['topic_id = ?', 'data_json IS NOT NULL', 'seq > ?']
-  const params: Array<string | number> = [topicId, after]
+  const params: Array<string | number> = [topicId, safeAfter]
   if (before !== undefined) {
     conditions.push('seq < ?')
     params.push(before)
   }
-  const sql = `SELECT seq, topic_id, time, data_json FROM events WHERE ${conditions.join(' AND ')} ORDER BY seq DESC LIMIT ?`
+  // Forward catch-up when `after` is supplied so reconnects over >2,000 events never skip middle events.
+  const forward = safeAfter > 0
+  const sql = `SELECT seq, topic_id, time, data_json FROM events WHERE ${conditions.join(' AND ')} ORDER BY seq ${forward ? 'ASC' : 'DESC'} LIMIT ?`
   params.push(limit ?? 200)
   const rows = store.stmt(sql).all(...params) as Array<{
     seq: number
@@ -108,7 +176,8 @@ function readPagedEntries(store: Store, topicId: string, after: number, before?:
     time: number
     data_json: string
   }>
-  return rows.reverse().map((row) => ({
+  const ordered = forward ? rows : rows.reverse()
+  return ordered.map((row) => ({
     ...(JSON.parse(row.data_json) as NativeEvent),
     seq: Number(row.seq),
     time: Number(row.time),
@@ -171,6 +240,7 @@ export class Host {
   proxyUrl?: string
   onClose: Array<() => void> = []
   private pulse: NodeJS.Timeout
+  private assetCache?: { root: string; mtimeMs: number; size: number; allowlist: Map<string, ResolvedAssetEntry> }
 
   constructor(config: Config) {
     this.store = new Store(join(config.data, 'host.db'))
@@ -302,8 +372,69 @@ export class Host {
     throw new Fault('请求格式不正确', 400, 'INVALID_JSON')
   }
 
-  private enrichedState() {
+  private async loadAssetAllowlist(): Promise<Map<string, ResolvedAssetEntry>> {
+    const assetsRoot = resolve(this.config.assets ?? DEFAULT_ASSETS_DIR)
+    const manifestPath = join(assetsRoot, ASSET_MANIFEST_FILE)
+    const st = await lstat(manifestPath).catch(() => null)
+    if (!st) {
+      if (this.assetCache?.root === assetsRoot && this.assetCache.mtimeMs === -1) {
+        return this.assetCache.allowlist
+      }
+      const fallback = buildFallbackAllowlist(assetsRoot)
+      this.assetCache = { root: assetsRoot, mtimeMs: -1, size: -1, allowlist: fallback }
+      return fallback
+    }
+    if (!st.isFile() || st.isSymbolicLink()) return new Map()
+    if (this.assetCache?.root === assetsRoot && this.assetCache.mtimeMs === st.mtimeMs && this.assetCache.size === st.size) {
+      return this.assetCache.allowlist
+    }
+    const raw = await readFile(manifestPath, 'utf8').catch(() => '')
+    const allowlist = parseAssetManifest(assetsRoot, raw)
+    this.assetCache = { root: assetsRoot, mtimeMs: st.mtimeMs, size: st.size, allowlist }
+    return allowlist
+  }
+
+  private async tryServeStaticAsset(req: IncomingMessage, path: string, res: ServerResponse): Promise<boolean> {
+    const rawTarget = (req.url ?? '/').split('?')[0] ?? '/'
+    const lowerPath = path.toLowerCase()
+    if (
+      FORBIDDEN_RAW_PATH_RE.test(rawTarget) ||
+      lowerPath === `/${ASSET_MANIFEST_FILE}` ||
+      lowerPath.endsWith('.map')
+    ) {
+      throw new Fault('找不到此资源', 404, 'NOT_FOUND')
+    }
+    const allowlist = await this.loadAssetAllowlist()
+    const entry = allowlist.get(path)
+    if (!entry) {
+      if (path === '/assets' || path.startsWith('/assets/')) {
+        throw new Fault('找不到此资源', 404, 'NOT_FOUND')
+      }
+      return false
+    }
+    const assetsRoot = resolve(this.config.assets ?? DEFAULT_ASSETS_DIR)
+    ensure(entry.absPath !== assetsRoot && inside(assetsRoot, entry.absPath), '找不到此资源', 404, 'NOT_FOUND')
+    const st = await lstat(entry.absPath).catch(() => null)
+    ensure(st?.isFile() && !st.isSymbolicLink(), '找不到此资源', 404, 'NOT_FOUND')
+    const bytes = await readFile(entry.absPath).catch(() => {
+      throw new Fault('找不到此资源', 404, 'NOT_FOUND')
+    })
+    res.setHeader('Content-Type', entry.mime)
+    res.setHeader('Cache-Control', entry.immutable ? 'public, max-age=31536000, immutable' : 'no-store')
+    res.end(bytes)
+    return true
+  }
+
+  private enrichedState(): State {
     const state = this.hub.state()
+    const inflightRows = this.store
+      .stmt('SELECT DISTINCT topic_id FROM inflight ORDER BY topic_id ASC')
+      .all() as Array<{ topic_id: string }>
+    const pendingRows = this.store
+      .stmt(
+        'SELECT p.request_id, p.topic_id, t.project_id FROM pending_requests p JOIN topics t ON t.id = p.topic_id ORDER BY p.rowid ASC',
+      )
+      .all() as Array<{ request_id: string; topic_id: string; project_id: string }>
     return {
       ...state,
       nodes: state.nodes.map((node) => {
@@ -317,6 +448,14 @@ export class Host {
             }
           : node
       }),
+      activity: {
+        inflightTopicIds: inflightRows.map((row) => String(row.topic_id)),
+        pendingNativeRequests: pendingRows.map((row) => ({
+          id: String(row.request_id),
+          topic: String(row.topic_id),
+          project: String(row.project_id),
+        })),
+      },
     }
   }
 
@@ -348,11 +487,7 @@ export class Host {
       }
 
       const param = (key: string) => required(url.searchParams.get(key), key)
-      const assetName = path === '/' ? 'index.html' : path.slice(1)
-      if (method === 'GET' && Object.hasOwn(STATIC_ASSETS, assetName)) {
-        const bytes = await readFile(join(config.assets ?? DEFAULT_ASSETS_DIR, assetName))
-        res.setHeader('Content-Type', `${STATIC_ASSETS[assetName]}; charset=utf-8`)
-        res.end(bytes)
+      if (method === 'GET' && (await this.tryServeStaticAsset(req, path, res))) {
         return
       }
 
@@ -670,6 +805,9 @@ export class Host {
             try {
               const live = await hub.query(nodeId, 'probe_controls', JSON.stringify({ driver: driverId, cwd }))
               if (Array.isArray(live)) {
+                if (hasAuthoritativeCatalog(live)) {
+                  store.removeMeta('driver-controls', `${nodeId}:${driverId}`)
+                }
                 return json(res, { controls: overlayDriverControls(store, nodeId, driverId, live) })
               }
             } catch {

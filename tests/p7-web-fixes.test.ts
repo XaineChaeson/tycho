@@ -14,7 +14,7 @@ import { ensureDefaultVault, setGrant, tool as wikiTool } from '../src/modules/w
 import { AgentNode } from '../src/node/node.ts'
 import { parseMermaidFlowchart } from '../src/web/content.ts'
 import { trLabel } from '../src/web/i18n.ts'
-import { formatQuotaDetails } from '../src/web/modules/accounts.ts'
+import { formatQuotaDetails } from '../src/web/lib/quota.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -84,7 +84,7 @@ test(
     const sent: Input[] = []
     const driverOpen = async (cfg: { thread?: string }, output: Emit) => {
       emit = output
-      emit({ type: 'thread', thread: cfg.thread || 'th-p7' })
+      emit({ type: 'thread', thread: cfg.thread || `th-${randomUUID()}` })
       emit({
         type: 'controls',
         controls: [
@@ -206,92 +206,108 @@ test(
     const wait = async (text: string) => page.getByText(text, { exact: true }).first().waitFor()
 
     await page.goto(`${url}/#p=${proj.id}&v=chat&t=${topic.id}`)
-    await page.locator('input[name=password]').fill(secret)
+    await page.getByLabel('连接密钥').fill(secret)
     await click('连接')
-    await wait('Default')
+    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
 
     // === D-16 DSH/ACP control labels localized in zh-CN ===
-    await page.locator('.control.model').click()
-    await page.getByLabel('模型', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByLabel('推理强度', { exact: true }).waitFor({ state: 'visible' })
+    await page.getByRole('button', { name: /^Antigravity · M1/ }).click()
+    await page.getByRole('listbox', { name: '模型' }).waitFor()
+    await page.getByRole('group', { name: '推理强度' }).waitFor()
     await page.keyboard.press('Escape')
 
-    // === D-04 AGY Turbo ephemeral one-turn UI + D-13 single-line Mermaid + D-14 tool-call dedupe ===
-    await page.locator('.control.permission').click()
-    await page.getByLabel('模式', { exact: true }).selectOption('turbo')
-    await click('应用选择')
-    await wait('确认更改原生权限')
-    await click('确认应用')
-    await page.waitForFunction(() => document.querySelector('.control.permission')?.textContent?.includes('Default → Turbo'))
+    // === D-04 AGY memory-only Turbo inline arm/disarm/reload disarm + D-13 Mermaid + D-14 step dedupe ===
+    const armTurbo = async () => {
+      await page.getByRole('button', { name: /^权限 · / }).click()
+      await page.getByRole('radio', { name: /Turbo/ }).click()
+      const alert = page.getByRole('alert')
+      await alert.getByText('单次生效 · 仅当前内存有效，刷新或重连后自动解除').waitFor()
+      await alert.getByRole('button', { name: '确认武装 Turbo（仅下条消息生效）', exact: true }).click()
+      await page.getByRole('button', { name: '已武装 Turbo（仅下条消息）', exact: true }).waitFor()
+    }
+    await armTurbo()
     assert.equal(host.store.needTopic(topic.id).settings.mode, undefined, 'mode=turbo must NEVER be persisted to topic settings')
+    assert.equal(await page.evaluate(() => Object.values(sessionStorage).some((v) => v.includes('turbo'))), false, 'Turbo consent must stay strictly in memory')
+    await page.getByRole('button', { name: '解除 Turbo', exact: true }).click()
+    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
 
-    const editor = page.locator('.composer textarea')
+    await armTurbo()
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '已武装 Turbo（仅下条消息）', exact: true }).count(), 0, 'Reload must automatically disarm memory-only Turbo')
+
+    await armTurbo()
+    const editor = page.getByRole('textbox', { name: '消息' })
     await editor.fill('运行单次 Turbo 与 Mermaid')
     await editor.press('Enter')
     await page.locator('.mermaid-card svg.mermaid-svg').waitFor({ state: 'visible' })
-    await page.waitForFunction(() => {
-      const t = document.querySelector('.control.permission')?.textContent || ''
-      return t.includes('Default') && !t.includes('Turbo')
-    })
+    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
     assert.equal(sent[0]?.settings?.mode, 'turbo')
     assert.equal(sent[0]?.settings?.confirmTurbo, 'true')
     assert.equal(host.store.needTopic(topic.id).settings.mode, undefined)
 
-    // D-13 SVG labels & D-14 deduplicated steps (3 tc-1 updates -> 1 row, 2 identical -> 1 row = 2 total)
     const svgText = await page.locator('.mermaid-card svg.mermaid-svg').textContent()
     assert.ok(svgText?.includes('Desktop') && svgText?.includes('Tycho3'))
-    assert.equal(await page.locator('.turn .process .step').count(), 2)
+    assert.equal(await page.locator('details .step').count(), 2)
 
-    // Next normal turn must NOT carry turbo
     await editor.fill('下一条普通消息')
     await editor.press('Enter')
     await wait('NORMAL_OK')
     assert.equal(sent[1]?.settings?.mode, undefined)
     assert.equal(sent[1]?.settings?.confirmTurbo, undefined)
 
-    // === D-05 New-topic Setup navigation race (no jump-back even under concurrent SSE refresh) ===
+    // === G-09 RESOLVED: #t=new env/model/effort changes create 0 topics until first Send (with concurrent SSE race check) ===
     await click('新建')
     await wait('开始与「P7验证」对话')
+    const topicsBeforeDraft = host.store.listTopics().length
+    await page.getByRole('button', { name: /主工作机/ }).click()
+    const locSheet = page.getByRole('dialog', { name: '选择执行环境' })
+    await locSheet.getByLabel('工作目录', { exact: true }).waitFor()
+    await locSheet.getByRole('button', { name: '确定', exact: true }).click()
+    await locSheet.waitFor({ state: 'hidden' })
+    assert.equal(host.store.listTopics().length, topicsBeforeDraft, 'G-09: editing env on #t=new must create 0 topics')
+    assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('t'), 'new')
+
     let delayedOnce = false
     await page.route('**/api/state', async (route) => {
-      if (!delayedOnce) {
-        delayedOnce = true
-        host.hub.changed()
-        await new Promise((r) => setTimeout(r, 120))
-      }
+      if (!delayedOnce) { delayedOnce = true; host.hub.changed(); await new Promise((r) => setTimeout(r, 120)) }
       await route.continue().catch(() => {})
     })
-    await page.locator('.control.location').click()
-    await page.getByLabel('工作目录', { exact: true }).waitFor({ state: 'visible' })
-    await click('确定')
-    await page.locator('dialog.setup-modal').waitFor({ state: 'hidden' })
+    await editor.fill('首条消息触发建话题')
+    await editor.press('Enter')
+    await wait('NORMAL_OK')
     await page.unroute('**/api/state')
-    await new Promise((r) => setTimeout(r, 250))
+    await new Promise((r) => setTimeout(r, 200))
     const newHashTopic = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('t')
+    assert.equal(host.store.listTopics().length, topicsBeforeDraft + 1)
     assert.ok(newHashTopic && newHashTopic !== 'new' && newHashTopic !== topic.id, `Expected navigation to newly created topic, got: ${newHashTopic}`)
 
-    // === D-06 Quota Card (zero [object Object], resolved machine name) + D-02 Node access re-verify ===
-    await click('账号与机器')
-    await wait('用量与性能')
-    const accountsText = await page.locator('#view').innerText()
-    assert.ok(!accountsText.includes('[object Object]'), 'Quota must never render [object Object]')
-    assert.ok(!accountsText.includes(alphaId), 'Quota must display machine name, not raw ULID')
-    assert.ok(accountsText.includes('主工作机') && accountsText.includes('已用 32%') && accountsText.includes('余额 12.50'))
+    // === D-06 Quota Card (#settings/usage) + D-02 Node access re-verify (#settings/nodes + NodeSheet) ===
+    await page.locator('#sidebar').getByRole('button', { name: /^设置/ }).click()
+    await click('用量')
+    await page.getByText('主工作机', { exact: false }).first().waitFor()
+    const usageText = await page.locator('main').innerText()
+    assert.ok(!usageText.includes('[object Object]'), 'Quota must never render [object Object]')
+    assert.ok(!usageText.includes(alphaId), 'Quota must display machine name, not raw ULID')
+    assert.ok(usageText.includes('主工作机') && usageText.includes('剩余 68%') && usageText.includes('余额 12.50'))
 
-    await click('机器节点')
+    await click('节点与工具')
     await wait('指纹已变化')
-    const betaDetails = page.locator('details.manage-block', { hasText: '远端备机' })
-    await betaDetails.locator('select[aria-label="跨机访问策略"]').selectOption('restricted')
-    await betaDetails.getByRole('button', { name: '重新核验指纹', exact: true }).click()
+    await click('远端备机')
+    const betaSheet = page.getByRole('dialog', { name: '远端备机' })
+    await betaSheet.getByLabel('跨机访问策略').selectOption('restricted')
+    await betaSheet.getByRole('button', { name: '重新核验指纹', exact: true }).click()
     await wait('已重新核验机器指纹')
     const updatedPaired = host.store.getMeta<{ accessMode: string; user: string }>('paired-node-user', betaId)
     assert.equal(updatedPaired?.accessMode, 'restricted')
     assert.notEqual(updatedPaired?.user, 'stale-other-user')
+    await betaSheet.getByRole('button', { name: '关闭', exact: true }).first().click()
 
-    // === D-07 IM DND Quiet-Hours & Digest panel ===
-    await click('外部连接')
+    // === D-07 IM DND Quiet-Hours & Digest (#settings/channels/notifications) ===
+    await click('消息渠道')
+    await page.getByRole('tab', { name: '免打扰与通知', exact: true }).click()
     await wait('免打扰与摘要')
-    await page.getByLabel('启用免打扰时段').check()
+    await page.getByRole('switch', { name: '启用免打扰时段' }).click()
     await page.getByLabel('开始时间').fill('23:00')
     await page.getByLabel('结束时间').fill('07:00')
     await page.getByLabel('时区或 UTC 偏移').fill('Asia/Shanghai')
@@ -304,60 +320,69 @@ test(
     assert.equal(savedDnd?.tz, 'Asia/Shanghai')
     assert.equal(savedDnd?.digestWindowMs, 900000)
 
-    // === D-08 Migrated legacy-local skill + 0-file hint ===
-    await click('知识与技能')
+    // === D-08 Migrated legacy-local skill + 0-file hint (#settings/skills) ===
+    await click('个人技能')
     await wait('已迁移的本地技能')
     await wait('health-assistant')
     await wait('尚未拉取远端，点击刷新同步')
 
-    // === D-09 Schedule Next-3-Runs Preview + D-16 modal toast inside open <dialog> + localized delivered ===
+    // === D-09 Schedule Next-3-Runs Preview + inline modal alert + D-16 localized delivered ===
+    await click('返回工作区')
     await click('定时')
     await wait('已投递')
     await click('新建定时')
-    const schedDialog = page.locator('dialog[open]')
+    const schedDialog = page.getByRole('dialog', { name: '新建定时' })
     await schedDialog.getByLabel('频率').selectOption('cron')
     await schedDialog.getByLabel('Cron 表达式').fill('0 9 * * *')
-    await schedDialog.getByRole('button', { name: '预览执行时间', exact: true }).click()
-    await schedDialog.locator('.schedule-preview small', { hasText: /^3\./ }).waitFor({ state: 'visible' })
-    // Trigger modal save error -> toast must mount inside open <dialog>
+    await schedDialog.getByText(/^3\./).waitFor()
     await schedDialog.getByLabel('名称').fill('坏定时')
     await schedDialog.getByLabel('消息').fill('ping')
     await schedDialog.getByLabel('Cron 表达式').fill('invalid cron')
     await schedDialog.getByRole('button', { name: '保存', exact: true }).click()
-    await schedDialog.locator('.dialog-notices .toast').waitFor({ state: 'visible' })
-    await schedDialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await schedDialog.getByRole('alert').waitFor()
+    await schedDialog.getByRole('button', { name: '取消', exact: true }).click()
 
     // === D-10 Transfer provenance & handback UI ===
-    await click('P7验证')
+    await page.locator('#sidebar').getByRole('button', { name: 'P7验证', exact: true }).click()
     await click('文件')
     await wait('最近移交与副本')
     await click('带回原工作区')
-    const hbDialog = page.locator('dialog[open]')
-    await wait('确认带回原工作区')
+    const hbDialog = page.getByRole('dialog', { name: '确认带回原工作区' })
     assert.equal(await hbDialog.getByLabel('原位应用回原工作目录（未改动时直接合并）').isChecked(), true)
     await hbDialog.getByRole('button', { name: '确认带回', exact: true }).click()
     await hbDialog.waitFor({ state: 'hidden' })
     await wait('已原位带回原工作区')
 
     // === D-15 Wiki read-only hiding & History title overflow ===
-    await click('P7只读知识')
+    await page.locator('#sidebar').getByRole('button', { name: 'P7只读知识', exact: true }).click()
     await click('项目知识')
     await wait('只读权限')
     await wait('Doc')
     assert.equal(await page.getByRole('button', { name: '新建页面', exact: true }).count(), 0)
     assert.equal(await page.getByRole('button', { name: '编辑', exact: true }).count(), 0)
 
-    await click('P7验证')
+    await page.locator('#sidebar').getByRole('button', { name: 'P7验证', exact: true }).click()
     await click('项目知识')
     await wait('Doc')
     await click('提交历史')
-    const histDialog = page.locator('dialog[open]')
-    const infoBox = histDialog.locator('.wiki-history-info').first()
+    const histDialog = page.getByRole('dialog', { name: '提交历史' })
+    const titleBox = histDialog.getByText(/very-long-unspaced-commit-subject/).first()
     const revertBtn = histDialog.getByRole('button', { name: '回退此提交', exact: true }).first()
-    await infoBox.waitFor({ state: 'visible' })
-    const [infoRect, btnRect] = await Promise.all([infoBox.boundingBox(), revertBtn.boundingBox()])
-    assert.ok(infoRect && btnRect && infoRect.x + infoRect.width <= btnRect.x + 2, `Wiki history title overlapped revert button: ${JSON.stringify({ infoRect, btnRect })}`)
-    await histDialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await titleBox.waitFor()
+    const [infoRect, btnRect] = await Promise.all([titleBox.boundingBox(), revertBtn.boundingBox()])
+    assert.ok(infoRect && btnRect && (infoRect.x + infoRect.width <= btnRect.x + 2 || infoRect.y + infoRect.height <= btnRect.y + 2), `Wiki history title overlapped revert button: ${JSON.stringify({ infoRect, btnRect })}`)
+    await histDialog.getByRole('button', { name: '关闭', exact: true }).first().click()
+
+    // === AGY offline Turbo auto-disarm ===
+    await page.goto(`${url}/#p=${proj.id}&v=chat&t=${topic.id}`)
+    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
+    await armTurbo()
+    await nodeA.close()
+    await page.getByRole('button', { name: '已武装 Turbo（仅下条消息）', exact: true }).waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: /^权限 · / }).click()
+    assert.equal(await page.getByRole('radio', { name: /Turbo/ }).isDisabled(), true)
+    await page.getByText('节点离线时禁止排队 Turbo 消息').waitFor()
+    await page.keyboard.press('Escape')
 
     assert.deepEqual(errors, [])
   },

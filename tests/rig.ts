@@ -1,11 +1,22 @@
 import {randomBytes,randomUUID} from 'node:crypto'
+import {rmSync} from 'node:fs'
 import {mkdtemp,rm,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as delay} from 'node:timers/promises'
+import {buildWeb} from '../build.ts'
 import {Host,type Config} from '../src/host/server.ts'
 import {AgentNode,type Installed} from '../src/node/node.ts'
 import type {State,Topic,Project,Entry} from '../src/contracts/api.ts'
+let candidateAssetsPromise:Promise<string>|undefined
+export function candidateAssets():Promise<string>{
+  return (candidateAssetsPromise??=(async()=>{
+    const dir=await mkdtemp(join(tmpdir(),'tycho-rig-assets-'))
+    await buildWeb(dir)
+    process.once('exit',()=>{try{rmSync(dir,{recursive:true,force:true})}catch{}})
+    return dir
+  })())
+}
 export async function until<T>(check:()=>T|Promise<T>,timeout=10000){
   const deadline=Date.now()+timeout
   do{const result=await check();if(result)return result;await delay(25)}while(Date.now()<deadline)
@@ -17,7 +28,8 @@ export async function rig(drivers:Installed[],cwd?:string,extra:Partial<Config>=
   await mkdir(working,{recursive:true})
   const secret=randomBytes(24).toString('hex')
   const credential=randomBytes(24).toString('hex')
-  const host=new Host({data:join(folder,'host'),secret,...extra,nodes:{local:credential,...extra.nodes}})
+  const assets=extra.assets??await candidateAssets()
+  const host=new Host({data:join(folder,'host'),secret,...extra,assets,nodes:{local:credential,...extra.nodes}})
   const base=await host.listen()
   const node=new AgentNode({url:base,data:join(folder,'node'),id:'local',name:'本机',folders:[working],drivers,secret:credential}).start()
   const login=await fetch(base+'/api/login',{method:'POST',headers:{'x-tycho':'1'},body:JSON.stringify({secret})})

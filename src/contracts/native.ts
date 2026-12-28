@@ -1,35 +1,34 @@
 // Implemented by a harness adapter in the node process. No server-side provider logic.
 
-export type Option = {
-  id: string
-  label: string
-  description?: string
-  risky?: boolean
-  meta?: {
-    efforts?: Option[]
-    defaultEffort?: string
-  }
-}
+import type {
+  Control,
+  DiscoverResult,
+  DriverUpdatePlan,
+  GatewaySpec,
+  Input,
+  NativeEvent,
+  ProbeStatus,
+  ThreadPreview,
+  ThreadSummary,
+  Usage,
+} from './browser.ts'
 
-export type Control = {
-  id: string
-  label: string
-  options: Option[]
-  current?: string
-  actual?: string
-  scope?: 'session' | 'launch' | 'turn'
-  category?: 'model' | 'effort' | 'permission' | 'mode' | 'other'
-  source?: 'session' | 'cli' | 'config' | 'catalog'
-  sticky?: boolean
-  warning?: string
-  requiresConfirm?: boolean
-}
-
-export type FileRef = {
-  name: string
-  path: string
-  mime?: string
-}
+export type {
+  Control,
+  DiscoverResult,
+  DriverUpdatePlan,
+  FileRef,
+  GatewaySpec,
+  Input,
+  NativeEvent,
+  NativeEventType,
+  Option,
+  ProbeStatus,
+  ThreadPreview,
+  ThreadPreviewTurn,
+  ThreadSummary,
+  Usage,
+} from './browser.ts'
 
 export type McpServerConfig = {
   name: string
@@ -49,42 +48,6 @@ export type NativeConfig = {
   signal: AbortSignal
 }
 
-export type Input = {
-  id: string
-  text: string
-  files?: FileRef[]
-  settings?: Record<string, string>
-}
-
-export type NativeEventType =
-  | 'thread'
-  | 'controls'
-  | 'start'
-  | 'progress'
-  | 'delta'
-  | 'answer'
-  | 'request'
-  | 'resolved'
-  | 'end'
-  | 'user'
-  | 'error'
-  | 'ack'
-  | 'status'
-
-export type NativeEvent = {
-  type: NativeEventType
-  text?: string
-  thread?: string
-  turn?: string
-  id?: string
-  request?: string
-  options?: Option[]
-  controls?: Control[]
-  state?: string
-  detail?: unknown
-  key?: string
-}
-
 export type Emit = (event: NativeEvent) => void
 
 export interface Native {
@@ -97,74 +60,6 @@ export interface Native {
 
 export type Open = (config: NativeConfig, emit: Emit) => Promise<Native>
 export type DriverFactory = Open
-
-export type ThreadSummary = {
-  id: string
-  cwd?: string
-  title?: string
-  updatedAt?: number
-  createdAt?: number
-  active?: boolean
-  turnCount?: number
-  source?: string
-}
-
-export type ThreadPreviewTurn = {
-  id: string
-  role: 'user' | 'assistant'
-  text: string
-  at?: number
-  state?: string
-}
-
-export type ThreadPreview = {
-  id: string
-  cwd?: string
-  title?: string
-  active?: boolean
-  turns: ThreadPreviewTurn[]
-  totalTurns?: number
-  controls?: Control[]
-}
-
-export type GatewaySpec = {
-  id?: string
-  origin: string
-  api: string
-  model?: string
-  key?: string
-}
-
-export interface DriverUpdatePlan {
-  supported: boolean
-  method: string
-  key: string
-  reason?: string
-}
-
-export type DiscoverResult = {
-  available: boolean
-  version?: string
-  login?: boolean
-  account?: string
-  identity?: string
-  plan?: string
-  note?: string
-  usage?: Record<string, unknown>
-  controls?: Control[]
-  canSignIn?: boolean
-  updatePlan?: DriverUpdatePlan
-}
-
-export type Usage = {
-  input: number
-  output: number
-  cached?: number
-  written?: number
-  cost?: number
-  durationMs?: number
-  window?: string
-}
 
 export type InstalledDriver = {
   id: string
@@ -191,6 +86,8 @@ export type InstalledDriver = {
   controls?: Control[]
   canSignIn?: boolean
   updatePlan?: DriverUpdatePlan
+  probeStatus?: ProbeStatus
+  probeError?: string
 }
 
 export interface HarnessAdapter {

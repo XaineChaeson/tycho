@@ -1,14 +1,15 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { lstat, mkdtemp, open as openFile, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { ensure } from '../contracts/errors.ts'
 import type {
   Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver,
-  McpServerConfig, NativeConfig, Open, Option, ThreadPreview, ThreadPreviewTurn, ThreadSummary, Usage,
+  McpServerConfig, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary, Usage,
 } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
@@ -32,19 +33,26 @@ const choices = (helpText: string, flag: string): Option[] => {
     .filter((s) => /^[a-zA-Z][\w-]*$/.test(s)).map((id) => ({ id, label: id }))
 }
 
-function buildClaudeCatalogControls(helpText: string): Control[] {
-  const out: Control[] = []
-  const modes = choices(helpText, 'permission-mode')
-  if (modes.length) {
-    out.push({
-      id: 'mode', label: '权限模式', category: 'permission', scope: 'session', source: 'catalog',
-      options: modes.map((o) => (o.id === 'bypassPermissions' || o.id === 'dontAsk' ? { ...o, risky: true } : o)),
-    })
-  }
-  const efforts = menuOrder(choices(helpText, 'effort'))
-  if (efforts.length) {
-    out.push({ id: 'effort', label: '推理强度', category: 'effort', scope: 'launch', source: 'catalog', options: efforts })
-  }
+const MAX_PROBE_STDOUT_BYTES = 512 * 1024, CLAUDE_PROBE_TIMEOUT_MS = 12_000, CLAUDE_INIT_PROBE_MS = 7_000
+
+export function mapClaudeModelOptions(models: Row[]): Option[] {
+  return models.filter((v): v is Row => Boolean(v && typeof v === 'object' && typeof v.value === 'string' && v.value)).map((v) => {
+    const efforts: Option[] | undefined = v.supportsEffort === false ? [] : Array.isArray(v.supportedEffortLevels)
+      ? menuOrder(v.supportedEffortLevels.filter((e: unknown): e is string => typeof e === 'string' && e.length > 0).map((id) => ({ id, label: id }))) : undefined
+    const rawDefault = v.defaultEffortLevel ?? v.defaultEffort, defaultEffort = typeof rawDefault === 'string' && rawDefault ? rawDefault : undefined
+    const meta = efforts !== undefined || defaultEffort ? { ...(efforts !== undefined ? { efforts } : {}), ...(defaultEffort ? { defaultEffort } : {}) } : undefined
+    return { id: v.value, label: typeof v.displayName === 'string' && v.displayName ? v.displayName : v.value, ...(typeof v.description === 'string' && v.description ? { description: v.description } : {}), ...(meta ? { meta } : {}) }
+  })
+}
+
+export function buildClaudeCatalogControls(helpText: string, initModels?: Row[]): Control[] {
+  const out: Control[] = [], modes = choices(helpText, 'permission-mode')
+  if (modes.length) out.push({ id: 'mode', label: '权限模式', category: 'permission', scope: 'session', source: 'catalog', options: modes.map((o) => (o.id === 'bypassPermissions' || o.id === 'dontAsk' ? { ...o, risky: true } : o)) })
+  const mappedModels = Array.isArray(initModels) ? mapClaudeModelOptions(initModels) : []
+  if (mappedModels.length) out.push({ id: 'model', label: '模型', category: 'model', scope: 'session', source: 'catalog', options: mappedModels })
+  const declared = mappedModels.filter((m) => Array.isArray(m.meta?.efforts))
+  const efforts = declared.length ? menuOrder([...new Map(declared.flatMap((m) => m.meta!.efforts!).map((e) => [e.id, e])).values()]) : menuOrder(choices(helpText, 'effort'))
+  if (efforts.length) out.push({ id: 'effort', label: '推理强度', category: 'effort', scope: 'launch', source: 'catalog', options: efforts })
   return out
 }
 
@@ -111,31 +119,85 @@ async function probeHelp(cfg: NativeConfig): Promise<string> {
   return ''
 }
 
-async function probeClaudeControls(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(7000)): Promise<Control[]> {
-  const helpText = await probeHelp({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || tmpdir(), signal })
-  return buildClaudeCatalogControls(helpText)
+async function probeClaudeInitialize(installed: InstalledDriver, helpText: string, signal: AbortSignal): Promise<{ models?: Row[]; error?: string }> {
+  const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(CLAUDE_INIT_PROBE_MS)])
+  const baseArgs = [...(installed.args ?? [])]
+  const hasFlag = (name: string) => baseArgs.some((a) => a === name || a.startsWith(`${name}=`))
+  const args = [...baseArgs, '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompt-tool', 'stdio']
+  if (/(?:^|\s)--no-session-persistence(?:\s|,|=|$)/m.test(helpText) && !hasFlag('--no-session-persistence')) args.push('--no-session-persistence')
+  if (/(?:^|\s)--strict-mcp-config(?:\s|,|=|$)/m.test(helpText) && !hasFlag('--strict-mcp-config') && !hasFlag('--mcp-config')) args.push('--strict-mcp-config')
+
+  const target = resolveSpawn(installed.command, args)
+  const child = spawn(target.file, target.args, { cwd: tmpdir(), env: mergeSpawnEnv(installed.env), windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments, stdio: 'pipe' })
+  const requestId = randomUUID(), done = Promise.withResolvers<{ models?: Row[]; error?: string }>()
+  let stdoutBytes = 0, stderrTail = '', settled = false
+  const finish = (res: { models?: Row[]; error?: string }) => { if (!settled) { settled = true; done.resolve(res) } }
+  const onAbort = () => finish({ error: 'Claude initialize 探测超时' })
+  probeSignal.addEventListener('abort', onAbort, { once: true })
+  child.stderr.on('data', (c: Buffer | string) => { stderrTail = (stderrTail + c.toString()).slice(-1024) })
+  child.stdout.on('data', (c: Buffer | string) => {
+    stdoutBytes += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c)
+    if (stdoutBytes > MAX_PROBE_STDOUT_BYTES) finish({ error: 'Claude initialize 输出超出上限' })
+  })
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  lines.on('line', (line) => {
+    if (settled) return
+    let e: Row
+    try { e = JSON.parse(line) } catch { return }
+    if (e?.type === 'control_response' && e.response?.request_id === requestId) {
+      finish(e.response.subtype === 'success'
+        ? { models: Array.isArray(e.response.response?.models) ? (e.response.response.models as Row[]) : [] }
+        : { error: typeof e.response.error === 'string' ? e.response.error : 'Claude initialize 被拒绝' })
+    }
+  })
+  child.on('error', (err) => finish({ error: err.message }))
+  child.stdin.on('error', () => {})
+  child.once('close', (code) => finish({ error: stripVTControlCharacters(stderrTail).trim().slice(-200) || `Claude initialize 退出 (${code ?? 'signal'})` }))
+
+  try {
+    child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'initialize' } })}\n`)
+    return await done.promise
+  } finally {
+    probeSignal.removeEventListener('abort', onAbort); lines.close()
+    try { child.stdin.end() } catch {}
+    if (child.exitCode === null && child.signalCode === null) {
+      if (process.platform === 'win32' && child.pid) execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => { if (child.exitCode === null && child.signalCode === null) child.kill() })
+      else child.kill()
+    }
+    await new Promise<void>((r) => {
+      if (child.exitCode !== null || child.signalCode !== null) return r()
+      const t = setTimeout(r, 1000)
+      child.once('close', () => { clearTimeout(t); r() })
+    })
+  }
 }
 
-async function discoverClaude(installed: InstalledDriver): Promise<DiscoverResult> {
-  const canSignIn = Boolean(claudeAdapter.signInArgs?.(installed))
-  const signal = AbortSignal.timeout(7000)
-  const ver = await runProbe(installed.command, installed.args, installed.env, ['--version'], signal)
-  if (ver.exit !== 0) {
-    const note = stripVTControlCharacters(ver.stderr || ver.stdout).trim().slice(-500)
-    return note ? { available: false, canSignIn, note } : { available: false, canSignIn }
-  }
-  const version = /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(`${ver.stdout}\n${ver.stderr}`)?.[1]
-  const controlsPromise = probeClaudeControls(installed, tmpdir(), signal).catch(() => [])
-  const result: DiscoverResult = { available: true, canSignIn, ...(version ? { version } : {}) }
-  if (installed.gateway) {
-    const controls = await controlsPromise
-    return { ...result, account: installed.gateway.id ?? installed.gateway.origin, ...(controls.length ? { controls } : {}) }
-  }
-  if (installed.args?.some((arg) => PROFILE_FLAG_RE.test(arg))) {
-    const controls = await controlsPromise
-    return controls.length ? { ...result, controls } : result
-  }
+async function probeClaudeControlsDetailed(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS)): Promise<{ controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }> {
+  const helpText = await probeHelp({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || tmpdir(), signal })
+  const init = await probeClaudeInitialize(installed, helpText, signal).catch((err) => ({ models: undefined, error: err instanceof Error ? err.message.slice(0, 200) : 'Claude initialize 探测失败' }))
+  const controls = buildClaudeCatalogControls(helpText, init.models)
+  if (init.models?.length) return { controls, probeStatus: 'ok' }
+  if (controls.length) return { controls, probeStatus: 'provisional', ...(init.error ? { probeError: init.error } : {}) }
+  return { controls: [], probeStatus: 'failed', probeError: init.error || 'Claude 选项探测失败' }
+}
 
+const probeClaudeControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS)) =>
+  (await probeClaudeControlsDetailed(installed, cwd, signal)).controls
+
+async function discoverClaude(installed: InstalledDriver): Promise<DiscoverResult> {
+  const canSignIn = Boolean(claudeAdapter.signInArgs?.(installed)), signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS)
+  const ver = await runProbe(installed.command, installed.args, installed.env, ['--version'], signal)
+  if (ver.exit !== 0) { const note = stripVTControlCharacters(ver.stderr || ver.stdout).trim().slice(-500); return note ? { available: false, canSignIn, note } : { available: false, canSignIn } }
+  const version = /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(`${ver.stdout}\n${ver.stderr}`)?.[1]
+  const controlsPromise = probeClaudeControlsDetailed(installed, tmpdir(), signal).catch((err) => ({ controls: [] as Control[], probeStatus: 'failed' as const, probeError: err instanceof Error ? err.message.slice(0, 200) : 'Claude 选项探测失败' }))
+  const result: DiscoverResult = { available: true, canSignIn, ...(version ? { version } : {}) }
+  const applyControls = (p: { controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }) => {
+    if (p.controls.length) result.controls = p.controls
+    if (p.probeStatus) result.probeStatus = p.probeStatus
+    if (p.probeError) result.probeError = p.probeError
+  }
+  if (installed.gateway) { applyControls(await controlsPromise); return { ...result, account: installed.gateway.id ?? installed.gateway.origin } }
+  if (installed.args?.some((arg) => PROFILE_FLAG_RE.test(arg))) { applyControls(await controlsPromise); return result }
   let auth = await runProbe(installed.command, installed.args, installed.env, ['auth', 'status', '--json'], signal)
   let parsed = parseClaudeStatus(auth.stdout || auth.stderr, auth.exit)
   if (parsed.login === undefined && /unknown option|unrecognized|--json/i.test(auth.stderr)) {
@@ -145,8 +207,7 @@ async function discoverClaude(installed: InstalledDriver): Promise<DiscoverResul
   Object.assign(result, parsed)
   const note = stripVTControlCharacters(auth.stderr).trim().slice(-500)
   if (note && result.login !== true) result.note = note
-  const controls = await controlsPromise
-  if (controls.length) result.controls = controls
+  applyControls(await controlsPromise)
   return result
 }
 
@@ -375,20 +436,15 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     if (models.length) {
       all.push({
         id: 'model', label: '模型', category: 'model', scope: 'session', source: 'session', current: model, actual: actualModel,
-        options: models.map((v) => {
-          const modelEfforts = Array.isArray(v.supportedEffortLevels)
-            ? menuOrder(v.supportedEffortLevels.filter((e: unknown): e is string => typeof e === 'string').map((id) => ({ id, label: id })))
-            : undefined
-          return {
-            id: v.value, label: v.displayName ?? v.value, description: v.description,
-            ...(modelEfforts?.length ? { meta: { efforts: modelEfforts } } : {}),
-          }
-        }),
+        options: mapClaudeModelOptions(models),
       })
     }
     const selected = models.find((v) => v.value === model)
-    const efforts = selected?.supportedEffortLevels?.map((id: string) => ({ id, label: id })) ??
-      (selected?.supportsEffort === false ? [] : choices(helpText, 'effort'))
+    const efforts = selected?.supportsEffort === false
+      ? []
+      : Array.isArray(selected?.supportedEffortLevels)
+        ? selected.supportedEffortLevels.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0).map((id: string) => ({ id, label: id }))
+        : choices(helpText, 'effort')
     if (efforts.length) {
       all.push({
         id: 'effort', label: '推理强度', category: 'effort', scope: 'launch',
@@ -530,10 +586,10 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     const isReadOnly = readOnly === 'true' || readOnly === '1'
     if (isReadOnly || rest.mode === 'read-only') {
       const resolved = modes.length
-        ? (modes.find((o) => o.id === 'plan')?.id ?? modes.find((o) => o.id === 'default')?.id)
+        ? (modes.find((o) => o.id === 'read-only')?.id ?? modes.find((o) => o.id === 'plan')?.id)
         : 'plan'
-      if (resolved) rest.mode = resolved
-      else delete rest.mode
+      if (!resolved) throw Error('当前 Claude 会话不支持只读模式，拒绝降级为可写模式')
+      rest.mode = resolved
     }
     return rest
   }
