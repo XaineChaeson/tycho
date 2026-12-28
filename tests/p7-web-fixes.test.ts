@@ -11,6 +11,7 @@ import { createHost } from '../src/cli/main.ts'
 import type { Emit, Input } from '../src/contracts/native.ts'
 import { Handoff } from '../src/modules/handoff.ts'
 import { ensureDefaultVault, setGrant, tool as wikiTool } from '../src/modules/wiki/index.ts'
+import { saveRule } from '../src/modules/work.ts'
 import { AgentNode } from '../src/node/node.ts'
 import { parseMermaidFlowchart } from '../src/web/content.ts'
 import { trLabel } from '../src/web/i18n.ts'
@@ -171,8 +172,12 @@ test(
       commit: 'abc123456789', updated: Date.now(), skills: [{ slug: 'unfetched-skill', name: 'unfetched-skill', description: '', bytes: 0, files: 0, revision: 'abc123456789' }],
     })
 
-    // Seed D-16 schedule fire with status='delivered'
-    host.store.putFire({ id: 'timer:delivered-1', rule: 'r-del', project: proj.id, topic: topic.id, at: Date.now(), status: 'delivered', result: 'ok' })
+    // Seed D-16 schedule rule + fire with status='delivered' for timeline & localization
+    const tlRule = saveRule(host.hub, {
+      project: proj.id, title: '每日巡检任务', text: 'check cluster', mode: 'independent',
+      kind: 'interval', everyMs: 3_600_000, runAt: Date.now() + 1_800_000, tz: 'Asia/Shanghai',
+    })
+    host.store.putFire({ id: 'timer:delivered-1', rule: tlRule.id, project: proj.id, topic: topic.id, at: Date.now() - 300_000, status: 'delivered', result: 'ok' })
 
     // Seed D-10 real delivered copy on nodeB so handback can run end-to-end
     const handoff = new Handoff(host.hub, join(data, 'host'))
@@ -326,10 +331,47 @@ test(
     await wait('health-assistant')
     await wait('尚未拉取远端，点击刷新同步')
 
-    // === D-09 Schedule Next-3-Runs Preview + inline modal alert + D-16 localized delivered ===
+    // === D-09 Schedule Timeline + Next-3-Runs Preview + inline modal alert + D-16 localized delivered ===
     await click('返回工作区')
     await click('定时')
     await wait('已投递')
+    const tlChart = page.getByTestId('schedule-timeline-chart')
+    const tlSvg = tlChart.locator('svg').first()
+    await tlSvg.waitFor()
+    const svgBox = await tlSvg.boundingBox()
+    assert.ok(svgBox && svgBox.width > 200 && svgBox.height > 100, 'Schedule timeline SVG rendered')
+    // Horizon switch: 24h -> 7d shows projected + past fire counts
+    await page.getByRole('button', { name: '24h', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: '24h', exact: true }).getAttribute('aria-pressed'), 'true')
+    await page.getByRole('button', { name: '7d', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: '7d', exact: true }).getAttribute('aria-pressed'), 'true')
+    await page.getByText(/未来 \d+ 次 · 近期 \d+ 次/).waitFor()
+    // Verify no unresolved light-dark() leaked into ECharts SVG attributes
+    const svgMarkup = await tlSvg.evaluate((el) => el.outerHTML)
+    assert.equal(svgMarkup.includes('light-dark('), false, 'ECharts SVG must resolve light-dark() tokens')
+    // Click a rendered scatter marker in ECharts SVG to open the Rule Detail Sheet
+    const markerPos = await tlSvg.evaluate((svg) => {
+      const paths = [...svg.querySelectorAll('path')].filter((p) => {
+        const fill = p.getAttribute('fill')
+        if (!fill || fill === 'none' || fill === 'transparent') return false
+        const r = p.getBoundingClientRect()
+        return r.width >= 6 && r.width <= 26 && r.height >= 6 && r.height <= 26
+      })
+      const target = paths[0]
+      if (!target) return null
+      const r = target.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, count: paths.length }
+    })
+    assert.ok(markerPos && markerPos.count >= 2, `Expected >=2 scatter markers (past + upcoming), got ${JSON.stringify(markerPos)}`)
+    await page.mouse.click(markerPos.x, markerPos.y)
+    const detailSheet = page.getByRole('dialog', { name: '每日巡检任务' })
+    await detailSheet.waitFor()
+    await detailSheet.getByText('未来计划').waitFor()
+    await detailSheet.getByText('近期执行').waitFor()
+    await detailSheet.getByRole('button', { name: '跳转到对话', exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await detailSheet.waitFor({ state: 'hidden' })
+
     await click('新建定时')
     const schedDialog = page.getByRole('dialog', { name: '新建定时' })
     await schedDialog.getByLabel('频率').selectOption('cron')

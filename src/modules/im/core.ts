@@ -15,6 +15,7 @@ export type ImChannel = 'wecom' | 'weixin'
 export type ChannelToggles = { chat: boolean; notify: boolean; approveLogin: boolean }
 export type BotConfig = { id: string; url: string; file: string }
 export type Binding = Address & { id: string; bot: string; actor: string; project: string; topic: string; channel?: ImChannel }
+export type GroupPolicy = { enabled?: boolean; allowAllSenders?: boolean; allowedSenders?: string[] }
 export type Alert = { id: string; project: string; topic: string; text: string; binding?: string }
 export type GroupContextEntry = { msgid: string; actor: string; at: number; text: string }
 export type MediaRef = WeixinMedia
@@ -123,6 +124,16 @@ export function projectAvailable(hub: Hub, projectId: string): boolean {
 export function available(hub: Hub, target: Pick<Binding, 'topic' | 'project'>): boolean {
   const topic = hub.store.getTopic(target.topic)
   return Boolean(topic && topic.project === target.project && !topic.archived && projectAvailable(hub, target.project))
+}
+
+export function bindingAllowsActor(store: Store, b: Binding, actor: string): boolean {
+  if (!actor) return false
+  const policy = b.group ? store.getMeta<GroupPolicy>('im-group-policy', b.id) : undefined
+  if (!policy) return b.actor !== '' && b.actor === actor
+  if (policy.enabled !== true) return false
+  if (policy.allowAllSenders === true) return true
+  if (Array.isArray(policy.allowedSenders) && policy.allowedSenders.includes(actor)) return true
+  return b.actor !== '' && b.actor === actor && (!Array.isArray(policy.allowedSenders) || !policy.allowedSenders.length)
 }
 
 export function destination(hub: Hub, topicId: string, projectId: string, id?: string): Binding {
@@ -342,7 +353,10 @@ async function handleCardCallback(hub: Hub, link: Link, frame: Frame): Promise<v
   if (!body || (body.aibotid && body.aibotid !== link.bot)) return
   if (![actor, chat, req, taskId, eventKey].every((x) => typeof x === 'string' && x && x.length <= 512)) return
   const { store } = hub
-  if (!store.listImBindings<Binding>().some((b) => b.bot === link.bot && b.actor === actor && available(hub, b))) return
+  const authorized = store.listImBindings<Binding>().some((b) =>
+    b.bot === link.bot && available(hub, b) && (group ? ((b.group && b.chat === chat && bindingAllowsActor(store, b, actor)) || (!b.group && b.actor !== '' && b.actor === actor)) : (b.actor !== '' && b.actor === actor)),
+  )
+  if (!authorized) return
 
   const decisionKey = `${link.bot}:${taskId}`
   const existing = store.getMeta<{ title: string; summary: string }>('im-card-decisions', decisionKey)
@@ -398,7 +412,7 @@ async function inbound(hub: Hub, link: Link, frame: Frame): Promise<void> {
 
   const parsed = parseWecomContent(body)
   const activeBindings = store.listImBindings<Binding>().filter((b) => b.bot === link.bot && available(hub, b))
-  const groupBound = group && activeBindings.some((b) => b.group && b.chat === chat)
+  const groupBound = group && activeBindings.some((b) => b.group && b.chat === chat && store.getMeta<GroupPolicy>('im-group-policy', b.id)?.enabled !== false)
   const mentioned = !group || body.mentioned_bot === true || /^@\S+\s+/.test(parsed.text)
   if (group && groupBound && !mentioned && !body.forward && parsed.supported) {
     const snippet = parsed.text.trim() || (parsed.media.length ? `[${parsed.media[0]!.kind === 'image' ? '图片' : '文件'}]` : '')
@@ -406,7 +420,7 @@ async function inbound(hub: Hub, link: Link, frame: Frame): Promise<void> {
     return
   }
 
-  const matches = activeBindings.filter((b) => b.actor === actor && b.group === group && b.chat === chat)
+  const matches = activeBindings.filter((b) => b.group === group && b.chat === chat && bindingAllowsActor(store, b, actor))
   if (!matches.length || !mentioned) return
   const reject = (msg = '未定位到可用的原通知。请复制对应通知里的反馈编号后重试。') => link.finishStream(req, id, msg)
   if (body.forward || !parsed.supported || (!parsed.text.trim() && !parsed.media.length)) { reject(); return }

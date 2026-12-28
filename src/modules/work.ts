@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { CronExpressionParser } from 'cron-parser'
-import type { Entry, Topic } from '../contracts/api.ts'
+import type { Entry, ScheduleProjection, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import { canonicalDigest, type Change, type Hub } from '../host/hub.ts'
 import type { Route } from '../host/server.ts'
@@ -106,6 +106,9 @@ type WorkReqReceipt = { workId: string; digest: string }
 
 const MIN_INTERVAL_MS = 1_000
 const MAX_INTERVAL_MS = 366 * 24 * 60 * 60 * 1_000
+export const MAX_PROJECTION_WINDOW_MS = 14 * 24 * 60 * 60 * 1_000
+export const MAX_PROJECTIONS_PER_RULE = 48
+export const MAX_PROJECTIONS_TOTAL = 480
 const FORBIDDEN_SCHEDULE_KEYS = new Set([
   'mode', 'permissions', 'permission', 'approvalPolicy', 'confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm',
 ])
@@ -603,6 +606,44 @@ export function nextRuns(rule: Partial<Rule>, count = 3, after = Date.now()): nu
   return runs
 }
 
+export function projectUpcoming(
+  rules: Rule[],
+  untilMs: number,
+  now = Date.now(),
+): { projections: ScheduleProjection[]; truncatedRules: string[] } {
+  const clampedUntil = Math.max(now, Math.min(Math.floor(untilMs), now + MAX_PROJECTION_WINDOW_MS))
+  const truncated = new Set<string>()
+  const all: ScheduleProjection[] = []
+  for (const rule of rules) {
+    if (!rule.enabled || rule.next === null || rule.next === undefined || rule.next > clampedUntil) continue
+    const times: number[] = []
+    if (rule.next >= now && (rule.expiresAt === undefined || rule.next <= rule.expiresAt)) times.push(rule.next)
+    try {
+      const more = nextRuns(
+        rule,
+        rule.next >= now ? MAX_PROJECTIONS_PER_RULE : MAX_PROJECTIONS_PER_RULE + 1,
+        rule.next >= now ? rule.next : now - 1,
+      )
+      for (const ts of more) {
+        if (ts >= now && ts <= clampedUntil && ts !== rule.next) times.push(ts)
+      }
+    } catch {
+      // Keep already-persisted next timestamp if legacy cron/tz metadata fails
+    }
+    if (times.length > MAX_PROJECTIONS_PER_RULE) {
+      truncated.add(rule.id)
+      times.length = MAX_PROJECTIONS_PER_RULE
+    }
+    for (const at of times) all.push({ ruleId: rule.id, projectId: rule.project, title: rule.title, at })
+  }
+  all.sort((a, b) => a.at - b.at || a.ruleId.localeCompare(b.ruleId))
+  if (all.length > MAX_PROJECTIONS_TOTAL) {
+    for (let i = MAX_PROJECTIONS_TOTAL; i < all.length; i++) truncated.add(all[i]!.ruleId)
+    all.length = MAX_PROJECTIONS_TOTAL
+  }
+  return { projections: all, truncatedRules: [...truncated] }
+}
+
 function computeNextAfter(rule: Rule, after: number): number | null {
   const kind = inferRuleKind(rule)
   const next =
@@ -940,7 +981,15 @@ export const route: Route = ({ store, hub, method, url, body }) => {
   const scope = url.searchParams.get('project') || undefined
   if (method === 'GET') {
     if (url.pathname === '/api/work') return listWork(store, scope)
-    if (url.pathname === '/api/schedule') return { rules: listRules(store, scope), fires: store.listFires(scope) }
+    if (url.pathname === '/api/schedule') {
+      const rules = listRules(store, scope)
+      const fires = store.listFires(scope)
+      const untilRaw = url.searchParams.get('until')
+      if (untilRaw === null || untilRaw === '') return { rules, fires }
+      const untilMs = Number(untilRaw)
+      ensure(Number.isFinite(untilMs), 'until 参数无效', 400)
+      return { rules, fires, ...projectUpcoming(rules, untilMs) }
+    }
     if (url.pathname === '/api/handoffs') {
       return listIncomingHandoffs(store, scope, { includeResolved: url.searchParams.get('all') === '1' })
     }

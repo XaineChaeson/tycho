@@ -18,6 +18,7 @@ export type {
   Option,
   PendingNativeRequest,
   ProbeStatus,
+  ScheduleProjection,
   SendRequest,
   StateActivity,
   ThreadPreview,

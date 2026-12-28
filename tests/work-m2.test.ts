@@ -4,9 +4,10 @@ import type { Open } from '../src/contracts/native.ts'
 import { Fault } from '../src/contracts/errors.ts'
 import { MAX_CONTINUITY_CHARS, TRUNCATION_MARKER, contextPreview, route as continuityRoute, truncateUtf16 } from '../src/modules/continuity.ts'
 import {
+  MAX_PROJECTIONS_PER_RULE, MAX_PROJECTIONS_TOTAL, MAX_PROJECTION_WINDOW_MS,
   attach, attachHandoff, changeWork, claimWork, dismissHandoff, fire, forceRecover, getRule, getWork,
-  handoffToTycho, listIncomingHandoffs, listMail, nextRuns, releaseWork, replyMail, route as workRoute,
-  saveProgress, saveRule, sendMail, tick, type Fire, type IncomingHandoff, type Work,
+  handoffToTycho, listIncomingHandoffs, listMail, nextRuns, projectUpcoming, releaseWork, replyMail, route as workRoute,
+  saveProgress, saveRule, sendMail, tick, type Fire, type IncomingHandoff, type Rule, type Work,
 } from '../src/modules/work.ts'
 import { rig, until } from './rig.ts'
 
@@ -267,4 +268,47 @@ test('work M2: continuity enforces 32,768 UTF-16 budget with head/tail ellipsis,
   assert.equal(viaHttp.chars, preview.chars)
   const emojiCut = truncateUtf16('🚀'.repeat(40), 25)
   assert.ok(emojiCut.text.length <= 25 && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emojiCut.text))
+})
+
+test('work M2: GET /api/schedule?until= projects upcoming runs with 14d clamp, per-rule 48 cap, and global 480 cap', async (t) => {
+  const open: Open = async () => ({ async send() {}, async close() {} })
+  const r = await rig([{ id: 'a', command: 'a', label: 'Test', open }], undefined, { routes: [workRoute] })
+  t.after(() => r.close())
+
+  const topic = await r.create('时间轴投影')
+  const now = Date.now()
+  const fast = saveRule(r.host.hub, { project: topic.project, title: '每分钟高频', text: 'fast', mode: 'independent', kind: 'cron', cron: '* * * * *', tz: 'UTC' })
+  const daily = saveRule(r.host.hub, { project: topic.project, title: '每日巡检', text: 'daily', mode: 'independent', kind: 'interval', everyMs: 86_400_000, runAt: now + 3_600_000 })
+  saveRule(r.host.hub, { project: topic.project, title: '暂停规则', text: 'off', mode: 'independent', kind: 'interval', everyMs: 60_000, runAt: now + 60_000, enabled: false })
+
+  // Backward compatible without ?until=
+  const legacy = await r.api<Record<string, unknown>>(`schedule?project=${topic.project}`)
+  assert.equal('projections' in legacy, false)
+  assert.equal('truncatedRules' in legacy, false)
+
+  // Clamps to 14d max, enforces 48 runs/rule cap, excludes disabled rules
+  const far = await r.api<{ projections: Array<{ ruleId: string; projectId: string; title: string; at: number }>; truncatedRules: string[] }>(
+    `schedule?project=${topic.project}&until=${now + 60 * 86_400_000}`,
+  )
+  const fastRuns = far.projections.filter((p) => p.ruleId === fast.id)
+  const dailyRuns = far.projections.filter((p) => p.ruleId === daily.id)
+  assert.equal(fastRuns.length, MAX_PROJECTIONS_PER_RULE)
+  assert.ok(far.truncatedRules.includes(fast.id))
+  assert.equal(dailyRuns.length, 14)
+  assert.ok(far.projections.every((p) => p.at <= now + MAX_PROJECTION_WINDOW_MS + 10_000 && p.projectId === topic.project && p.title.length > 0))
+  assert.equal(far.projections.some((p) => p.title === '暂停规则'), false)
+
+  // Clamps past ?until= to [now, now]
+  const past = await r.api<{ projections: unknown[] }>(`schedule?project=${topic.project}&until=${now - 60_000}`)
+  assert.equal(past.projections.length, 0)
+  await assert.rejects(() => r.api(`schedule?project=${topic.project}&until=not-a-number`))
+
+  // Global 480 cap across 12 high-frequency rules
+  const many: Rule[] = Array.from({ length: 12 }, (_, i) => ({
+    id: `r-${i}`, project: topic.project, title: `Rule ${i}`, text: 't', mode: 'independent', binding: '[]',
+    kind: 'interval', everyMs: 60_000, next: now + 60_000 + i * 1_000, tz: 'UTC', missed: 'once', enabled: true,
+  }))
+  const capped = projectUpcoming(many, now + 86_400_000, now)
+  assert.equal(capped.projections.length, MAX_PROJECTIONS_TOTAL)
+  assert.equal(capped.truncatedRules.length, 12)
 })

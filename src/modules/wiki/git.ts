@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Fault, ensure } from '../../contracts/errors.ts'
 import type { Hub } from '../../host/hub.ts'
 import type { Store } from '../../store/store.ts'
@@ -13,6 +14,67 @@ export type CommitEntry = { commit: string; time: string; title: string; files: 
 type Env = Record<string, string>
 const inflight = new Map<string, Promise<unknown>>()
 const SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const NETWORK_CMDS = new Set(['clone', 'fetch', 'pull', 'push', 'ls-remote'])
+const GITHUB_HEADER_KEY = 'http.https://github.com/.extraHeader'
+let configEnvOk: boolean | undefined
+
+export function isGitHubHttpsUrl(remote?: string): boolean {
+  try { const u = new URL((remote ?? '').trim()); return u.protocol === 'https:' && u.hostname.toLowerCase() === 'github.com' && !u.username && !u.password }
+  catch { return false }
+}
+
+export function readGitHubToken(dataDir?: string): string | undefined {
+  if (!dataDir) return undefined
+  const file = join(dataDir, 'secrets', 'github')
+  try { const st = lstatSync(file); if (!st.isFile() || st.isSymbolicLink()) return undefined } catch { return undefined }
+  const raw = readFileSync(file, 'utf8').trim()
+  if (!raw) return undefined
+  let token = raw
+  if (raw[0] === '{') { try { const p = JSON.parse(raw) as Record<string, unknown>, v = p.token ?? p.pat ?? p.access_token; token = typeof v === 'string' ? v.trim() : '' } catch { return undefined } }
+  return token && !/[\x00-\x1f\x7f]/.test(token) ? token : undefined
+}
+export function scrubGitSecrets(text: string, token?: string): string {
+  const b64 = token ? Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64') : ''
+  return (token ? text.split(b64).join('[REDACTED]').split(token).join('[REDACTED]') : text)
+    .replace(/AUTHORIZATION:\s*basic\s+[A-Za-z0-9+/=]+/gi, 'AUTHORIZATION: basic [REDACTED]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, '[REDACTED]')
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
+}
+export function githubAuthEnv(remote?: string, dataDir?: string, baseEnv?: Env): Env {
+  const token = isGitHubHttpsUrl(remote) ? readGitHubToken(dataDir) : undefined
+  if (!token) return baseEnv ?? {}
+  const prev = Number(baseEnv?.GIT_CONFIG_COUNT ?? 0), idx = Number.isInteger(prev) && prev > 0 ? prev : 0
+  return { ...(baseEnv ?? {}), GIT_CONFIG_COUNT: String(idx + 1), [`GIT_CONFIG_KEY_${idx}`]: GITHUB_HEADER_KEY, [`GIT_CONFIG_VALUE_${idx}`]: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')}` }
+}
+function readOriginUrl(cwd: string): string | undefined {
+  for (const cfg of [join(cwd, '.git', 'config'), join(cwd, 'config')]) {
+    let text: string; try { text = readFileSync(cfg, 'utf8') } catch { continue }
+    let inOrigin = false
+    for (const line of text.split(/\r?\n/).map((l) => l.trim())) {
+      if (!line || line[0] === '#' || line[0] === ';') continue
+      if (line[0] === '[') { inOrigin = /^\[remote\s+"origin"\]$/i.test(line); continue }
+      const m = inOrigin ? /^url\s*=\s*(.+)$/i.exec(line) : null; if (m) return m[1]!.trim()
+    }
+  }
+}
+function gitSupportsConfigEnv(): boolean {
+  if (configEnvOk !== undefined) return configEnvOk
+  try { const m = /(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })); configEnvOk = m ? Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 31) : true }
+  catch { configEnvOk = true }
+  return configEnvOk
+}
+export function resolveGitAuthEnv(cwd: string, args: string[], env?: Env): { env: Env; token?: string; remote?: string } {
+  const base = env ?? {}
+  if (!NETWORK_CMDS.has(args[0] ?? '') || Object.values(base).some((v) => v.toLowerCase() === GITHUB_HEADER_KEY.toLowerCase())) return { env: base }
+  const parent = dirname(resolve(cwd)), dataDir = basename(parent) === 'wiki' || basename(parent) === 'skill-index' ? dirname(parent) : undefined
+  const remote = args.find(isGitHubHttpsUrl) ?? readOriginUrl(cwd), token = isGitHubHttpsUrl(remote) ? readGitHubToken(dataDir) : undefined
+  return token ? { env: githubAuthEnv(remote, dataDir, base), token, remote } : { env: base }
+}
+function makeAskpass(token: string): { dir: string; env: Env } {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-askpass-')), win = process.platform === 'win32', file = join(dir, win ? 'askpass.cmd' : 'askpass.sh')
+  writeFileSync(file, win ? '@echo off\r\necho %~1 | findstr /i "username" >nul && (echo x-access-token) || (echo %TYCHO_GIT_TOKEN%)\r\n' : '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf "%s\\n" "x-access-token" ;; *) printf "%s\\n" "$TYCHO_GIT_TOKEN" ;; esac\n', { mode: 0o700 })
+  return { dir, env: { GIT_ASKPASS: file, TYCHO_GIT_TOKEN: token } }
+}
 
 export async function exclusive<T>(path: string, work: () => Promise<T>) {
   const prior = inflight.get(path)
@@ -46,17 +108,24 @@ export function allowedCloneRoots(store?: Store): string[] {
 export function command(cwd: string, args: string[], input?: string, env?: Env, optional = false) {
   return new Promise<Buffer>((done, reject) => {
     const hooksPath = (args.includes('--bare') || isBareRepo(cwd)) ? join(cwd, 'tycho-empty-hooks') : join(cwd, '.git', 'tycho-empty-hooks')
+    const resolved = resolveGitAuthEnv(cwd, args, env)
+    let extraEnv = resolved.env, askpassDir: string | undefined
+    if (resolved.token && !gitSupportsConfigEnv()) {
+      const ap = makeAskpass(resolved.token)
+      askpassDir = ap.dir; extraEnv = { ...(env ?? {}), ...ap.env }
+    }
     const git = execFile('git', [
       '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'core.hooksPath=' + hooksPath,
       '-c', 'user.name=Tycho', '-c', 'user.email=tycho@localhost', '-c', 'commit.gpgSign=false',
-      '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '--literal-pathspecs', ...args,
+      '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...(askpassDir ? ['-c', 'credential.helper='] : []), '--literal-pathspecs', ...args,
     ], {
       cwd, encoding: 'buffer', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024,
-      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_'))), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...env },
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_'))), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...extraEnv },
     }, (err, out) => {
+      if (askpassDir) rmSync(askpassDir, { recursive: true, force: true })
       if (!err) return done(out)
       if (optional && err.code === 1) return done(Buffer.alloc(0))
-      reject(new Fault('Git ' + args[0] + ' 未完成，请检查仓库、分支、文件改动和远端登录。', 409))
+      reject(new Fault(scrubGitSecrets('Git ' + (args[0] ?? '') + ' 未完成，请检查仓库、分支、文件改动和远端登录。', resolved.token), 409))
     })
     git.stdin?.on('error', () => {})
     git.stdin?.end(input)

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { ChevronRight, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import type { Entry } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
@@ -141,7 +141,7 @@ export function InboxView() {
           const from = op.origin.topic ? (state.topics.find((t) => t.id === op.origin.topic)?.name ?? tr('已关闭话题')) : tr('项目 MCP 客户端')
           return (
             <details key={op.id} open={op.state === 'pending'} className="group/operation px-4 py-3 [overflow-wrap:anywhere]">
-              <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-ui font-medium text-content"><span>{[pName(op.project), target, update && tr('升级 {0}', update.driver)].filter(Boolean).join(' · ')}</span><Lozenge tone={opTone(op.state, exp)}>{label}</Lozenge></summary>
+              <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-ui font-medium text-content"><span className="inline-flex items-center gap-1.5"><ChevronRight className="h-4 w-4 shrink-0 text-content-secondary transition-transform duration-[var(--duration-fast)] ease-ui group-open/operation:rotate-90" aria-hidden="true" /><span>{[pName(op.project), target, update && tr('升级 {0}', update.driver)].filter(Boolean).join(' · ')}</span></span><Lozenge tone={opTone(op.state, exp)}>{label}</Lozenge></summary>
               <div className="mt-3 hidden flex-col gap-2.5 group-open/operation:flex">
                 <div className="flex flex-wrap items-center gap-2 text-caption text-content-secondary tabular"><span>{`${pName(op.project)} · ${from}`}</span><IdChip id={op.action.machine_id} prefix={tr('机器标识')} />{op.action.cwd && <code className="font-code text-content">{op.action.cwd}</code>}<IdChip id={op.id} prefix={tr('操作编号')} /><span>{fmtDate(op.at)}</span></div>
                 {update ? (

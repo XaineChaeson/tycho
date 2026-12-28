@@ -188,3 +188,10 @@ export type AssetManifest = {
   version: 1
   files: Record<string, AssetManifestEntry>
 }
+
+export type ScheduleProjection = {
+  ruleId: string
+  projectId: string
+  title: string
+  at: number
+}

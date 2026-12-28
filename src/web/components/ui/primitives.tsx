@@ -81,8 +81,8 @@ export const Tooltip = ({ content, children }: { content: ReactNode; children: R
 )
 
 export const PageHeader = ({ title, subtitle, actions, className }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; className?: string }) => (
-  <header className={cn('flex flex-wrap items-start justify-between gap-3 pb-4', className)}>
-    <div className="min-w-0 flex-1"><h1 className="m-0 text-page font-semibold tracking-[var(--tracking-tight)] leading-[var(--leading-title)] text-content">{title}</h1>{subtitle && <p className="mt-1 mb-0 text-ui text-content-secondary">{subtitle}</p>}</div>
+  <header className={cn('flex flex-col gap-3 pb-4 sm:flex-row sm:items-start sm:justify-between', className)}>
+    <div className="min-w-0 sm:flex-1"><h1 className="m-0 text-page font-semibold tracking-[var(--tracking-tight)] leading-[var(--leading-title)] text-content">{title}</h1>{subtitle && <p className="mt-1 mb-0 text-ui text-content-secondary">{subtitle}</p>}</div>
     {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
   </header>
 )

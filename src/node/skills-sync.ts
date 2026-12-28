@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Fault, ensure } from '../contracts/errors.ts'
@@ -18,6 +18,13 @@ const MIRROR_STATE = '.tycho-mirror-state.json'
 const MANAGED_MANIFEST = '.tycho-managed-skills.json'
 const MAX_REVS = 5
 const SAFE_PART = /^(?!\.{1,2}$)(?!\.git$)(?!(?:con|prn|aux|nul|lpt\d|com\d)(?:\..*)?$)[^\x00-\x1f\\/:*?"<>|\uFFFD]+$/i
+const LEGACY_MIRROR_RE = /(?:^|\/)\.tycho\/(?:[^/]+\/)*skills-mirror(?:\/|$)|(?:^|\/)host\/nodes\/[^/]+\/skills-mirror(?:\/|$)/i
+
+export function defaultSkillTargetDirs(home = homedir()): string[] {
+  const dirs = [join(home, '.agents', 'skills')]
+  for (const parent of ['.codex', '.claude']) if (existsSync(join(home, parent))) dirs.push(join(home, parent, 'skills'))
+  return dirs.map((d) => resolve(d))
+}
 
 function assertPart(part: string, label: string): void {
   ensure(part.length > 0 && part.length <= 128 && !/[ .]$/.test(part) && SAFE_PART.test(part), `${label}无效`, 400, 'INVALID_SKILL_PATH')
@@ -31,6 +38,22 @@ function assertRelPath(rel: string): void {
 }
 function rawExists(p: string): boolean {
   try { lstatSync(p); return true } catch (e: any) { if (e?.code === 'ENOENT') return false; throw e }
+}
+function isLegacyMirrorLink(p: string, mirrorDir: string): boolean {
+  try {
+    if (!lstatSync(p).isSymbolicLink()) return false
+    const target = resolve(dirname(p), readlinkSync(p).replace(/^\\\\\?\\/, ''))
+    return inside(mirrorDir, target) || LEGACY_MIRROR_RE.test(target.replace(/\\/g, '/'))
+  } catch { return false }
+}
+function isReplaceableLink(p: string, mirrorDir: string): boolean {
+  try { if (!lstatSync(p).isSymbolicLink()) return false } catch { return false }
+  try { statSync(p) } catch (e: any) { return e?.code === 'ENOENT' || e?.code === 'ENOTDIR' || e?.code === 'ELOOP' }
+  return isLegacyMirrorLink(p, mirrorDir)
+}
+function removeEntry(p: string): void {
+  try { if (lstatSync(p).isSymbolicLink()) { try { unlinkSync(p) } catch { rmdirSync(p) }; return } } catch { return }
+  rmSync(p, { recursive: true, force: true, maxRetries: 4 })
 }
 function readJson<T>(file: string, fallback: T): T {
   try { return JSON.parse(readFileSync(file, 'utf8')) as T } catch (e: any) {
@@ -88,7 +111,7 @@ function swapDir(targetDir: string, slug: string, srcDir: string): void {
   try {
     if (rawExists(dest)) { renameSync(dest, backup); backed = true }
     renameSync(stage, dest)
-    if (backed) rmSync(backup, { recursive: true, force: true, maxRetries: 4 })
+    if (backed) removeEntry(backup)
   } catch (err) {
     rmSync(stage, { recursive: true, force: true, maxRetries: 4 })
     if (backed && !rawExists(dest) && rawExists(backup)) renameSync(backup, dest)
@@ -112,7 +135,7 @@ export function syncSkillsOnNode(nodeDataDir: string, bundles: SkillBundleItem[]
   const root = mirrorRoot(nodeDataDir)
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const state = loadMirror(root)
-  const targetDirs = opts?.homeProjection === 'none' ? [] : [...new Set((opts?.targetDirs ?? [join(homedir(), '.agents', 'skills')]).map((d) => resolve(d)))]
+  const targetDirs = opts?.homeProjection === 'none' ? [] : [...new Set((opts?.targetDirs ?? defaultSkillTargetDirs()).map((d) => resolve(d)))]
   const now = Date.now()
   const incoming = new Map<string, { item: SkillBundleItem; mirrorPath: string; mirrorStatus: 'installed' | 'updated' | 'unchanged' }>()
 
@@ -152,20 +175,26 @@ export function syncSkillsOnNode(nodeDataDir: string, bundles: SkillBundleItem[]
       const dest = join(targetDir, slug)
       const existsOnDisk = rawExists(dest)
       const managed = manifest.managed[slug]
+      const replaceable = existsOnDisk && isReplaceableLink(dest, root)
       const f = flags.get(slug)!
-      if (existsOnDisk && !managed) { f.preserved = true; continue } // 同名个人安装保留: never overwrite or delete
-      if (managed && existsOnDisk && managed.revision === item.revision) { f.unchanged = true; continue }
+      if (existsOnDisk && !managed && !replaceable) { f.preserved = true; continue } // 同名个人安装保留: never overwrite or delete
+      if (managed && existsOnDisk && !replaceable && managed.revision === item.revision) { f.unchanged = true; continue }
       swapDir(targetDir, slug, mirrorPath)
       manifest.managed[slug] = { revision: item.revision, mirrorPath, updatedAt: now }
-      if (managed && existsOnDisk) f.updated = true
+      if (managed && existsOnDisk && !replaceable) f.updated = true
       else f.installed = true
     }
     for (const slug of Object.keys(manifest.managed)) {
       if (incoming.has(slug)) continue
       const dest = join(targetDir, slug)
-      if (rawExists(dest)) rmSync(dest, { recursive: true, force: true, maxRetries: 4 })
+      if (rawExists(dest)) removeEntry(dest)
       delete manifest.managed[slug]
       removedManaged.add(slug)
+    }
+    for (const name of readdirSync(targetDir)) {
+      if (name.startsWith('.') || incoming.has(name) || manifest.managed[name]) continue
+      const dest = join(targetDir, name)
+      if (isLegacyMirrorLink(dest, root)) { removeEntry(dest); removedManaged.add(name) }
     }
     writeJsonAtomic(join(targetDir, MANAGED_MANIFEST), manifest)
   }
@@ -197,12 +226,13 @@ export function rollbackSkillOnNode(nodeDataDir: string, slug: string, opts?: { 
   writeJsonAtomic(join(root, MIRROR_STATE), state)
 
   const explicit = opts?.targetDirs?.map((d) => resolve(d))
-  for (const targetDir of explicit ? [...new Set(explicit)] : [resolve(join(homedir(), '.agents', 'skills'))]) {
+  for (const targetDir of explicit ? [...new Set(explicit)] : defaultSkillTargetDirs()) {
     const manifestPath = join(targetDir, MANAGED_MANIFEST)
     if (!explicit && !existsSync(manifestPath)) continue
     const manifest = loadManaged(targetDir)
     const managed = manifest.managed[slug]
-    if (rawExists(join(targetDir, slug)) && !managed) continue // Preserve personal install even during rollback
+    const dest = join(targetDir, slug)
+    if (rawExists(dest) && !managed && !isReplaceableLink(dest, root)) continue // Preserve personal install even during rollback
     if (!explicit && !managed) continue
     mkdirSync(targetDir, { recursive: true, mode: 0o700 })
     swapDir(targetDir, slug, mirrorPath)

@@ -1236,7 +1236,36 @@ export const english = {
   "未检测到可用额度": "No quota telemetry available",
   "来源概览": "Sources overview",
   "管理技能": "Manage skills",
-  "当前": "Current"
+  "当前": "Current",
+
+  // Phase 13: Schedule Timeline & Rule Detail Sheet
+  "时间轴": "Timeline",
+  "定时时间轴": "Schedule timeline",
+  "自动": "Auto",
+  "现在": "Now",
+  "全部": "All",
+  "仅启用": "Enabled",
+  "有失败": "Failed",
+  "显示全部（{0}）": "Show all ({0})",
+  "重置缩放": "Reset zoom",
+  "回到现在": "Back to now",
+  "另有 {0} 项 · 跳至 {1} →": "{0} more · Jump to {1} →",
+  "未来 {0} 次 · 近期 {1} 次": "{0} upcoming · {1} recent",
+  "成功": "Succeeded",
+  "跳过/未确认": "Skipped / Unconfirmed",
+  "下次触发": "Next run",
+  "后续计划": "Projected",
+  "尚无定时计划": "No scheduled runs yet",
+  "创建定时规则后，这里会展示近期执行记录与未来触发计划。": "Create a schedule rule to visualize recent runs and upcoming triggers.",
+  "当前时间窗内暂无触发": "No triggers in this window",
+  "点击查看规则详情": "Click to inspect rule",
+  "规则详情": "Rule details",
+  "跳转到对话": "Jump to chat",
+  "未来计划": "Upcoming runs",
+  "近期执行": "Recent runs",
+  "高频规则：时间轴仅展示前 48 次预测触发，下方列出最近 6 次": "High-frequency rule: timeline shows the next 48 projected runs; next 6 listed below",
+  "共 {0} 项触发": "{0} triggers",
+  "另有 {0} 项…": "+{0} more…"
 } as const
 
 export const errorMessages: Record<string, string> = {

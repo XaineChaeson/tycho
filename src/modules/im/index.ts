@@ -9,7 +9,7 @@ import {
   alert, attach as coreAttach, available, destination, getChannelToggles, hash, projectAvailable,
   pruneImRetention, readGroupContext, reconnect, redeemImLoginToken, rememberDataDir, safeReadSecret,
   safeUnlink, sendFromIm, sendWecomApprovalCard, sendWecomCard, sendWecomNodeAdmissionCard,
-  setChannelToggles, setImHooks, status, type Binding, type BotConfig, type ImChannel,
+  setChannelToggles, setImHooks, status, type Binding, type BotConfig, type GroupPolicy, type ImChannel,
 } from './core.ts'
 import { flushDigests, getDndConfig, isQuietTime, listDigestBuckets, sendAlert, setDndConfig } from './dnd.ts'
 import { wx } from './ilink.ts'
@@ -32,7 +32,7 @@ type SourceMode = 'notify' | 'record' | 'session' | 'external'
 type SourceKind = 'tycho-v1' | 'standard-webhooks' | 'github'
 type Source = { id: string; name: string; kind: SourceKind; project: string; topic: string; mode: SourceMode; binding?: string; file: string; repo?: string; instruction?: string; reply?: boolean }
 type LeadRoute = { project: string; topic?: string; binding?: string }
-type SourceMeta = { retiring?: { file: string; retiresAt: number }; projects?: string[]; leadRoutes?: Record<string, LeadRoute>; queue?: string; session?: string }
+type SourceMeta = { retiring?: { file: string; retiresAt: number }; projects?: string[]; leadRoutes?: Record<string, LeadRoute>; broadcastGroups?: boolean; broadcastGroupIds?: string[]; queue?: string; session?: string }
 type Fire = { id: string; code?: string; source: string; project: string; topic: string; event: string; digest: string; at: number; run?: string }
 export type ExternalDelivery = {
   id: string; source: string; project: string; topic?: string; queue?: string; session?: string
@@ -42,7 +42,31 @@ export type ExternalDelivery = {
 
 const DEFAULT_GRACE_MS = 24 * 60 * 60_000
 const MAX_GRACE_MS = 30 * 24 * 60 * 60_000
-const getSourceMeta = (store: Store, id: string) => store.getMeta<SourceMeta>('im-source-meta', id)
+
+export function normalizeLeadRoutes(raw: unknown): Record<string, LeadRoute> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, LeadRoute> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim(); if (!key) continue
+    if (typeof v === 'string') { if (v.trim()) out[key] = { project: v.trim() } }
+    else if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const o = v as Record<string, unknown>, project = typeof o.project === 'string' ? o.project.trim() : ''
+      if (project) out[key] = { project, ...(typeof o.topic === 'string' && o.topic.trim() ? { topic: o.topic.trim() } : {}), ...(typeof o.binding === 'string' && o.binding.trim() ? { binding: o.binding.trim() } : {}) }
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+const normalizeGroupIds = (raw: unknown): string[] | undefined => {
+  if (!Array.isArray(raw)) return undefined
+  const ids = [...new Set(raw.filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean))]
+  return ids.length ? ids : undefined
+}
+function getSourceMeta(store: Store, id: string): SourceMeta | undefined {
+  const raw = store.getMeta<Record<string, unknown>>('im-source-meta', id)
+  if (!raw || typeof raw !== 'object') return undefined
+  const leadRoutes = normalizeLeadRoutes(raw.leadRoutes), broadcastGroupIds = normalizeGroupIds(raw.broadcastGroupIds)
+  return { ...(raw as SourceMeta), ...(leadRoutes ? { leadRoutes } : raw.leadRoutes !== undefined ? { leadRoutes: undefined } : {}), ...(broadcastGroupIds ? { broadcastGroupIds } : raw.broadcastGroupIds !== undefined ? { broadcastGroupIds: undefined } : {}) }
+}
 
 export function listExternalQueue(store: Store, opts: { project?: string; state?: string; limit?: number } = {}): ExternalDelivery[] {
   const limit = Math.min(200, Math.max(1, opts.limit ?? 50))
@@ -173,7 +197,7 @@ export const route: Route = (req) => {
       bindings: store.listImBindings<Binding>(),
       sources: store.listImSources<Source>().map(({ file: _file, ...rest }) => {
         const meta = getSourceMeta(store, rest.id)
-        return { ...rest, ...(meta?.retiring ? { retiresAt: meta.retiring.retiresAt } : {}), ...(meta?.projects ? { projects: meta.projects } : {}), ...(meta?.leadRoutes ? { leadRoutes: meta.leadRoutes } : {}), ...(meta?.queue ? { queue: meta.queue } : {}), ...(meta?.session ? { session: meta.session } : {}) }
+        return { ...rest, ...(meta?.retiring ? { retiresAt: meta.retiring.retiresAt } : {}), ...(meta?.projects ? { projects: meta.projects } : {}), ...(meta?.leadRoutes ? { leadRoutes: meta.leadRoutes } : {}), ...(meta?.broadcastGroupIds ? { broadcastGroupIds: meta.broadcastGroupIds } : {}), ...(meta?.queue ? { queue: meta.queue } : {}), ...(meta?.session ? { session: meta.session } : {}) }
       }),
       events: store.listRecentImFires<Fire>(limit).map((f) => ({ id: f.id, topic: f.topic, project: f.project, source: f.source, at: f.at, state: progress(req, f) })),
       outgoing: listRecentOutbox(store, limit),
@@ -219,11 +243,15 @@ export const route: Route = (req) => {
     store.write(() => {
       store.removeImBinding(id)
       for (const source of store.listImSources<Source>()) {
-        if (source.binding !== id) continue
         const meta = getSourceMeta(store, source.id)
-        filesToRemove.push(source.file)
-        if (meta?.retiring?.file) filesToRemove.push(meta.retiring.file)
-        store.removeImSource(source.id); store.removeMeta('im-source-meta', source.id)
+        if (source.binding === id) {
+          filesToRemove.push(source.file); if (meta?.retiring?.file) filesToRemove.push(meta.retiring.file)
+          store.removeImSource(source.id); store.removeMeta('im-source-meta', source.id)
+        } else if (meta?.broadcastGroupIds?.includes(id)) {
+          const rest = meta.broadcastGroupIds.filter((gid) => gid !== id), next: SourceMeta = { ...meta }
+          if (rest.length) next.broadcastGroupIds = rest; else delete next.broadcastGroupIds
+          store.putMeta('im-source-meta', source.id, next, source.project)
+        }
       }
       store.after(() => { for (const f of filesToRemove) safeUnlink(f) })
     })
@@ -236,9 +264,10 @@ export const route: Route = (req) => {
     })
   }
   if (action === 'source') {
-    const mode: SourceMode = body.mode ?? (body.binding ? 'notify' : 'record')
+    const broadcastGroupIds = normalizeGroupIds(body.broadcastGroupIds)
+    const mode: SourceMode = body.mode ?? (body.binding || broadcastGroupIds?.length ? 'notify' : 'record')
     ensure(['notify', 'record', 'session', 'external'].includes(mode), '不支持的处理方式')
-    const binding = mode === 'notify' ? store.needImBinding<Binding>(required(body.binding)) : undefined
+    const binding = mode === 'notify' && (body.binding || !broadcastGroupIds?.length) ? store.needImBinding<Binding>(required(body.binding)) : undefined
     if (binding) destination(hub, binding.topic, binding.project, binding.id)
     const project = required(binding?.project ?? body.project ?? (Array.isArray(body.projects) ? body.projects[0] : undefined))
     const topic = mode === 'external' ? (body.topic ? required(body.topic) : '') : required(binding?.topic ?? body.topic)
@@ -254,9 +283,13 @@ export const route: Route = (req) => {
     const instruction = mode === 'session' ? required(body.instruction, '处理要求', 4000) : mode === 'external' && body.instruction ? required(body.instruction, '处理要求', 4000) : undefined
     const reply = (mode === 'session' || mode === 'external') && kind === 'tycho-v1' && body.reply === true
     const projects = parseProjects(hub, project, body.projects), leadRoutes = parseLeadRoutes(hub, body.leadRoutes)
+    if (broadcastGroupIds) {
+      const allowed = new Set<string>([project, ...(projects ?? []), ...Object.values(leadRoutes ?? {}).map((r) => r.project)])
+      for (const gid of broadcastGroupIds) { const gb = store.needImBinding<Binding>(gid); ensure(gb.group && allowed.has(gb.project) && available(hub, gb), '广播群绑定无效', 409) }
+    }
     const queue = mode === 'external' && body.queue ? required(body.queue, '队列名称', 160) : undefined
     const session = mode === 'external' && body.session ? required(body.session, '外部会话', 160) : undefined
-    const meta: SourceMeta = { ...(projects ? { projects } : {}), ...(leadRoutes ? { leadRoutes } : {}), ...(queue ? { queue } : {}), ...(session ? { session } : {}) }
+    const meta: SourceMeta = { ...(projects ? { projects } : {}), ...(leadRoutes ? { leadRoutes } : {}), ...(broadcastGroupIds ? { broadcastGroupIds } : {}), ...(queue ? { queue } : {}), ...(session ? { session } : {}) }
     const secret = makeSecret(kind), file = saveKey(req.data, secret)
     try {
       store.write(() => {
@@ -395,7 +428,7 @@ function resolveTargets(req: Request, source: Source, meta: SourceMeta | undefin
   if (requested) {
     ensure(allowed.has(requested), '来源没有此项目权限', 403)
     const matched = Object.values(meta?.leadRoutes ?? {}).find((r) => r.project === requested)
-    if (matched) return [{ project: matched.project, topic: pickTopic(matched.project, matched.topic), binding: matched.binding }]
+    if (matched) return [{ project: matched.project, topic: pickTopic(matched.project, matched.topic), binding: matched.binding ?? (matched.project === source.project ? source.binding : undefined) }]
     return [{ project: requested, topic: pickTopic(requested), binding: requested === source.project ? source.binding : undefined }]
   }
   if (Array.isArray(data?.projects) && data.projects.length && meta?.projects?.length) {
@@ -404,6 +437,21 @@ function resolveTargets(req: Request, source: Source, meta: SourceMeta | undefin
     return list.map((proj) => ({ project: proj, topic: pickTopic(proj), binding: proj === source.project ? source.binding : undefined }))
   }
   return [{ project: source.project, topic: source.topic, binding: source.binding }]
+}
+
+function resolveNotifyBindings(hub: Hub, store: Store, source: Source, meta: SourceMeta | undefined, target: DeliveryTarget): Binding[] {
+  const out: Binding[] = [], seen = new Set<string>(), allowed = allowedProjects(source, meta)
+  const botId = store.getImChannel<BotConfig>('bot')?.id, wxId = wx(hub)?.id
+  if (target.binding) { const p = destination(hub, target.topic, target.project, target.binding); out.push(p); seen.add(p.id) }
+  const groupIds = meta?.broadcastGroupIds?.length ? meta.broadcastGroupIds : !target.binding && source.mode === 'notify' && meta?.broadcastGroups === true ? store.listImBindings<Binding>().filter((b) => b.group && b.project === target.project).map((b) => b.id) : []
+  for (const bid of groupIds) {
+    if (seen.has(bid)) continue
+    const b = store.getImBinding<Binding>(bid)
+    if (!b || !allowed.has(b.project) || b.bot !== (b.channel === 'weixin' ? wxId : botId) || !available(hub, b)) continue
+    if (b.group && store.getMeta<GroupPolicy>('im-group-policy', b.id)?.enabled === false) continue
+    out.push(b); seen.add(b.id)
+  }
+  return out
 }
 
 export const publicRoute: Route = async (req) => {
@@ -474,7 +522,10 @@ export const publicRoute: Route = async (req) => {
         }
         hub.changed()
       } else {
-        if (target.binding) { const sent = alert(hub, { id, project: target.project, topic: target.topic, binding: target.binding, text }); if (sent.code) fire.code = sent.code }
+        resolveNotifyBindings(hub, store, source, meta, target).forEach((b, i) => {
+          const sent = alert(hub, { id: i === 0 ? id : `${id}:${b.id}`, project: b.project, topic: b.topic, binding: b.id, text })
+          if (!fire.code && sent.code) fire.code = sent.code
+        })
         hub.record(target.topic, { type: 'status', state: 'notification', text, detail: { source: source.id, id } })
       }
       store.putImFire(fire)

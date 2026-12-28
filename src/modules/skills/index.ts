@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, rm } from 'node:fs/promises'
+import { existsSync, mkdirSync } from 'node:fs'
+import { lstat, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parseDocument } from 'yaml'
 import { ensure, required, uid } from '../../contracts/errors.ts'
 import type { Route } from '../../host/server.ts'
 import type { SkillBundleItem } from '../../node/skills-sync.ts'
 import type { Store } from '../../store/store.ts'
-import { allowedCloneRoots, command, endpoint, exclusive } from '../wiki/git.ts'
+import { allowedCloneRoots, command, endpoint, exclusive, isBareRepo } from '../wiki/git.ts'
 
 export type Skill = { slug: string; name: string; description: string; bytes: number; files: number; revision: string }
 export type Source = { id: string; name: string; remote: string; branch: string; subpath: string; commit: string; updated: number; skills: Skill[] }
@@ -35,8 +36,10 @@ const safePart = (part: string) =>
 const safePath = (path: string) => path.split('/').every(safePart)
 const git = async (dir: string, ...args: string[]) => (await command(dir, args)).toString().trimEnd()
 
+const SOURCE_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9A-HJKMNP-TV-Z]{26})$/i
+
 function cacheDir(store: Store, id: string): string {
-  ensure(/^[a-f0-9-]{36}$/.test(id), '技能源编号无效')
+  ensure(SOURCE_ID_RE.test(id), '技能源编号无效')
   const file = store.db.location()
   ensure(file, '需要持久化存储')
   return join(dirname(file), 'skill-index', id)
@@ -180,12 +183,13 @@ export async function update(store: Store, body: Partial<Source> & { action: str
   const creating = body.action === 'register', id = creating ? uid() : required(body.id), dir = cacheDir(store, id)
   return exclusive(dir, async () => {
     const owner = dirname(dir)
-    await mkdir(owner, { recursive: true, mode: 0o700 })
+    mkdirSync(owner, { recursive: true, mode: 0o700 })
     ensure(!(await lstat(owner)).isSymbolicLink(), '技能缓存目录无效')
     const previous = creating ? null : store.needSkillSource<Source>(id)
+    const existingStat = await lstat(dir).catch((e: any) => (e?.code === 'ENOENT' ? null : Promise.reject(e)))
+    if (existingStat) ensure(!existingStat.isSymbolicLink() && existingStat.isDirectory(), '技能缓存无效')
     if (previous) {
       ensure(previous.commit === body.commit, '技能源已更新，请刷新', 409)
-      ensure(!(await lstat(dir)).isSymbolicLink(), '技能缓存无效')
       if (body.action === 'remove') {
         store.write(() => {
           for (const row of store.listSkillGrants<Grant>(id)) store.removeSkillGrant(skillKey(id, row.slug))
@@ -205,11 +209,14 @@ export async function update(store: Store, body: Partial<Source> & { action: str
     endpoint(source.remote, allowedCloneRoots(store))
     ensure(!source.subpath || safePath(source.subpath), '子目录必须是仓库内的相对路径')
     ensure(/^[\p{L}\d_][\p{L}\d._/-]*$/u.test(source.branch), '分支名无效')
-    if (creating) await mkdir(dir, { mode: 0o700 })
+    const createdDir = !existingStat
+    if (createdDir) mkdirSync(dir, { recursive: true, mode: 0o700 })
     try {
-      if (creating) await git(dir, 'init', '--bare', '--template=')
-      const prevScanned = previous ? await scan(dir, previous).catch(() => []) : []
-      if (previous?.commit) await git(dir, 'update-ref', `refs/tycho/commits/${previous.commit}`, previous.commit)
+      if (createdDir || !isBareRepo(dir)) await git(dir, 'init', '--bare', '--template=')
+      const prevScanned = previous && !createdDir && previous.commit ? await scan(dir, previous).catch(() => []) : []
+      if (previous?.commit && (await command(dir, ['rev-parse', '--verify', '--quiet', `${previous.commit}^{commit}`], undefined, undefined, true)).length) {
+        await git(dir, 'update-ref', `refs/tycho/commits/${previous.commit}`, previous.commit)
+      }
       const ref = `refs/heads/${source.branch}`
       await git(dir, 'check-ref-format', ref)
       await git(dir, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--depth=1', '--', source.remote, ref)
@@ -250,7 +257,7 @@ export async function update(store: Store, body: Partial<Source> & { action: str
         return store.putSkillSource(source)
       })
     } catch (error) {
-      if (creating) await rm(dir, { recursive: true, force: true })
+      if (createdDir) await rm(dir, { recursive: true, force: true })
       throw error
     }
   })
@@ -364,6 +371,7 @@ export async function bundle(store: Store, node: string, source?: string, slug?:
         : store.getMeta<string>(COMMIT_NS, skillKey(grant.source, grant.revision)) ?? store.getMeta<PendingSkillUpdate>(PENDING_NS, skillKey(grant.source, grant.slug))?.currentCommit
       if (!commit) continue
       const dir = cacheDir(store, src.id)
+      if (!existsSync(dir)) continue
       const built = await exclusive(dir, async () => {
         const found = (await scan(dir, { ...src, commit })).find((f) => f.skill.slug === grant.slug && f.skill.revision === grant.revision)
         if (!found) return null
@@ -381,6 +389,7 @@ export async function bundle(store: Store, node: string, source?: string, slug?:
   const authorized = () => ensure(catalog(store, node).some((s) => s.source === source && s.slug === targetSlug && s.revision === targetRev), '请重新选择此版本及机器', 403)
   return exclusive(dir, async () => {
     authorized()
+    ensure(existsSync(dir), '技能缓存未就绪，请先刷新技能源', 409)
     const src = store.needSkillSource<Source>(source)
     const found = (await scan(dir, src)).find((f) => f.skill.slug === targetSlug)
     ensure(found?.skill.revision === targetRev, '技能快照已变化', 409)
