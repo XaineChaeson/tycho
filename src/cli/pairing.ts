@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Fault, ensure, uid } from '../contracts/errors.ts'
@@ -45,16 +45,32 @@ function parseLock(raw: string, fallbackRole: LockRole): PidLock | null {
   } catch { return null }
 }
 
-async function atomicWriteSecure(filePath: string, content: string): Promise<void> {
+async function atomicWriteSecure(filePath: string, content: string, expected?: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
   const temp = `${filePath}.tmp-${uid()}`
   try {
     await writeFile(temp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     await chmod(temp, 0o600).catch(() => {})
+    if (expected !== undefined) {
+      ensure((await lstat(filePath)).isFile() && await readFile(filePath, 'utf8') === expected, '节点配置已变更，请重启节点后重试')
+    }
     await rename(temp, filePath)
     await chmod(filePath, 0o600).catch(() => {})
   } finally {
     await rm(temp, { force: true }).catch(() => {})
+  }
+}
+
+// Persist only the command. Runtime drivers also contain discovery results and resolved environment values.
+export function driverCommandWriter(filePath: string, source: string) {
+  return async (id: string, previous: string, command: string) => {
+    const config = JSON.parse(source)
+    const matches = config.drivers.filter((d: { id: string }) => d.id === id)
+    ensure(matches.length === 1 && matches[0].command === previous, '工具配置已变更或编号重复')
+    matches[0].command = command
+    const next = JSON.stringify(config, null, 2) + '\n'
+    await atomicWriteSecure(filePath, next, source)
+    source = next
   }
 }
 

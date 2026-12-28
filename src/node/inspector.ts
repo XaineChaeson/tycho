@@ -173,6 +173,7 @@ export class Inspector {
       const probed = await adapter.probeControls(runtime, canonicalCwd).catch(() => undefined)
       if (probed?.length) probedControls = probed
     }
+    if (runtime.command !== driver.command) return // A concurrent update already switched executables.
     const controls = stripCatalogControls(probedControls)
     const canSignIn = discovered.canSignIn ?? Boolean(signInArgs(driver))
     const updatePlan = resolveDriverUpdatePlan(runtime, this.hooks?.updatePlanOpts)
@@ -380,6 +381,7 @@ export class Inspector {
         // best-effort retirement of idle handles
       }
 
+      const { saveDriverCommand } = cfg
       const jobPromise = executeDriverUpdate({
         nodeDataDir: cfg.data,
         attemptId,
@@ -388,6 +390,15 @@ export class Inspector {
         beforeVersion: payload.beforeVersion ?? installed.version,
         planOpts: this.hooks?.updatePlanOpts,
         runner: this.hooks?.updateRunner,
+        activateFallback: saveDriverCommand && (async (command, version) => {
+          const candidate = { ...installed, command }
+          await this.refreshDriver(candidate, cfg.folders[0])
+          ensure(candidate.available && candidate.version === version && candidate.probeStatus !== 'failed', '备用工具验证失败')
+          ensure(!installed.login || candidate.login === true, '备用工具登录状态异常')
+          await saveDriverCommand(driverId, installed.command, command)
+          Object.assign(installed, candidate)
+          try { this.onChange() } catch { /* Already committed. Reconnect sends the updated descriptor. */ }
+        }),
         onAfterSuccess: async () => {
           await this.refreshDriver(installed, cfg.folders[0])
           this.onChange()

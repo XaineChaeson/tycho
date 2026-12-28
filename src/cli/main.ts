@@ -39,7 +39,7 @@ import * as work from '../modules/work.ts'
 import { resolveDriverUpdatePlan } from '../node/driver-updater.ts'
 import { AgentNode, type Installed } from '../node/node.ts'
 import { Store } from '../store/store.ts'
-import { acquireLock, pairNodeWithHost, readLock, releaseLock, stopDaemon, updateLock } from './pairing.ts'
+import { acquireLock, driverCommandWriter, pairNodeWithHost, readLock, releaseLock, stopDaemon, updateLock } from './pairing.ts'
 import { installRelease, manageService, rollbackRelease, type ServiceAction, type ServicePlatform } from './service.ts'
 
 type Profile = Omit<Installed, 'open' | 'env'> & { adapter: string; env?: NodeJS.ProcessEnv }
@@ -238,7 +238,8 @@ export async function startNode(
   opts: { lockDir?: string; version?: string; attachSignals?: boolean } = {},
 ): Promise<StartedNode> {
   const resolved = typeof configOrPath === 'string' ? resolveConfigFile(configOrPath, 'node.json') : null
-  const raw = resolved ? (JSON.parse(await readFile(resolved.configPath, 'utf8')) as Record<string, any>) : (configOrPath as Record<string, any>)
+  const source = resolved ? await readFile(resolved.configPath, 'utf8') : undefined
+  const raw: Record<string, any> = source !== undefined ? JSON.parse(source) : configOrPath as Record<string, any>
   const lockDir = resolve(opts.lockDir ?? resolved?.lockDir ?? raw.data)
   await acquireLock(lockDir, 'node', {
     url: typeof raw.url === 'string' ? raw.url : undefined, nodeId: typeof raw.id === 'string' ? raw.id : undefined,
@@ -260,7 +261,8 @@ export async function startNode(
     const folders = [...new Set(resolvedFolders.filter((p): p is string => p !== null))]
     ensure(folders.length, '请先登记目录')
     const drivers = await prepareNodeDrivers(raw.drivers ?? [], folders[0])
-    node = new AgentNode({ ...(raw as any), folders, drivers }).start()
+    const saveDriverCommand = resolved && source !== undefined ? driverCommandWriter(resolved.configPath, source) : undefined
+    node = new AgentNode({ ...(raw as any), folders, drivers, saveDriverCommand }).start()
   } catch (err) {
     await releaseLock(lockDir, 'node').catch(() => {})
     throw err

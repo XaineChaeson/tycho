@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
-import { prepareNodeDrivers } from '../src/cli/main.ts'
+import { prepareNodeDrivers, startNode } from '../src/cli/main.ts'
 import type { HarnessAdapter, InstalledDriver, NativeEvent } from '../src/contracts/native.ts'
 import { openACP } from '../src/drivers/acp.ts'
 import { agyAdapter, buildAgyCatalogControls, parseAgyModels, parseAgyUsageQuota } from '../src/drivers/agy.ts'
@@ -205,6 +205,75 @@ test('Windows driver updater (G-07): PATHEXT shim, non-standard prefix ownership
   const fakeHome = join(dir, 'home'); mkdirSync(fakeHome, { recursive: true })
   const shadow = await executeDriverUpdate({ nodeDataDir: nodeData, attemptId: 'att-shadow', installed: drvA, beforeVersion: '0.178.0', planOpts: { ...opts, homeDir: fakeHome }, runner: async (s) => s.argv.includes(join(fakeHome, '.tycho', 'cli')) ? { exitCode: 0, signal: null, timedOut: false, output: 'ok' } : { exitCode: 243, signal: null, timedOut: false, output: 'EACCES' }, onAfterSuccess: async () => '0.178.0' })
   assert.equal(shadow.status, 'failed'); assert.match(shadow.error ?? '', /未完成激活|未更新/)
+})
+
+test('npm EACCES: activate only a verified local CLI, preserve node.json and use the new prefix after restart', { skip: process.platform === 'win32' }, async (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'tycho-fallback-')))
+  t.after(() => clean(home))
+  const local = join(home, '.tycho', 'cli'), file = join(home, 'node.json')
+  const install = (prefix: string, version: string) => {
+    const pkg = join(prefix, 'lib/node_modules/@openai/codex'), bin = join(prefix, 'bin/codex')
+    mkdirSync(pkg, { recursive: true })
+    mkdirSync(join(prefix, 'bin'), { recursive: true })
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@openai/codex', version, bin: { codex: 'cli.js' } }))
+    writeFileSync(join(pkg, 'cli.js'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    symlinkSync(join(pkg, 'cli.js'), bin)
+    return bin
+  }
+  const original = install(join(home, 'system'), '0.169.0'), command = install(local, '0.180.0')
+  const driver = { id: 'work', adapter: 'codex', label: 'Work', command: original }
+  const cfg = { id: 'n', name: 'test', data: join(home, 'data'), url: 'http://127.0.0.1:1', secret: 'test', folders: [home], drivers: [driver] }
+  const initial = JSON.stringify(cfg)
+  writeFileSync(file, initial, { mode: 0o600 })
+  let version = '0.169.0', login = true
+  t.mock.method(codexAdapter, 'discover', async (d: InstalledDriver) => ({
+    available: true, version: d.command === command ? version : '0.169.0', login, probeStatus: 'ok',
+  }))
+  let live = await startNode(file)
+  t.after(() => live.close())
+  const { inspector, config } = live.node
+  inspector.hooks!.updatePlanOpts = { homeDir: home }
+  inspector.hooks!.updateRunner = async ({ argv }) => argv.includes(local)
+    ? { exitCode: 0, signal: null, timedOut: false, output: 'ok' }
+    : { exitCode: 243, signal: null, timedOut: false, output: 'EACCES' }
+  const run = async (attemptId: string) => {
+    await inspector.run(config, 'driver_update_run', JSON.stringify({ driver: driver.id, attemptId }))
+    await inspector.activeUpdates.get(attemptId)
+    return inspector.run(config, 'driver_update_status', JSON.stringify({ attemptId }))
+  }
+  assert.equal((await run('stale')).status, 'failed')
+  assert.equal(config.drivers[0]!.command, original)
+  assert.equal(readFileSync(file, 'utf8'), initial)
+  version = '0.180.0'
+  login = false
+  assert.equal((await run('logout')).status, 'failed')
+  assert.equal(config.drivers[0]!.login, true)
+  login = true
+  const entry = realpathSync(command)
+  rmSync(command)
+  symlinkSync(original, command)
+  assert.equal((await run('misdirected')).status, 'failed')
+  assert.equal(readFileSync(file, 'utf8'), initial)
+  rmSync(command)
+  symlinkSync(entry, command)
+  writeFileSync(file, initial + '\n')
+  assert.equal((await run('edited')).status, 'failed')
+  assert.equal(readFileSync(file, 'utf8'), initial + '\n')
+  assert.equal(config.drivers[0]!.version, '0.169.0')
+  writeFileSync(file, initial)
+  const receipt = await run('upgrade')
+  assert.equal(receipt.status, 'succeeded', receipt.error)
+  assert.equal(receipt.activeExecutable, realpathSync(command))
+  assert.equal(receipt.afterVersion, version)
+  assert.equal(config.drivers[0]!.command, command)
+  assert.equal(config.drivers[0]!.updatePlan?.key, resolveDriverUpdatePlanInternal({ ...driver, command }).plan.key)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...cfg, drivers: [{ ...driver, command }] })
+  await live.close()
+  live = await startNode(file)
+  const plan = resolveDriverUpdatePlanInternal(live.node.config.drivers[0]!)
+  assert.equal(plan.npmPrefix, local)
+  assert.equal(live.node.descriptor().drivers[0]!.version, version)
 })
 
 test('Isolated real local CLI verification (agy 1.6.4, dsh 0.2.2-rc.5, codex 0.179.0 when installed)', { timeout: 30_000 }, async (t) => {

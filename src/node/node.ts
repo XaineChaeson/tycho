@@ -33,6 +33,7 @@ export type NodeConfig = {
   data: string
   folders: string[]
   drivers: Installed[]
+  saveDriverCommand?: (id: string, previous: string, command: string) => Promise<void>
   url: string
   secret: string
   transport?: 'auto' | 'ws' | 'http'

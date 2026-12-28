@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -166,6 +166,21 @@ function detectVerifiedNpmPrefix(realPath: string, expectedPkg: string, platform
     if (verifyPackageOwnership(pkgPath, expectedPkg, repoPattern)) return prefix
   }
   return undefined
+}
+
+// A nearby package.json alone cannot prove that a command is an npm entry point.
+// Only switch between the package's own POSIX bins, never a wrapper or an unrelated symlink.
+function verifiedNpmBin(prefix: string, pkg: string, adapter: string, command: string) {
+  const dir = join(realpathSync(prefix), 'lib', 'node_modules', pkg)
+  const manifest = join(dir, 'package.json')
+  ensure(realpathSync(manifest) === manifest, '工具安装目录异常')
+  const info: { name?: string; version?: string; bin?: string | Record<string, string> } = JSON.parse(readFileSync(manifest, 'utf8'))
+  const bin = typeof info.bin === 'string' ? info.bin : info.bin?.[adapter]
+  ensure(info.name === pkg && typeof bin === 'string' && typeof info.version === 'string', '工具安装信息不匹配')
+  const executable = realpathSync(command)
+  ensure(isFile(executable) && inside(dir, executable) && realpathSync(resolve(dir, bin)) === executable, '工具入口与 npm 安装包不匹配')
+  accessSync(executable, constants.X_OK)
+  return { executable, version: info.version }
 }
 
 const verifyDshNpmPrefix = (realPath: string, platform: NodeJS.Platform) =>
@@ -407,6 +422,7 @@ export async function executeDriverUpdate(params: {
   beforeVersion?: string
   planOpts?: PlanResolveOptions
   runner?: CommandRunner
+  activateFallback?: (command: string, version: string) => Promise<void>
   onAfterSuccess?: () => Promise<string | undefined>
 }): Promise<DriverUpdateAttemptReceipt> {
   const { nodeDataDir, attemptId, installed, planKey, beforeVersion, planOpts } = params
@@ -448,6 +464,7 @@ export async function executeDriverUpdate(params: {
   let cacheDir: string | undefined
   let combinedOutput = ''
   let retriedDirect = false
+  let fallbackLock: string | undefined
   let fallbackUsed: string | undefined
   let installedPrefix = resolved.npmPrefix
 
@@ -478,6 +495,10 @@ export async function executeDriverUpdate(params: {
         mkdirSync(localPrefix, { recursive: true, mode: 0o700 })
         const remaining = deadline - Date.now()
         if (remaining > 2_000) {
+          const key = `prefix:${normLower(localPrefix)}`
+          ensure(!activeInstallLocks.has(key), '备用目录正在升级，请稍后再试')
+          activeInstallLocks.set(key, attemptId)
+          fallbackLock = key
           fallbackUsed = 'npm-tycho-local'
           installedPrefix = localPrefix
           const fallbackEnv = retriedDirect ? stripProxyEnv(baseEnv) : baseEnv
@@ -495,9 +516,29 @@ export async function executeDriverUpdate(params: {
     const activeExecutable = locateDriverExecutable(installed.command, baseEnv, platform) ?? resolved.resolvedPath
     const common = { ...running, finishedAt: Date.now(), exitCode: res.exitCode, ...(activeExecutable ? { activeExecutable } : {}), ...(installedPrefix ? { installedPrefix } : {}), ...(fallbackUsed ? { fallbackUsed } : {}), ...(retriedDirect ? { retriedDirect: true } : {}), ...(tail ? { outputTail: tail } : {}) }
     if (res.exitCode === 0) {
-      const afterVersion = await params.onAfterSuccess?.().catch(() => undefined)
+      let afterVersion: string | undefined
+      if (fallbackUsed && installedPrefix && platform !== 'win32' && params.activateFallback && resolved.npmPackage) {
+        try {
+          ensure(resolved.npmPrefix && resolved.resolvedPath, '无法确认原命令的安装来源')
+          const prior = verifiedNpmBin(resolved.npmPrefix, resolved.npmPackage, resolved.adapter, resolved.resolvedPath)
+          const command = join(installedPrefix, 'bin', resolved.adapter)
+          const { executable, version } = verifiedNpmBin(installedPrefix, resolved.npmPackage, resolved.adapter, command)
+          ensure(compareSemverLoose(version, prior.version) > 0 && compareSemverLoose(version, baseReceipt.beforeVersion ?? prior.version) > 0, '备用工具版本未提升')
+          await params.activateFallback(command, version)
+          common.activeExecutable = executable
+          afterVersion = version
+        } catch (error) {
+          const reason = error instanceof Fault ? error.message : '无法验证工具入口或保存节点配置'
+          const failed: DriverUpdateAttemptReceipt = { ...common, status: 'failed', error: `备用目录未完成激活：${reason}` }
+          writeDriverUpdateReceipt(nodeDataDir, failed)
+          return failed
+        }
+      } else {
+        afterVersion = await params.onAfterSuccess?.().catch(() => undefined)
+      }
+      common.finishedAt = Date.now()
       const versionAdvanced = Boolean(baseReceipt.beforeVersion && afterVersion && compareSemverLoose(afterVersion, baseReceipt.beforeVersion) > 0)
-      const prefixMatchesActive = Boolean(installedPrefix && activeExecutable && inside(installedPrefix, activeExecutable))
+      const prefixMatchesActive = Boolean(installedPrefix && common.activeExecutable && inside(installedPrefix, common.activeExecutable))
       const shadowErr = fallbackUsed === 'npm-tycho-local' && !prefixMatchesActive && !versionAdvanced
         ? '升级包已写入备用目录 ~/.tycho/cli，但当前生效命令仍指向原路径，未完成激活'
         : resolved.npmPackage && resolved.resolvedPath && !prefixMatchesActive && !versionAdvanced && baseReceipt.beforeVersion
@@ -523,6 +564,7 @@ export async function executeDriverUpdate(params: {
     writeDriverUpdateReceipt(nodeDataDir, failed)
     return failed
   } finally {
+    if (fallbackLock && activeInstallLocks.get(fallbackLock) === attemptId) activeInstallLocks.delete(fallbackLock)
     if (activeInstallLocks.get(resolved.lockKey) === attemptId) activeInstallLocks.delete(resolved.lockKey)
     if (cacheDir) rmSync(cacheDir, { recursive: true, force: true })
   }
