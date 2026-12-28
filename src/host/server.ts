@@ -26,6 +26,7 @@ export type Request = {
   store: Store
   login: string
   data: string
+  publicUrl?: string
 }
 
 export type Route = (req: Request) => unknown
@@ -56,7 +57,6 @@ const STATIC_ASSETS: Record<string, { path: string; mime: string; immutable: boo
   '/': { path: 'index.html', mime: 'text/html; charset=utf-8', immutable: false },
   '/index.html': { path: 'index.html', mime: 'text/html; charset=utf-8', immutable: false },
   '/app.js': { path: 'app.js', mime: 'text/javascript; charset=utf-8', immutable: false },
-  '/style.css': { path: 'style.css', mime: 'text/css; charset=utf-8', immutable: false },
   '/app.css': { path: 'app.css', mime: 'text/css; charset=utf-8', immutable: false },
   '/favicon.svg': { path: 'favicon.svg', mime: 'image/svg+xml', immutable: false },
   '/manifest.webmanifest': { path: 'manifest.webmanifest', mime: 'application/manifest+json; charset=utf-8', immutable: false },
@@ -460,6 +460,18 @@ export class Host {
     }
   }
 
+  private resolvePublicUrl(req: IncomingMessage): string | undefined {
+    if (this.config.publicUrl) return this.config.publicUrl.replace(/\/+$/, '')
+    const host = req.headers.host?.trim()
+    if (!host) return undefined
+    try {
+      const proto = this.auth.isSecureRequest(req) ? 'https' : 'http'
+      return new URL(`${proto}://${host}`).origin
+    } catch {
+      return undefined
+    }
+  }
+
   private async http(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { config, hub, store } = this
     let writing = false
@@ -535,6 +547,7 @@ export class Host {
         store,
         login,
         data: config.data,
+        publicUrl: this.resolvePublicUrl(req),
       }
 
       if (config.publicRoute) {
@@ -657,7 +670,7 @@ export class Host {
           remember: Boolean(body.remember),
           label: typeof body.label === 'string' ? body.label : undefined,
         })
-        const base = config.publicUrl?.replace(/\/+$/, '') || `http://${req.headers.host || '127.0.0.1'}`
+        const base = this.resolvePublicUrl(req) || 'http://127.0.0.1'
         return json(res, { ...minted, url: `${base}/login?token=${minted.token}` })
       }
 
@@ -747,6 +760,15 @@ export class Host {
       if (!isPost && !isPut && path === '/api/drivers/updates') {
         return json(res, await this.driverUpdates.getSnapshot())
       }
+      if (!isPost && !isPut && path === '/api/driver/commands') {
+        const force = url.searchParams.get('forceReload')
+        return json(res, await hub.driverCommands({
+          node: url.searchParams.get('node') ?? '',
+          driver: url.searchParams.get('driver') ?? '',
+          cwd: url.searchParams.get('cwd') || undefined,
+          forceReload: force === '1' || force === 'true',
+        }))
+      }
       if (!isPost && !isPut && path === '/api/entries') {
         const topicId = param('topic')
         const beforeRaw = url.searchParams.get('before')
@@ -817,6 +839,14 @@ export class Host {
             }
           }
           return json(res, { controls: overlayDriverControls(store, nodeId, driverId, driverObj.controls) })
+        }
+        if (path === '/api/driver/commands') {
+          return json(res, await hub.driverCommands({
+            node: body.node,
+            driver: body.driver,
+            cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+            forceReload: Boolean(body.forceReload),
+          }))
         }
         if (path === '/api/drivers/updates/check') {
           return json(res, await this.driverUpdates.checkUpdates({ reprobe: body.reprobe !== false }))

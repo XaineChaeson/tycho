@@ -820,10 +820,15 @@ export function fire(hub: Hub, id: string, manual = false, now = Date.now()): Fi
         rule.mode === 'conversation'
           ? topic!
           : hub.topic({ project: project.id, node, driver, cwd, name: `定时 · ${rule.title}`, settings: safeSettings })
+      const trimmedRuleText = rule.text.trimStart()
       const text =
         rule.mode === 'work'
-          ? [`关联工作：${work!.name}`, ...effective(work!).map((n) => n.text), `本次定时：${rule.text}`].join('\n')
-          : rule.text
+          ? trimmedRuleText.startsWith('/')
+            ? [trimmedRuleText, '', `关联工作：${work!.name}`, ...effective(work!).map((n) => n.text)].join('\n')
+            : [`关联工作：${work!.name}`, ...effective(work!).map((n) => n.text), `本次定时：${rule.text}`].join('\n')
+          : trimmedRuleText.startsWith('/')
+            ? trimmedRuleText
+            : rule.text
       run.topic = session.id
       hub.send({ id: key, topic: session.id, text, settings: independent ? safeSettings : {} })
     }

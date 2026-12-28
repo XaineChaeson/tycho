@@ -3,12 +3,12 @@ import {mkdir,mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {buildWeb} from '../build.ts'
 import {chromium} from 'playwright-core'
 import {Host} from '../src/host/server.ts'
 import {AgentNode} from '../src/node/node.ts'
 import {route} from '../src/host/routes/inspect.ts'
 import type {Input,Emit} from '../src/contracts/native.ts'
+import {candidateAssets,pickSelect} from './rig.ts'
 
 const executablePath=process.env.TYCHO_BROWSER
 test('browser: isolate projects, answer native questions, queue and fold on native end', {
@@ -26,7 +26,7 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
   const secret=crypto.randomUUID(),nodeSecret=crypto.randomUUID()
   const sent:Input[]=[],answered:unknown[]=[],errors:string[]=[]
   let emit!:Emit
-  const host=new Host({data,secret,nodes:{local:nodeSecret},assets:data,routes:[route]})
+  const host=new Host({data,secret,nodes:{local:nodeSecret},assets:await candidateAssets(),routes:[route]})
   const url=await host.listen()
   cleanup.push(()=>{host.server.closeAllConnections();return host.close()})
   const node=new AgentNode({data,id:'local',name:'设备甲',folders:[workspace],drivers:[{
@@ -52,7 +52,6 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
     }
   }],url,secret:nodeSecret}).start()
   cleanup.push(()=>node.close())
-  await buildWeb(data)
   const browser=await chromium.launch({executablePath,headless:true})
   cleanup.push(()=>browser.close())
   const p=await browser.newPage({viewport:{width:1380,height:810}})
@@ -136,9 +135,9 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
   await p.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click()
   await click('项目设置')
   await click('执行')
-  await p.getByLabel('运行位置').selectOption('local')
-  await p.getByLabel('Harness 与账号').selectOption('adapter')
-  await p.getByLabel('对话工作目录').selectOption(workspace)
+  await pickSelect(p,'运行位置','设备甲')
+  await pickSelect(p,'Harness 与账号','测试原生')
+  await pickSelect(p,'对话工作目录',workspace)
   await click('保存')
   await wait('项目设置已保存')
   await p.locator('#sidebar').getByRole('button',{name:/^设置/}).click()

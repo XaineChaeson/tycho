@@ -29,7 +29,7 @@
   --content-max-chat: 920px; --content-max-module: 1040px; --content-max-wiki: 1200px;
   --companion-width: clamp(340px, 34vw, 480px);
   --z-base: 0; --z-sticky: 10; --z-update: 15; --z-drawer-backdrop: 20; --z-drawer: 30;
-  --z-popover: 40; --z-modal: 50; --z-toast: 60;
+  --z-popover: 40; --z-modal: 50; --z-select: 60; --z-toast: 70;
 
   /* 5. Motion */
   --duration-instant: 80ms; --duration-fast: 140ms; --duration-normal: 200ms; --duration-slow: 280ms;
@@ -37,7 +37,9 @@
 
   /* 6. Semantic Surfaces, Borders, Ink, Accent & Status Lozenges (OKLCH-verified Light & Dark) */
   --surface-canvas: light-dark(#ffffff, #161a23);
+  --surface-ground: light-dark(#f7f9fc, #131720);
   --surface-rail: light-dark(#f5f7fa, #11141b);
+  --surface-code: light-dark(#f6f8fb, #12161f);
   --surface-subtle: light-dark(#eef1f6, #222836);
   --surface-card: light-dark(#ffffff, #1c212d);
   --surface-overlay: light-dark(#ffffff, #242a38);
@@ -89,6 +91,37 @@
   --badge-4-bg: light-dark(#eee7ff, #2f2452); --badge-4-fg: light-dark(#442899, #d6c7ff); --badge-4-stroke: light-dark(#cbbcf5, #5f4d99);
   --badge-5-bg: light-dark(#e5f5df, #1c3e1f); --badge-5-fg: light-dark(#1c5b1f, #b5edb0); --badge-5-stroke: light-dark(#aedba2, #48804a);
 
+  /* Diff, Chart Series & Semantic Status Dots (WCAG-AA verified Light & Dark) */
+  --diff-add-bg: light-dark(#ecf9f2, #122b22);
+  --diff-add-fg: var(--status-success-fg);
+  --diff-add-line: light-dark(#c2ebd6, #1d4d3b);
+  --diff-add-word: var(--diff-add-line);
+  --diff-add-gutter: light-dark(#dff4e9, #17382c);
+  --diff-del-bg: light-dark(#fef0f3, #331820);
+  --diff-del-fg: var(--status-danger-fg);
+  --diff-del-line: light-dark(#f9cbd6, #592332);
+  --diff-del-word: var(--diff-del-line);
+  --diff-del-gutter: light-dark(#fce2e8, #421c27);
+  --diff-hunk-bg: light-dark(#eef3fc, #1a253d);
+  --diff-hunk-fg: var(--status-info-fg);
+  --diff-hunk-line: light-dark(#d8e4fb, #26395e);
+
+  --chart-1: light-dark(#2c4ece, #8ea8ff);
+  --chart-2: light-dark(#0f766e, #5eead4);
+  --chart-3: light-dark(#6d4ec7, #b49eff);
+  --chart-4: light-dark(#b45309, #f5bd5c);
+  --chart-5: light-dark(#be123c, #fb7185);
+  --chart-grid: light-dark(#e8ecf3, #252c3b);
+
+  --dot-ok: light-dark(#15803d, #4ade80);
+  --dot-warn: light-dark(#b45309, #fbbf24);
+  --dot-danger: light-dark(#be123c, #fb7185);
+  --dot-info: light-dark(#2c4ece, #8ea8ff);
+  --dot-muted: light-dark(#728096, #7b8ba3);
+  --dot-online: var(--dot-ok);
+  --dot-warning: var(--dot-warn);
+  --dot-offline: var(--dot-muted);
+
   --scrollbar-thumb: light-dark(#7e8ca3, #62718a);
   --scrollbar-thumb-hover: light-dark(#62718a, #7d8da8);
   --scrollbar-track: transparent;
@@ -129,11 +162,17 @@
 
 @media (forced-colors: active) {
   :root, :root[data-theme="light"], :root[data-theme="dark"] {
-    --surface-canvas: Canvas; --surface-rail: Canvas; --surface-subtle: Canvas; --surface-card: Canvas;
-    --surface-overlay: Canvas; --surface-input: Field; --surface-hover: Highlight; --surface-selected: Highlight;
+    --surface-canvas: Canvas; --surface-ground: Canvas; --surface-rail: Canvas; --surface-code: Canvas;
+    --surface-subtle: Canvas; --surface-card: Canvas; --surface-overlay: Canvas; --surface-input: Field;
+    --surface-hover: Highlight; --surface-selected: Highlight;
     --stroke-subtle: CanvasText; --stroke-default: ButtonBorder; --stroke-strong: CanvasText; --stroke-focus: Highlight;
     --ink-primary: CanvasText; --ink-secondary: CanvasText; --ink-tertiary: CanvasText; --ink-disabled: GrayText;
     --ink-on-accent: HighlightText; --accent: Highlight; --accent-hover: Highlight; --accent-active: Highlight; --accent-stroke: Highlight;
+    --diff-add-bg: Canvas; --diff-add-fg: CanvasText; --diff-add-line: Highlight; --diff-add-gutter: Canvas;
+    --diff-del-bg: Canvas; --diff-del-fg: CanvasText; --diff-del-line: Highlight; --diff-del-gutter: Canvas;
+    --diff-hunk-bg: Canvas; --diff-hunk-fg: CanvasText; --diff-hunk-line: ButtonBorder;
+    --chart-1: Highlight; --chart-2: CanvasText; --chart-3: LinkText; --chart-4: CanvasText; --chart-5: Highlight; --chart-grid: ButtonBorder;
+    --dot-ok: Highlight; --dot-warn: Highlight; --dot-danger: Highlight; --dot-info: Highlight; --dot-muted: GrayText;
     --shadow-sm: none; --shadow-md: none; --shadow-lg: none; --shadow-focus: none;
   }
 }

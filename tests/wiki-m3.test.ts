@@ -1,32 +1,17 @@
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Fault } from '../src/contracts/errors.ts'
-import { Host } from '../src/host/server.ts'
 import { command, endpoint, isBareRepo, location } from '../src/modules/wiki/git.ts'
 import { ensureDefaultVault, lint, residentPages, route, tool } from '../src/modules/wiki/index.ts'
 import { matchesPrefix, sha } from '../src/modules/wiki/pages.ts'
+import { startTestHost } from './rig.ts'
 
-async function setupHost(t: test.TestContext) {
-  const data = await mkdtemp(join(tmpdir(), 'tycho-wiki-m3-')), secret = randomUUID()
-  const host = new Host({ data, secret, nodes: {}, routes: [route] })
-  t.after(async () => { await host.close(); await rm(data, { recursive: true, force: true, maxRetries: 10 }) })
-  const url = await host.listen()
-  let cookie = ''
-  const req = async (path: string, body?: object) => {
-    const r = await fetch(`${url}/api/${path}`, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { cookie, 'X-Tycho': '1' } })
-    if (!cookie) cookie = r.headers.get('set-cookie')?.split(';')[0] ?? ''
-    return { status: r.status, ok: r.ok, body: (await r.json()) as any }
-  }
-  const api = async (path: string, body?: object) => { const r = await req(path, body); if (!r.ok) throw new Fault(r.body.error, r.status); return r.body }
-  await api('login', { secret })
-  return { data, host, api, req }
-}
+const setupHost = (t: test.TestContext) => startTestHost(t, { prefix: 'tycho-wiki-m3-', routes: [route] })
 
 test('Wiki M3: default vault, prefix ACL, subproject inheritance, pinned read-only & history leak block', async (t) => {
   const { data, host, api, req } = await setupHost(t)

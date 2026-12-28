@@ -7,7 +7,8 @@
 
 @theme inline {
   /* Semantic Surfaces & Borders */
-  --color-canvas: var(--surface-canvas); --color-rail: var(--surface-rail); --color-subtle: var(--surface-subtle);
+  --color-canvas: var(--surface-canvas); --color-ground: var(--surface-ground); --color-rail: var(--surface-rail);
+  --color-code: var(--surface-code); --color-subtle: var(--surface-subtle);
   --color-card: var(--surface-card); --color-panel: var(--surface-overlay); --color-input: var(--surface-input);
   --color-hover: var(--surface-hover); --color-active: var(--surface-active); --color-selected: var(--surface-selected);
   --color-backdrop: var(--surface-backdrop);
@@ -27,6 +28,19 @@
   --color-status-success-bg: var(--status-success-bg); --color-status-success-fg: var(--status-success-fg); --color-status-success-stroke: var(--status-success-stroke);
   --color-status-warning-bg: var(--status-warning-bg); --color-status-warning-fg: var(--status-warning-fg); --color-status-warning-stroke: var(--status-warning-stroke);
   --color-status-danger-bg: var(--status-danger-bg); --color-status-danger-hover: var(--status-danger-hover-bg); --color-status-danger-fg: var(--status-danger-fg); --color-status-danger-stroke: var(--status-danger-stroke);
+
+  /* Diff, Chart Series & Status Dots */
+  --color-diff-add-bg: var(--diff-add-bg); --color-diff-add-fg: var(--diff-add-fg); --color-diff-add-line: var(--diff-add-line);
+  --color-diff-add: var(--diff-add-bg); --color-diff-add-word: var(--diff-add-line);
+  --color-diff-del-bg: var(--diff-del-bg); --color-diff-del-fg: var(--diff-del-fg); --color-diff-del-line: var(--diff-del-line);
+  --color-diff-del: var(--diff-del-bg); --color-diff-del-word: var(--diff-del-line);
+  --color-diff-hunk-bg: var(--diff-hunk-bg); --color-diff-hunk-fg: var(--diff-hunk-fg); --color-diff-hunk-line: var(--diff-hunk-line);
+  --color-diff-hunk: var(--diff-hunk-bg);
+  --color-chart-1: var(--chart-1); --color-chart-2: var(--chart-2); --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4); --color-chart-5: var(--chart-5); --color-chart-grid: var(--chart-grid);
+  --color-dot-ok: var(--dot-ok); --color-dot-warn: var(--dot-warn); --color-dot-danger: var(--dot-danger);
+  --color-dot-info: var(--dot-info); --color-dot-muted: var(--dot-muted);
+  --color-dot-online: var(--dot-ok); --color-dot-warning: var(--dot-warn); --color-dot-offline: var(--dot-muted);
 
   /* Fluent 2 Radii, Typography, Elevation & Motion */
   --radius-chip: var(--radius-xs); --radius-lozenge: var(--radius-sm); --radius-control: var(--radius-md);
@@ -68,7 +82,7 @@
   .tabular, time { font-variant-numeric: tabular-nums; }
 
   /* Protected Read Surface: Markdown, Tables, Math & Mermaid SVG */
-  .markdown { max-width: var(--measure-read); font-size: var(--text-read); line-height: var(--leading-read); color: var(--ink-primary); }
+  .markdown { min-width: 0; max-width: var(--measure-read); font-size: var(--text-read); line-height: var(--leading-read); color: var(--ink-primary); }
   .markdown p { margin: 0 0 var(--space-sm); text-wrap: pretty; }
   .markdown p:last-child { margin-bottom: 0; }
   .markdown h1, .markdown h2, .markdown h3, .markdown h4 { margin: var(--space-lg) 0 var(--space-sm); }
@@ -76,13 +90,17 @@
   .markdown ul, .markdown ol { margin: var(--space-xs) 0 var(--space-sm); padding-inline-start: var(--space-2xl); }
   .markdown blockquote { margin: var(--space-sm) 0; padding: var(--space-xs) var(--space-md); border-inline-start: 2px solid var(--stroke-strong); color: var(--ink-secondary); }
   .markdown pre {
-    position: relative; max-width: 100%; margin: var(--space-sm) 0; padding: var(--space-md); overflow: auto;
+    position: relative; max-width: 100%; margin: var(--space-sm) 0; padding: var(--space-md) 3.5rem var(--space-md) var(--space-md); overflow: auto;
     border: 1px solid var(--stroke-subtle); border-radius: var(--radius-lg); background-color: var(--surface-rail);
     font-size: 0.8125rem; line-height: var(--leading-code);
   }
   .markdown pre code { background: none; padding: 0; }
   .code-copy { position: absolute; top: var(--space-sm); right: var(--space-sm); display: inline-flex; align-items: center; justify-content: center; min-height: var(--control-sm); min-width: var(--control-sm); border-radius: var(--radius-md); border: 1px solid var(--stroke-default); background-color: var(--surface-card); color: var(--ink-secondary); cursor: pointer; }
   .code-copy:hover { background-color: var(--surface-hover); color: var(--ink-primary); }
+  @media (pointer: coarse) {
+    .markdown pre { padding-inline-end: 4rem; }
+    .code-copy { min-height: var(--control-touch); min-width: var(--control-touch); }
+  }
   .markdown :not(pre) > code { padding: 0.1em 0.35em; border-radius: var(--radius-sm); background-color: var(--surface-subtle); font-size: 0.85em; }
   .markdown table { width: 100%; border-collapse: collapse; margin: var(--space-sm) 0; font-size: var(--text-sm); line-height: var(--leading-ui); }
   .markdown th, .markdown td { padding: var(--space-snug) var(--space-md-nudge); border: 1px solid var(--stroke-subtle); text-align: left; vertical-align: top; }

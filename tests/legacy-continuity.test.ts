@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import type { Entry, State } from '../src/contracts/api.ts'
 import { open as openCodex } from '../src/drivers/codex.ts'
 import { connect as connectCodexRpc } from '../src/drivers/codex-rpc.ts'
@@ -19,7 +18,7 @@ import { AgentNode } from '../src/node/node.ts'
 import { Store } from '../src/store/store.ts'
 import { fixture as codexFixture } from './codex-provider.ts'
 import { createBoundLegacyScenario, createV73Fixture } from './helpers/v73-fixture.ts'
-import { until } from './rig.ts'
+import { candidateAssets, until } from './rig.ts'
 
 const CODEX_BIN = process.env.TYCHO_CODEX_TEST_BIN || process.env.TYCHO_TEST_CODEX
 const BROWSER_BIN = process.env.TYCHO_BROWSER
@@ -284,11 +283,7 @@ test(
 
     const hostSecret = randomBytes(24).toString('hex')
     const nodeSecret = randomBytes(24).toString('hex')
-    const webAssetsDir = BROWSER_BIN ? join(workRoot, 'web-assets') : undefined
-    if (webAssetsDir) {
-      mkdirSync(webAssetsDir, { recursive: true })
-      await buildWeb(webAssetsDir)
-    }
+    const webAssetsDir = BROWSER_BIN ? await candidateAssets() : undefined
 
     const startPair = async () => {
       const host = new Host({

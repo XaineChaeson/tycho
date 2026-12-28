@@ -1,5 +1,5 @@
 import type { Machine, Topic } from './api.ts'
-import type { Input, NativeEvent } from './browser.ts'
+import type { Input, NativeEvent, SideQuestionQuote, SideQuestionTurn } from './browser.ts'
 
 export type Command =
   | { op: 'send'; input: Input }
@@ -46,14 +46,22 @@ export type InspectOp =
   | 'preview_thread'
   | 'reprobe_drivers'
   | 'probe_controls'
+  | 'probe_commands'
   | 'driver_update_run'
   | 'driver_update_status'
   | 'sync_skills'
   | 'rollback_skill'
+  | 'side_question'
 
 export type ProbeControlsRequest = {
   driver: string
   cwd?: string
+}
+
+export type ProbeCommandsRequest = {
+  driver: string
+  cwd?: string
+  forceReload?: boolean
 }
 
 export type DriverUpdateRunRequest = {
@@ -65,6 +73,31 @@ export type DriverUpdateRunRequest = {
 
 export type DriverUpdateStatusRequest = {
   attemptId: string
+}
+
+export type SideQuestionNodePayload = {
+  cancelId: string
+  driver: string
+  cwd: string
+  threadId?: string
+  question: string
+  quote?: SideQuestionQuote
+  history?: SideQuestionTurn[]
+  excerpt?: SideQuestionTurn[]
+  excerptTruncated?: boolean
+  model?: string
+  effort?: string
+}
+
+export type SideQuestionCancelPayload = {
+  cancelId: string
+}
+
+export type SideQuestionNodeError = {
+  ok: false
+  status: number
+  code: string
+  error: string
 }
 
 export type ToNode =

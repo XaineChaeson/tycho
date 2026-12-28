@@ -9,11 +9,11 @@ import { stripVTControlCharacters } from 'node:util'
 import { ensure } from '../contracts/errors.ts'
 import type {
   Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver,
-  McpServerConfig, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary, Usage,
+  McpServerConfig, NativeCommand, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary, Usage,
 } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
-import { menuOrder, pipe, resolveSpawn, turns, type Row } from './stdio.ts'
+import { menuOrder, pipe, probeCwdOf, resolveSpawn, turns, type Row } from './stdio.ts'
 
 const MAX_JSONL_BYTES = 32 * 1024 * 1024
 const SUMMARY_BYTES = 256 * 1024
@@ -43,6 +43,119 @@ export function mapClaudeModelOptions(models: Row[]): Option[] {
     const meta = efforts !== undefined || defaultEffort ? { ...(efforts !== undefined ? { efforts } : {}), ...(defaultEffort ? { defaultEffort } : {}) } : undefined
     return { id: v.value, label: typeof v.displayName === 'string' && v.displayName ? v.displayName : v.value, ...(typeof v.description === 'string' && v.description ? { description: v.description } : {}), ...(meta ? { meta } : {}) }
   })
+}
+
+export function mapClaudeCommands(
+  initCommands?: Row[],
+  systemSlash?: unknown,
+  systemSkills?: unknown,
+): NativeCommand[] {
+  const skillInfo = new Map<string, { name: string; description?: string }>()
+  if (Array.isArray(systemSkills)) {
+    for (const raw of systemSkills) {
+      if (typeof raw === 'string') {
+        const name = raw.replace(/^\//, '').trim()
+        if (name) skillInfo.set(name.toLowerCase(), { name })
+      } else if (raw && typeof raw === 'object' && typeof (raw as Row).name === 'string') {
+        const name = String((raw as Row).name).replace(/^\//, '').trim()
+        const desc = typeof (raw as Row).description === 'string' && (raw as Row).description.trim() ? (raw as Row).description.trim() : undefined
+        if (name) skillInfo.set(name.toLowerCase(), { name, description: desc })
+      }
+    }
+  }
+
+  const byName = new Map<string, NativeCommand>()
+  for (const raw of Array.isArray(initCommands) ? initCommands : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const name = typeof raw.name === 'string' ? raw.name.replace(/^\//, '').trim() : ''
+    if (!name) continue
+    const lower = name.toLowerCase()
+    const isSkill = raw.kind === 'skill' || raw.source === 'skill' || (skillInfo.has(lower) && raw.builtin !== true)
+    const kind: 'command' | 'skill' = isSkill ? 'skill' : 'command'
+    const description =
+      (typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : undefined) ??
+      skillInfo.get(lower)?.description
+    const rawHint = raw.argumentHint ?? raw.argument_hint
+    const argumentHint = typeof rawHint === 'string' && rawHint.trim() ? rawHint.trim() : undefined
+    const scope = raw.builtin === true ? 'builtin' : typeof raw.scope === 'string' && raw.scope.trim() ? raw.scope.trim() : undefined
+    const aliases = Array.isArray(raw.aliases) ? raw.aliases.filter((a: unknown): a is string => typeof a === 'string' && a.trim().length > 0) : []
+    byName.set(lower, {
+      id: `claude:${name}`,
+      name,
+      trigger: '/',
+      kind,
+      ...(description ? { description } : {}),
+      ...(argumentHint ? { argumentHint } : {}),
+      source: 'claude-init',
+      ...(scope ? { scope } : {}),
+      acceptsArgs: Boolean(argumentHint) || kind === 'skill',
+      multiSelect: kind === 'skill',
+      ...(aliases.length ? { meta: { aliases } } : {}),
+    })
+  }
+
+  for (const [lower, info] of skillInfo) {
+    const existing = byName.get(lower)
+    if (existing) {
+      if (existing.scope !== 'builtin') {
+        existing.kind = 'skill'
+        existing.multiSelect = true
+        existing.acceptsArgs = true
+      }
+      if (!existing.description && info.description) existing.description = info.description
+      continue
+    }
+    byName.set(lower, {
+      id: `claude:skill:${info.name}`,
+      name: info.name,
+      trigger: '/',
+      kind: 'skill',
+      ...(info.description ? { description: info.description } : {}),
+      source: 'claude-init',
+      acceptsArgs: true,
+      multiSelect: true,
+    })
+  }
+
+  if (Array.isArray(systemSlash)) {
+    for (const raw of systemSlash) {
+      if (typeof raw !== 'string') continue
+      const name = raw.replace(/^\//, '').trim()
+      if (!name) continue
+      const lower = name.toLowerCase()
+      if (byName.has(lower)) continue
+      const kind: 'command' | 'skill' = skillInfo.has(lower) ? 'skill' : 'command'
+      byName.set(lower, {
+        id: `claude:${name}`,
+        name,
+        trigger: '/',
+        kind,
+        source: 'claude-init',
+        multiSelect: kind === 'skill',
+      })
+    }
+  }
+
+  return [...byName.values()]
+}
+
+function extractLocalCommandStdout(raw: string): string | undefined {
+  if (!raw || !raw.includes('<local-command-stdout>')) return undefined
+  const chunks: string[] = []
+  const re = /<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(raw)) !== null) {
+    const body = stripVTControlCharacters(m[1] ?? '').trim()
+    if (body) chunks.push(body)
+  }
+  return chunks.length ? chunks.join('\n\n') : undefined
+}
+
+function unwrapLocalCommandStdout(raw: string): string {
+  if (!raw.includes('<local-command-stdout>')) return raw
+  return raw.replace(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/gi, (_m, inner: string) =>
+    stripVTControlCharacters(inner).trim(),
+  ).trim()
 }
 
 export function buildClaudeCatalogControls(helpText: string, initModels?: Row[]): Control[] {
@@ -119,7 +232,12 @@ async function probeHelp(cfg: NativeConfig): Promise<string> {
   return ''
 }
 
-async function probeClaudeInitialize(installed: InstalledDriver, helpText: string, signal: AbortSignal): Promise<{ models?: Row[]; error?: string }> {
+async function probeClaudeInitialize(
+  installed: InstalledDriver,
+  helpText: string,
+  signal: AbortSignal,
+  cwd?: string,
+): Promise<{ models?: Row[]; commands?: Row[]; error?: string }> {
   const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(CLAUDE_INIT_PROBE_MS)])
   const baseArgs = [...(installed.args ?? [])]
   const hasFlag = (name: string) => baseArgs.some((a) => a === name || a.startsWith(`${name}=`))
@@ -128,10 +246,10 @@ async function probeClaudeInitialize(installed: InstalledDriver, helpText: strin
   if (/(?:^|\s)--strict-mcp-config(?:\s|,|=|$)/m.test(helpText) && !hasFlag('--strict-mcp-config') && !hasFlag('--mcp-config')) args.push('--strict-mcp-config')
 
   const target = resolveSpawn(installed.command, args)
-  const child = spawn(target.file, target.args, { cwd: tmpdir(), env: mergeSpawnEnv(installed.env), windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments, stdio: 'pipe' })
-  const requestId = randomUUID(), done = Promise.withResolvers<{ models?: Row[]; error?: string }>()
+  const child = spawn(target.file, target.args, { cwd: cwd || tmpdir(), env: mergeSpawnEnv(installed.env), windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments, stdio: 'pipe' })
+  const requestId = randomUUID(), done = Promise.withResolvers<{ models?: Row[]; commands?: Row[]; error?: string }>()
   let stdoutBytes = 0, stderrTail = '', settled = false
-  const finish = (res: { models?: Row[]; error?: string }) => { if (!settled) { settled = true; done.resolve(res) } }
+  const finish = (res: { models?: Row[]; commands?: Row[]; error?: string }) => { if (!settled) { settled = true; done.resolve(res) } }
   const onAbort = () => finish({ error: 'Claude initialize 探测超时' })
   probeSignal.addEventListener('abort', onAbort, { once: true })
   child.stderr.on('data', (c: Buffer | string) => { stderrTail = (stderrTail + c.toString()).slice(-1024) })
@@ -146,7 +264,10 @@ async function probeClaudeInitialize(installed: InstalledDriver, helpText: strin
     try { e = JSON.parse(line) } catch { return }
     if (e?.type === 'control_response' && e.response?.request_id === requestId) {
       finish(e.response.subtype === 'success'
-        ? { models: Array.isArray(e.response.response?.models) ? (e.response.response.models as Row[]) : [] }
+        ? {
+            models: Array.isArray(e.response.response?.models) ? (e.response.response.models as Row[]) : [],
+            commands: Array.isArray(e.response.response?.commands) ? (e.response.response.commands as Row[]) : [],
+          }
         : { error: typeof e.response.error === 'string' ? e.response.error : 'Claude initialize 被拒绝' })
     }
   })
@@ -172,27 +293,43 @@ async function probeClaudeInitialize(installed: InstalledDriver, helpText: strin
   }
 }
 
-async function probeClaudeControlsDetailed(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS)): Promise<{ controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }> {
+async function probeClaudeControlsDetailed(
+  installed: InstalledDriver,
+  cwd?: string,
+  signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS),
+): Promise<{ controls: Control[]; commands?: NativeCommand[]; probeStatus?: ProbeStatus; probeError?: string }> {
   const helpText = await probeHelp({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || tmpdir(), signal })
-  const init = await probeClaudeInitialize(installed, helpText, signal).catch((err) => ({ models: undefined, error: err instanceof Error ? err.message.slice(0, 200) : 'Claude initialize 探测失败' }))
+  const init = await probeClaudeInitialize(installed, helpText, signal, cwd).catch((err) => ({ models: undefined, commands: undefined, error: err instanceof Error ? err.message.slice(0, 200) : 'Claude initialize 探测失败' }))
   const controls = buildClaudeCatalogControls(helpText, init.models)
-  if (init.models?.length) return { controls, probeStatus: 'ok' }
-  if (controls.length) return { controls, probeStatus: 'provisional', ...(init.error ? { probeError: init.error } : {}) }
-  return { controls: [], probeStatus: 'failed', probeError: init.error || 'Claude 选项探测失败' }
+  const commands = mapClaudeCommands(init.commands)
+  if (init.models?.length) return { controls, ...(commands.length ? { commands } : {}), probeStatus: 'ok' }
+  if (controls.length) return { controls, ...(commands.length ? { commands } : {}), probeStatus: 'provisional', ...(init.error ? { probeError: init.error } : {}) }
+  return { controls: [], ...(commands.length ? { commands } : {}), probeStatus: 'failed', probeError: init.error || 'Claude 选项探测失败' }
 }
 
 const probeClaudeControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS)) =>
   (await probeClaudeControlsDetailed(installed, cwd, signal)).controls
 
+async function probeClaudeCommands(
+  installed: InstalledDriver,
+  cwd?: string,
+  signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS),
+): Promise<NativeCommand[]> {
+  const helpText = await probeHelp({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || tmpdir(), signal })
+  const init = await probeClaudeInitialize(installed, helpText, signal, cwd).catch(() => ({ commands: undefined }))
+  return mapClaudeCommands(init.commands)
+}
+
 async function discoverClaude(installed: InstalledDriver): Promise<DiscoverResult> {
-  const canSignIn = Boolean(claudeAdapter.signInArgs?.(installed)), signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS)
+  const canSignIn = Boolean(claudeAdapter.signInArgs?.(installed)), signal = AbortSignal.timeout(CLAUDE_PROBE_TIMEOUT_MS), probeCwd = probeCwdOf(installed) || tmpdir()
   const ver = await runProbe(installed.command, installed.args, installed.env, ['--version'], signal)
   if (ver.exit !== 0) { const note = stripVTControlCharacters(ver.stderr || ver.stdout).trim().slice(-500); return note ? { available: false, canSignIn, note } : { available: false, canSignIn } }
   const version = /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(`${ver.stdout}\n${ver.stderr}`)?.[1]
-  const controlsPromise = probeClaudeControlsDetailed(installed, tmpdir(), signal).catch((err) => ({ controls: [] as Control[], probeStatus: 'failed' as const, probeError: err instanceof Error ? err.message.slice(0, 200) : 'Claude 选项探测失败' }))
+  const controlsPromise = probeClaudeControlsDetailed(installed, probeCwd, signal).catch((err) => ({ controls: [] as Control[], commands: undefined as NativeCommand[] | undefined, probeStatus: 'failed' as const, probeError: err instanceof Error ? err.message.slice(0, 200) : 'Claude 选项探测失败' }))
   const result: DiscoverResult = { available: true, canSignIn, ...(version ? { version } : {}) }
-  const applyControls = (p: { controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }) => {
+  const applyControls = (p: { controls: Control[]; commands?: NativeCommand[]; probeStatus?: ProbeStatus; probeError?: string }) => {
     if (p.controls.length) result.controls = p.controls
+    if (p.commands?.length) result.commands = p.commands
     if (p.probeStatus) result.probeStatus = p.probeStatus
     if (p.probeError) result.probeError = p.probeError
   }
@@ -413,8 +550,10 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
   let partial = '', blocks: string[] = [], lastMsgId: string | undefined, lastMsgText = ''
   let actualMode: string | undefined, actualModel: string | undefined, actualEffort: string | undefined
   let appliedMode: string | undefined, appliedModel: string | undefined, appliedEffort: string | undefined
-  let models: Row[] = [], current: Record<string, string> = {}, mcpSecretEnv: Record<string, string> = {}
-  let rpc: ReturnType<typeof pipe> | undefined
+  let models: Row[] = [], initCommands: Row[] = [], systemSlash: unknown, systemSkills: unknown
+  let expectingSessionRotation = false, compactedInTurn = false, localCommandOutputs: string[] = []
+  let current: Record<string, string> = {}, mcpSecretEnv: Record<string, string> = {}
+  let rpc: ReturnType<typeof pipe> | undefined, lastRpc: ReturnType<typeof pipe> | undefined
   let done = Promise.withResolvers<Row>()
   const pending = new Map<string, PromiseWithResolvers<Row>>()
 
@@ -453,6 +592,11 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
       })
     }
     emit({ type: 'controls', thread, controls: all })
+  }
+
+  function publishCommands() {
+    const commands = mapClaudeCommands(initCommands, systemSlash, systemSkills)
+    if (commands.length) emit({ type: 'commands', thread, commands })
   }
 
   function request(subtype: string, payload?: Row) {
@@ -511,13 +655,78 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     }
     if (e.type === 'control_request') return permit(e.request_id, e.request)
     if (e.type === 'control_cancel_request') return actor.forget(e.request_id)
-    if (e.session_id && thread && thread !== e.session_id) throw Error('Claude 返回了其他会话')
-    if (e.session_id && !thread) { thread = e.session_id; emit({ type: 'thread', thread }) }
+    if (e.session_id && thread && thread !== e.session_id) {
+      if (expectingSessionRotation) {
+        thread = e.session_id
+        emit({ type: 'thread', thread })
+      } else {
+        throw Error('Claude 返回了其他会话')
+      }
+    } else if (e.session_id && !thread) {
+      thread = e.session_id
+      emit({ type: 'thread', thread })
+    }
     if (e.type === 'system' && e.subtype === 'init') {
       if (typeof e.permissionMode === 'string') actualMode = e.permissionMode
       if (typeof e.model === 'string') actualModel = e.model
       if (typeof (e.effortLevel ?? e.effort) === 'string') actualEffort = e.effortLevel ?? e.effort
       controls()
+      if (Array.isArray(e.slash_commands) || Array.isArray(e.skills)) {
+        if (Array.isArray(e.slash_commands)) systemSlash = e.slash_commands
+        if (Array.isArray(e.skills)) systemSkills = e.skills
+        publishCommands()
+      }
+      return
+    }
+    if (e.type === 'system' && e.subtype === 'status') {
+      const status = typeof e.status === 'string' ? e.status : ''
+      if (actor.active && status) {
+        actor.start()
+        actor.post({
+          type: 'progress',
+          state: status,
+          text: status === 'compacting' ? '正在压缩上下文…' : typeof e.message === 'string' && e.message ? e.message : status,
+          detail: e,
+        })
+      }
+      return
+    }
+    if (e.type === 'system' && e.subtype === 'compact_boundary') {
+      compactedInTurn = true
+      const meta = (e.compact_metadata && typeof e.compact_metadata === 'object' ? e.compact_metadata : undefined) as Row | undefined
+      const pre = nonNeg(meta?.pre_tokens ?? meta?.preTokens)
+      const post = nonNeg(meta?.post_tokens ?? meta?.postTokens)
+      const summary =
+        pre !== undefined && post !== undefined
+          ? `已压缩上下文（${pre} → ${post} tokens）`
+          : pre !== undefined
+            ? `已压缩上下文（压缩前 ${pre} tokens）`
+            : '已压缩上下文'
+      if (actor.active) {
+        actor.start()
+        actor.post({ type: 'status', state: 'compacted', text: summary, detail: meta ?? e })
+      } else {
+        emit({ type: 'status', thread, state: 'compacted', text: summary, detail: meta ?? e })
+      }
+      return
+    }
+    if (e.type === 'system' && e.subtype === 'local_command_output') {
+      const raw =
+        typeof e.content === 'string'
+          ? e.content
+          : typeof e.output === 'string'
+            ? e.output
+            : typeof e.text === 'string'
+              ? e.text
+              : extractText(e.content)
+      const cleaned = unwrapLocalCommandStdout(stripVTControlCharacters(raw)).trim()
+      if (actor.active && cleaned) {
+        actor.start()
+        const sep = localCommandOutputs.length > 0 ? '\n\n' : ''
+        localCommandOutputs.push(cleaned)
+        actor.post({ type: 'delta', text: `${sep}${cleaned}` })
+      }
+      return
     }
     if (!actor.active) return
     if (e.type === 'stream_event') {
@@ -531,7 +740,10 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
       actor.start()
       const texts: string[] = []
       for (const part of e.message?.content ?? []) {
-        if (part.type === 'text' && typeof part.text === 'string' && part.text) texts.push(part.text)
+        if (part.type === 'text' && typeof part.text === 'string' && part.text) {
+          const unwrapped = unwrapLocalCommandStdout(part.text)
+          if (unwrapped) texts.push(unwrapped)
+        }
         if (part.type === 'tool_use') actor.post({ type: 'progress', text: part.name, detail: part })
       }
       const blockText = texts.join('\n\n'), msgId = typeof e.message?.id === 'string' ? e.message.id : undefined
@@ -547,8 +759,19 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
       }
       if (!partial && appended) actor.post({ type: 'delta', text: (blocks.length > 1 && appended === blockText ? '\n\n' : '') + appended })
       partial = ''
-    } else if (e.type === 'user' && e.tool_use_result) actor.post({ type: 'progress', detail: e.tool_use_result })
-    else if (e.type === 'result') done.resolve(e)
+    } else if (e.type === 'user') {
+      if (e.tool_use_result) {
+        actor.post({ type: 'progress', detail: e.tool_use_result })
+      } else {
+        const stdout = extractLocalCommandStdout(extractText(e.message?.content ?? e.content))
+        if (stdout) {
+          actor.start()
+          const sep = localCommandOutputs.length > 0 ? '\n\n' : ''
+          localCommandOutputs.push(stdout)
+          actor.post({ type: 'delta', text: `${sep}${stdout}` })
+        }
+      }
+    } else if (e.type === 'result') done.resolve(e)
   }
 
   async function spawnSession(settings: Record<string, string>, tag: string) {
@@ -564,7 +787,7 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     if (effort) args.push('--effort', effort)
     if (thread) args.push('--resume', thread)
 
-    const child = (rpc = pipe({ ...cfg, env: mergeSpawnEnv(cfg.env, mcpSecretEnv) }, args, receive))
+    const child = (rpc = lastRpc = pipe({ ...cfg, env: mergeSpawnEnv(cfg.env, mcpSecretEnv) }, args, receive))
     rpcExited = false
     child.done.then((reason) => {
       if (child !== rpc) return
@@ -575,9 +798,10 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     try {
       const info = await request('initialize')
       models = info.models ?? []
+      initCommands = Array.isArray(info.commands) ? info.commands : []
       if (typeof info.permissionMode === 'string') actualMode = info.permissionMode
       if (typeof info.model === 'string') actualModel = info.model
-      launched = tag; controls()
+      launched = tag; controls(); publishCommands()
     } catch (e) { await child.close(); throw e }
   }
 
@@ -622,7 +846,8 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
   async function close() {
     closed = true
     process.off('exit', cleanupTempSync); cfg.signal.removeEventListener('abort', cleanupTempSync)
-    await rpc?.close()
+    const closing = new Set([rpc, lastRpc].filter((x): x is ReturnType<typeof pipe> => Boolean(x)))
+    await Promise.allSettled([...closing].map((c) => c.close()))
     if (configFile && temp) { await rm(configFile, { force: true }).catch(() => {}); await rm(temp, { recursive: true, force: true }).catch(() => {}) }
   }
 
@@ -646,6 +871,12 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
         } else content.push({ type: 'text', text: f.name + '\n' + f.path })
       }
       actor.begin(input.id)
+      const cmdName = input.command?.name?.replace(/^\//, '').toLowerCase()
+      const trimmedText = input.text.trim()
+      expectingSessionRotation =
+        cmdName === 'clear' || cmdName === 'reset' || /^\/(?:clear|reset)(?:\s|$)/i.test(trimmedText)
+      compactedInTurn = false
+      localCommandOutputs = []
       cancelling = false; partial = ''; blocks = []; lastMsgId = undefined; lastMsgText = ''
       done = Promise.withResolvers<Row>()
       const startedAt = Date.now()
@@ -654,17 +885,23 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
         const result = await done.promise
         actor.start()
         if (partial) { blocks.push(partial); partial = '' }
-        const assembled = blocks.filter(Boolean).join('\n\n')
+        const assembled = blocks.filter(Boolean).join('\n\n') || localCommandOutputs.filter(Boolean).join('\n\n')
         if (result._cancelledExit) { if (assembled) actor.post({ type: 'answer', text: assembled }); actor.finish('cancelled', { durationMs: Date.now() - startedAt }); return }
-        const failure = Boolean(result.is_error || result.subtype !== 'success'), resText = typeof result.result === 'string' ? result.result : ''
+        const failure = Boolean(result.is_error || result.subtype !== 'success')
+        const rawResText = typeof result.result === 'string' ? result.result : ''
+        const resText = rawResText ? unwrapLocalCommandStdout(rawResText) : ''
         const detail = { usage: result.usage, cost: result.total_cost_usd, durationMs: nonNeg(result.duration_ms) ?? Date.now() - startedAt }
         if (failure && cancelling) { if (assembled) actor.post({ type: 'answer', text: assembled }); actor.finish('cancelled', detail); return }
-        const text = failure ? (result.errors?.join('\n') || resText || assembled) : !assembled ? resText
+        let text = failure ? (result.errors?.join('\n') || resText || assembled) : !assembled ? resText
           : !resText || blocks.at(-1) === resText || assembled.endsWith(resText) ? assembled
             : (resText === assembled || resText.startsWith(assembled)) ? resText : `${assembled}\n\n${resText}`
+        if (!failure && !text) {
+          if (compactedInTurn) text = '已压缩上下文。'
+          else if (expectingSessionRotation) text = '已重置当前会话上下文。'
+        }
         actor.post({ type: failure ? 'error' : 'answer', text })
         actor.finish(failure ? 'failed' : 'completed', detail)
-      } finally { cancelling = false; actor.reset() }
+      } finally { expectingSessionRotation = false; cancelling = false; actor.reset() }
     },
     async cancel() {
       if (!actor.active) return
@@ -689,7 +926,9 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
 export const claude: Open = open
 
 export const claudeAdapter: HarnessAdapter = {
-  id: 'claude', label: 'Claude Code', open, discover: discoverClaude, probeControls: (installed, cwd) => probeClaudeControls(installed, cwd),
+  id: 'claude', label: 'Claude Code', open, discover: discoverClaude,
+  probeControls: (installed, cwd) => probeClaudeControls(installed, cwd),
+  probeCommands: (installed, cwd) => probeClaudeCommands(installed, cwd),
   parseStatus: parseClaudeStatus,
   signInArgs: (installed) => (installed.gateway ? undefined : installed.loginArgs?.length ? [...installed.loginArgs] : ['auth', 'login']),
   configureGateway: configureClaudeGateway, listThreads: listClaudeThreads, previewThread: previewClaudeThread, normalizeUsage: normalizeClaudeUsage,

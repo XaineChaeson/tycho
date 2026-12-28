@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import { createHost } from '../src/cli/main.ts'
 import type { Emit, Input } from '../src/contracts/native.ts'
 import { changeWork } from '../src/modules/work.ts'
 import { AgentNode } from '../src/node/node.ts'
+import { candidateAssets, pickSelect } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -62,14 +62,11 @@ test(
     const errors: string[] = []
     let emit!: Emit
 
-    const assetsDir = join(data, 'public')
-    await buildWeb(assetsDir)
-
     const host = createHost({
       data: join(data, 'host'),
       secret,
       nodes: { local: nodeSecret, peer: peerSecret, blocked: blockedSecret },
-      assets: assetsDir,
+      assets: await candidateAssets(),
     })
     const url = await host.listen()
     cleanup.push(() => {
@@ -234,8 +231,11 @@ test(
     assert.equal(await migratedReplyTurn.getByRole('button', { name: '引用' }).count(), 1)
     assert.equal(await migratedReplyTurn.locator('time').count(), 1)
     await migratedReplyTurn.getByRole('button', { name: '引用' }).click()
-    assert.match(await editor.inputValue(), /^> 历史迁移答复正文/)
-    await editor.fill('')
+    const quoteBanner = p.getByTestId('quote-banner')
+    await quoteBanner.waitFor()
+    assert.match(await quoteBanner.innerText(), /历史迁移答复正文/)
+    await quoteBanner.getByRole('button', { name: '移除引用', exact: true }).click()
+    await quoteBanner.waitFor({ state: 'hidden' })
 
     await wait('尚未确认送达，可继续发送')
     const unconfirmedTurn = log.getByRole('article').filter({ hasText: '中断前的旧步骤' })
@@ -443,14 +443,18 @@ test(
     await p.locator('#sidebar').getByRole('button', { name: '验证项目', exact: true }).click()
     await click('文件')
     await wait('Git 工作区')
-    await p.getByLabel('查看改动的话题').selectOption(topic.id)
+    await pickSelect(p, '查看改动的话题', '历史迁移话题')
     await click('查看改动')
     await wait('readme.txt')
     await click('生成移交清单')
     const txDlg = p.getByRole('dialog', { name: '确认传送工作区' })
     await txDlg.waitFor()
-    const targetOptions = await txDlg.getByLabel('目标机器').locator('option').allTextContents()
+    await txDlg.getByRole('combobox', { name: '目标机器', exact: true }).click()
+    const targetListbox = p.getByRole('listbox').last()
+    await targetListbox.waitFor({ state: 'visible' })
+    const targetOptions = (await targetListbox.getByRole('option').allInnerTexts()).map((s) => s.trim())
     assert.deepEqual(targetOptions, ['设备乙'])
+    await p.keyboard.press('Escape')
     await txDlg.getByRole('button', { name: '取消', exact: true }).click()
 
     // === Stacked toasts do not clobber each other ===

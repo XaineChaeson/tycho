@@ -1,4 +1,4 @@
-import type { Control, Emit, Option } from '../contracts/native.ts'
+import type { Control, Emit, NativeCommand, Option } from '../contracts/native.ts'
 import type { Client } from './codex-rpc.ts'
 import { menuOrder, prompts, type Row } from './stdio.ts'
 
@@ -116,6 +116,201 @@ async function fetchCatalogData(client: Client, cwd: string, timeoutMs?: number)
       .catch(() => []),
   ])
   return { models, profiles, policy }
+}
+
+export type CodexSkillEntry = {
+  name: string
+  path: string
+  description?: string
+  scope?: string
+  pluginId?: string
+}
+
+export type CodexCollaborationMode = {
+  name: string
+  mode: string
+  model?: string | null
+  reasoningEffort?: string | null
+}
+
+export type CodexCommandsSnapshot = {
+  commands: NativeCommand[]
+  skills: CodexSkillEntry[]
+  collaborationModes: CodexCollaborationMode[]
+}
+
+export async function fetchCodexCommandsSnapshot(
+  client: Client,
+  cwd: string,
+  opts?: { forceReload?: boolean; timeoutMs?: number },
+): Promise<CodexCommandsSnapshot> {
+  const timeoutMs = opts?.timeoutMs ?? 4000
+  const [skillsRes, collabRes] = await Promise.all([
+    client
+      .call(
+        'skills/list',
+        {
+          ...(cwd ? { cwds: [cwd] } : {}),
+          ...(opts?.forceReload ? { forceReload: true } : {}),
+        },
+        timeoutMs,
+      )
+      .catch(() => null),
+    client.call('collaborationMode/list', {}, timeoutMs).catch(() => null),
+  ])
+
+  const skills: CodexSkillEntry[] = []
+  const seenSkillPaths = new Set<string>()
+  const rawBuckets = Array.isArray(skillsRes?.data) ? (skillsRes.data as Row[]) : []
+  for (const bucket of rawBuckets) {
+    const items = Array.isArray(bucket?.skills) ? (bucket.skills as Row[]) : bucket && typeof bucket.name === 'string' ? [bucket] : []
+    for (const s of items) {
+      if (!s || typeof s !== 'object' || s.enabled === false) continue
+      const name = typeof s.name === 'string' ? s.name.trim() : ''
+      const path = typeof s.path === 'string' ? s.path.trim() : ''
+      if (!name || !path) continue
+      const key = `${name}\0${path}`
+      if (seenSkillPaths.has(key)) continue
+      seenSkillPaths.add(key)
+      const rawDesc =
+        (typeof s.shortDescription === 'string' && s.shortDescription.trim()) ||
+        (typeof s.description === 'string' && s.description.trim()) ||
+        undefined
+      skills.push({
+        name,
+        path,
+        ...(rawDesc ? { description: rawDesc.slice(0, 240) } : {}),
+        ...(typeof s.scope === 'string' && s.scope.trim() ? { scope: s.scope.trim() } : {}),
+        ...(typeof s.pluginId === 'string' && s.pluginId.trim() ? { pluginId: s.pluginId.trim() } : {}),
+      })
+    }
+  }
+
+  const collaborationModes: CodexCollaborationMode[] = []
+  const seenModes = new Set<string>()
+  for (const raw of Array.isArray(collabRes?.data) ? (collabRes.data as Row[]) : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const mode = typeof raw.mode === 'string' ? raw.mode.trim().toLowerCase() : ''
+    if (!mode || seenModes.has(mode)) continue
+    seenModes.add(mode)
+    collaborationModes.push({
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : mode,
+      mode,
+      model: typeof raw.model === 'string' ? raw.model : null,
+      reasoningEffort:
+        typeof raw.reasoning_effort === 'string'
+          ? raw.reasoning_effort
+          : typeof raw.reasoningEffort === 'string'
+            ? raw.reasoningEffort
+            : null,
+    })
+  }
+
+  const commands: NativeCommand[] = [
+    {
+      id: 'codex:rpc:compact',
+      name: 'compact',
+      trigger: '/',
+      kind: 'command',
+      description: '压缩当前线程上下文（原生 thread/compact/start）',
+      source: 'codex-rpc',
+      scope: 'builtin',
+      acceptsArgs: false,
+    },
+    {
+      id: 'codex:rpc:review',
+      name: 'review',
+      trigger: '/',
+      kind: 'command',
+      description: '发起原生代码评审（review/start）',
+      argumentHint: '[uncommitted | branch <name> | commit <sha> | <instructions>]',
+      source: 'codex-rpc',
+      scope: 'builtin',
+      acceptsArgs: true,
+    },
+  ]
+
+  if (collaborationModes.some((m) => m.mode === 'plan')) {
+    commands.push({
+      id: 'codex:rpc:plan',
+      name: 'plan',
+      trigger: '/',
+      kind: 'command',
+      description: '使用原生 Plan 协作模式执行（/plan off 切回 Default）',
+      argumentHint: '[prompt | off]',
+      source: 'codex-rpc',
+      scope: 'builtin',
+      acceptsArgs: true,
+      meta: { mode: 'plan' },
+    })
+  }
+  if (collaborationModes.some((m) => m.mode === 'default')) {
+    commands.push({
+      id: 'codex:rpc:default',
+      name: 'default',
+      trigger: '/',
+      kind: 'command',
+      description: '切回原生 Default 协作模式',
+      argumentHint: '[prompt]',
+      source: 'codex-rpc',
+      scope: 'builtin',
+      acceptsArgs: true,
+      meta: { mode: 'default' },
+    })
+  }
+
+  commands.push(
+    {
+      id: 'codex:rpc:fork',
+      name: 'fork',
+      trigger: '/',
+      kind: 'command',
+      description: '从当前线程分叉出新原生线程（thread/fork）',
+      source: 'codex-rpc',
+      scope: 'builtin',
+      acceptsArgs: false,
+    },
+    {
+      id: 'codex:rpc:revert',
+      name: 'revert',
+      trigger: '/',
+      kind: 'command',
+      description: '回退当前线程上一轮更改（thread/revert）',
+      argumentHint: '[turnId]',
+      source: 'codex-rpc',
+      scope: 'builtin',
+      acceptsArgs: true,
+    },
+  )
+
+  for (const s of skills) {
+    commands.push({
+      id: `codex:skill:${s.path}`,
+      name: s.name,
+      trigger: '$',
+      kind: 'skill',
+      ...(s.description ? { description: s.description } : {}),
+      source: 'codex-rpc',
+      scope: s.pluginId ? 'plugin' : (s.scope ?? 'user'),
+      acceptsArgs: true,
+      multiSelect: true,
+      meta: {
+        path: s.path,
+        ...(s.scope ? { scope: s.scope } : {}),
+        ...(s.pluginId ? { pluginId: s.pluginId } : {}),
+      },
+    })
+  }
+
+  return { commands, skills, collaborationModes }
+}
+
+export async function probeCodexCommands(
+  client: Client,
+  cwd: string,
+  opts?: { forceReload?: boolean; timeoutMs?: number },
+): Promise<NativeCommand[]> {
+  return (await fetchCodexCommandsSnapshot(client, cwd, opts)).commands
 }
 
 export async function probeCodexControls(client: Client, cwd: string, timeoutMs = 3500): Promise<Control[]> {

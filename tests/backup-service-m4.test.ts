@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Fault } from '../src/contracts/errors.ts'
-import { Host } from '../src/host/server.ts'
 import {
   BACKUP_MANIFEST, BACKUP_MARKER, RESTORE_META_KEY, RESTORE_META_NS,
   backupRoute, createBackup, restoreBackup, runDoctor, verifyBackup,
@@ -18,33 +17,10 @@ import { Store } from '../src/store/store.ts'
 import {
   installRelease, manageService, readReleaseState, renderServiceSpec, rollbackRelease,
 } from '../src/cli/service.ts'
+import { startTestHost } from './rig.ts'
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
-
-async function startTestHost(data: string) {
-  const secret = randomUUID()
-  const host = new Host({ data, secret, nodes: {}, routes: [wikiRoute, backupRoute()] })
-  const url = await host.listen()
-  let cookie = ''
-  const req = async (path: string, body?: object, raw?: { data: Buffer; contentType: string }) => {
-    const headers: Record<string, string> = { cookie, 'X-Tycho': '1', connection: 'close' }
-    if (raw) headers['content-type'] = raw.contentType
-    const res = await fetch(`${url}/api/${path}`, {
-      method: body || raw ? 'POST' : 'GET',
-      body: raw ? new Uint8Array(raw.data) : body ? JSON.stringify(body) : undefined,
-      headers,
-    })
-    if (!cookie) cookie = res.headers.get('set-cookie')?.split(';')[0] ?? ''
-    return { status: res.status, ok: res.ok, body: (await res.json()) as any }
-  }
-  const api = async (path: string, body?: object) => {
-    const r = await req(path, body)
-    if (!r.ok) throw new Fault(r.body.error, r.status, r.body.code)
-    return r.body
-  }
-  await api('login', { secret })
-  return { host, api, req }
-}
+const bootBackupHost = (data: string) => startTestHost(undefined, { data, routes: [wikiRoute, backupRoute()] })
 
 async function treeContains(dir: string, needle: string): Promise<boolean> {
   for (const e of await readdir(dir, { withFileTypes: true })) {
@@ -57,16 +33,16 @@ async function treeContains(dir: string, needle: string): Promise<boolean> {
 
 test('Backup M4: online backup (SQLite + files + Git Wiki, secrets excluded) -> verify -> restore -> doctor -> confirm', async (t) => {
   const work = await mkdtemp(join(tmpdir(), 'tycho-backup-m4-'))
-  const hosts: Host[] = []
+  const closeHosts: Array<() => Promise<void>> = []
   t.after(async () => {
-    for (const h of hosts) await h.close().catch(() => {})
+    for (const close of closeHosts) await close().catch(() => {})
     await rm(work, { recursive: true, force: true, maxRetries: 10 })
   })
   const liveData = join(work, 'live'), restoredData = join(work, 'restored')
   await mkdir(liveData, { recursive: true })
 
-  const { host, api, req } = await startTestHost(liveData)
-  hosts.push(host)
+  const { host, api, req, close } = await bootBackupHost(liveData)
+  closeHosts.push(close)
   const proj = host.hub.project({ name: 'Atlas' })
   const topic = host.store.putTopic({ id: 'topic-1', project: proj.id, name: 'Runbook', node: 'local', driver: 'codex', cwd: liveData, settings: {}, updated: Date.now() })
   host.store.insertEntryEvent(topic.id, { type: 'user', id: 'u1', text: 'backup durability check' }, Date.now())
@@ -172,8 +148,8 @@ test('Backup M4: online backup (SQLite + files + Git Wiki, secrets excluded) -> 
   await rm(join(restoredData, 'files', 'orphan-stray.bin'))
 
   // Boot Host on restoredData -> GET /api/doctor & POST /api/restore/confirm
-  const restoredHost = await startTestHost(restoredData)
-  hosts.push(restoredHost.host)
+  const restoredHost = await bootBackupHost(restoredData)
+  closeHosts.push(restoredHost.close)
   assert.equal((await restoredHost.api('doctor?storage=1')).restorePending?.status, 'pending')
   const confirmed = await restoredHost.api('restore/confirm', { enableRules: true })
   assert.equal(confirmed.confirmed, true)

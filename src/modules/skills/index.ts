@@ -25,8 +25,18 @@ export type LegacySkill = {
   quarantined?: boolean; loading?: string; revision: string
 }
 export type Registry = { sources: Source[]; grants: Grant[]; legacySkills: LegacySkill[] }
+export type SkillDetail = {
+  source: string; slug: string; commit: string; revision: string
+  frontmatter: { name: string; description: string; [key: string]: unknown }
+  content: string; body: string; truncated?: boolean
+  files: Array<{ path: string; size: number; executable?: boolean }>
+}
+export type SkillDiffFile = { path: string; status: 'added' | 'removed' | 'modified'; before: string; after: string; binary?: boolean; truncated?: boolean }
+export type SkillDiffResult = { source: string; slug: string; baseCommit: string; headCommit: string; files: SkillDiffFile[] }
 type Member = { name: string; size: number; hash: string; executable: boolean }
 type SkillHistory = { previousRevision: string; previousCommit: string; currentCommit: string }
+
+const MAX_SKILL_TEXT_BYTES = 256 * 1024
 
 const PENDING_NS = 'skill-pending', HISTORY_NS = 'skill-history', COMMIT_NS = 'skill-rev-commit'
 const skillKey = (source: string, slug: string) => JSON.stringify([source, slug])
@@ -399,6 +409,117 @@ export async function bundle(store: Store, node: string, source?: string, slug?:
   })
 }
 
+function decodeTextBlob(buf?: Buffer): { text: string; binary?: boolean; truncated?: boolean } {
+  if (!buf) return { text: '' }
+  if (buf.includes(0)) return { text: '', binary: true }
+  const truncated = buf.length > MAX_SKILL_TEXT_BYTES
+  const slice = truncated ? buf.subarray(0, MAX_SKILL_TEXT_BYTES) : buf
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(slice).replace(/^\uFEFF/, ''), ...(truncated ? { truncated: true } : {}) }
+  } catch {
+    return { text: '', binary: true }
+  }
+}
+
+function parseSkillMarkdown(raw: string, fallbackName: string, fallbackDesc: string) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)
+  const body = m ? raw.slice(m[0].length) : raw
+  const frontmatter: { name: string; description: string; [key: string]: unknown } = { name: fallbackName, description: fallbackDesc }
+  if (m) {
+    const doc = parseDocument(m[1], { schema: 'core' })
+    const js = !doc.errors.length ? doc.toJS({ maxAliasCount: 16 }) : undefined
+    if (js && typeof js === 'object' && !Array.isArray(js)) {
+      for (const [k, v] of Object.entries(js as Record<string, unknown>)) {
+        if (k === 'name' || k === 'description') continue
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || (Array.isArray(v) && v.length <= 20)) frontmatter[k] = v
+      }
+    }
+  }
+  return { frontmatter, body }
+}
+
+const sortSkillPaths = (a: string, b: string) => (a === 'SKILL.md' ? -1 : b === 'SKILL.md' ? 1 : a.localeCompare(b))
+
+export async function skillDetail(store: Store, sourceId: string, rawSlug: string, ref?: string): Promise<SkillDetail> {
+  const id = required(sourceId, '技能源编号'), slug = required(rawSlug, '技能标识', 180)
+  ensure(safePart(slug), '技能标识无效')
+  const dir = cacheDir(store, id)
+  return exclusive(dir, async () => {
+    const src = store.needSkillSource<Source>(id)
+    ensure(existsSync(dir) && !(await lstat(dir)).isSymbolicLink(), '技能缓存未就绪，请先刷新技能源', 409)
+    const grant = ref === 'latest' ? undefined : store.listSkillGrants<Grant>(id).find((g) => g.slug === slug)
+    const grantCommit = grant
+      ? store.getMeta<string>(COMMIT_NS, skillKey(id, grant.revision)) ?? store.getMeta<PendingSkillUpdate>(PENDING_NS, skillKey(id, slug))?.currentCommit
+      : undefined
+    let commit = grantCommit || src.commit
+    let found = (await scan(dir, { ...src, commit }).catch(() => [])).find((x) => x.skill.slug === slug)
+    if (!found && commit !== src.commit) {
+      commit = src.commit
+      found = (await scan(dir, src)).find((x) => x.skill.slug === slug)
+    }
+    ensure(found, '未找到该技能', 404, 'NOT_FOUND')
+    const docFile = found.files.find((f) => f.name === 'SKILL.md')!
+    const [buf] = await readObjects(dir, [docFile])
+    const decoded = decodeTextBlob(buf)
+    const { frontmatter, body } = parseSkillMarkdown(decoded.text, found.skill.name, found.skill.description)
+    const files = [...found.files]
+      .sort((a, b) => sortSkillPaths(a.name, b.name))
+      .map((f) => ({ path: f.name, size: f.size, ...(f.executable ? { executable: true } : {}) }))
+    return {
+      source: id, slug: found.skill.slug, commit, revision: found.skill.revision,
+      frontmatter, content: decoded.text, body, ...(decoded.truncated ? { truncated: true } : {}), files,
+    }
+  })
+}
+
+export async function skillDiff(store: Store, sourceId: string, rawSlug: string): Promise<SkillDiffResult> {
+  const id = required(sourceId, '技能源编号'), slug = required(rawSlug, '技能标识', 180)
+  ensure(safePart(slug), '技能标识无效')
+  const dir = cacheDir(store, id)
+  return exclusive(dir, async () => {
+    const src = store.needSkillSource<Source>(id)
+    ensure(existsSync(dir) && !(await lstat(dir)).isSymbolicLink(), '技能缓存未就绪，请先刷新技能源', 409)
+    const pending = store.getMeta<PendingSkillUpdate>(PENDING_NS, skillKey(id, slug))
+    const grant = store.listSkillGrants<Grant>(id).find((g) => g.slug === slug)
+    const baseCommit = pending?.currentCommit || (grant ? store.getMeta<string>(COMMIT_NS, skillKey(id, grant.revision)) : undefined) || src.commit
+    const headCommit = pending?.pendingCommit || src.commit
+    if (!baseCommit || !headCommit || baseCommit === headCommit) {
+      const exists = src.skills.some((s) => s.slug === slug) || Boolean(grant) || Boolean(pending)
+      ensure(exists, '未找到该技能', 404, 'NOT_FOUND')
+      return { source: id, slug, baseCommit: baseCommit || src.commit, headCommit: headCommit || src.commit, files: [] }
+    }
+    const oldFound = (await scan(dir, { ...src, commit: baseCommit }).catch(() => [])).find((x) => x.skill.slug === slug)
+    const newFound = (await scan(dir, { ...src, commit: headCommit }).catch(() => [])).find((x) => x.skill.slug === slug)
+    ensure(oldFound || newFound, '未找到该技能', 404, 'NOT_FOUND')
+    const oldMap = new Map((oldFound?.files ?? []).map((f) => [f.name, f]))
+    const newMap = new Map((newFound?.files ?? []).map((f) => [f.name, f]))
+    const changed: Array<{ path: string; status: SkillDiffFile['status']; old?: Member; cur?: Member }> = []
+    for (const [name, old] of oldMap) {
+      const cur = newMap.get(name)
+      if (!cur) changed.push({ path: name, status: 'removed', old })
+      else if (cur.hash !== old.hash || cur.executable !== old.executable) changed.push({ path: name, status: 'modified', old, cur })
+    }
+    for (const [name, cur] of newMap) if (!oldMap.has(name)) changed.push({ path: name, status: 'added', cur })
+    changed.sort((a, b) => sortSkillPaths(a.path, b.path))
+    const toRead: Member[] = []
+    for (const c of changed) { if (c.old) toRead.push(c.old); if (c.cur) toRead.push(c.cur) }
+    const buffers = await readObjects(dir, toRead)
+    let cursor = 0
+    const files: SkillDiffFile[] = changed.map((c) => {
+      const before = decodeTextBlob(c.old ? buffers[cursor++] : undefined)
+      const after = decodeTextBlob(c.cur ? buffers[cursor++] : undefined)
+      const binary = Boolean(before.binary || after.binary)
+      const truncated = Boolean(before.truncated || after.truncated)
+      return {
+        path: c.path, status: c.status,
+        before: binary ? '' : before.text, after: binary ? '' : after.text,
+        ...(binary ? { binary: true } : {}), ...(truncated ? { truncated: true } : {}),
+      }
+    })
+    return { source: id, slug, baseCommit, headCommit, files }
+  })
+}
+
 export const route: Route = ({ method, url, body, store }) => {
   const path = url.pathname
   if (path === '/api/skill-sources') {
@@ -416,6 +537,21 @@ export const route: Route = ({ method, url, body, store }) => {
       return store.write(() => selectSkills(store, body))
     }
     return catalog(store, required(url.searchParams.get('node')))
+  }
+  if (path === '/api/skills/detail' && method === 'GET') {
+    return skillDetail(
+      store,
+      required(url.searchParams.get('source'), '技能源编号'),
+      required(url.searchParams.get('skill') ?? url.searchParams.get('slug'), '技能标识'),
+      url.searchParams.get('ref') || undefined,
+    )
+  }
+  if (path === '/api/skills/diff' && method === 'GET') {
+    return skillDiff(
+      store,
+      required(url.searchParams.get('source'), '技能源编号'),
+      required(url.searchParams.get('skill') ?? url.searchParams.get('slug'), '技能标识'),
+    )
   }
   if (path === '/api/skills/bundle' && method === 'GET') {
     const node = required(url.searchParams.get('node'))

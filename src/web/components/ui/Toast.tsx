@@ -18,7 +18,7 @@ const BORDER: Record<ToastTone, string> = { neutral: 'border-border', success: '
 function ToastList() {
   const { toasts } = BaseToast.useToastManager(), { tr } = useLocale()
   return (
-    <BaseToast.Viewport id="notices" aria-live="polite" className="fixed right-4 bottom-4 z-[var(--z-toast)] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 outline-none">
+    <BaseToast.Viewport id="notices" aria-live="polite" className="fixed top-14 left-1/2 -translate-x-1/2 z-[var(--z-toast)] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 outline-none">
       {toasts.map((item) => {
         const tone = ((item.data as { tone?: ToastTone } | undefined)?.tone) ?? 'neutral'
         return (

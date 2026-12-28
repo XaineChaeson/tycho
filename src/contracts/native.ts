@@ -6,6 +6,7 @@ import type {
   DriverUpdatePlan,
   GatewaySpec,
   Input,
+  NativeCommand,
   NativeEvent,
   ProbeStatus,
   ThreadPreview,
@@ -14,16 +15,19 @@ import type {
 } from './browser.ts'
 
 export type {
+  CommandInvocation,
   Control,
   DiscoverResult,
   DriverUpdatePlan,
   FileRef,
   GatewaySpec,
   Input,
+  NativeCommand,
   NativeEvent,
   NativeEventType,
   Option,
   ProbeStatus,
+  SkillRef,
   ThreadPreview,
   ThreadPreviewTurn,
   ThreadSummary,
@@ -84,6 +88,7 @@ export type InstalledDriver = {
   note?: string
   available?: boolean
   controls?: Control[]
+  commands?: NativeCommand[]
   canSignIn?: boolean
   updatePlan?: DriverUpdatePlan
   probeStatus?: ProbeStatus
@@ -96,6 +101,11 @@ export interface HarnessAdapter {
   open: DriverFactory
   discover(installed: InstalledDriver): Promise<DiscoverResult>
   probeControls?(installed: InstalledDriver, cwd?: string): Promise<Control[]>
+  probeCommands?(
+    installed: InstalledDriver,
+    cwd?: string,
+    opts?: { forceReload?: boolean },
+  ): Promise<NativeCommand[]>
   parseStatus?(output: string, exit: number | null): Partial<DiscoverResult>
   signInArgs?(installed: InstalledDriver): string[] | undefined
   configureGateway?(installed: InstalledDriver, gateway: GatewaySpec): InstalledDriver

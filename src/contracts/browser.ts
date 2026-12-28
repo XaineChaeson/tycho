@@ -33,16 +33,46 @@ export type FileRef = {
   mime?: string
 }
 
+export type NativeCommand = {
+  id: string
+  name: string
+  trigger: '/' | '$'
+  kind: 'command' | 'skill'
+  description?: string
+  argumentHint?: string
+  source?: string
+  scope?: string
+  acceptsArgs?: boolean
+  multiSelect?: boolean
+  meta?: Record<string, unknown>
+}
+
+export type SkillRef = {
+  id?: string
+  name: string
+  path?: string
+}
+
+export type CommandInvocation = {
+  id?: string
+  name: string
+  args?: string
+  meta?: Record<string, unknown>
+}
+
 export type Input = {
   id: string
   text: string
   files?: FileRef[]
   settings?: Record<string, string>
+  command?: CommandInvocation
+  skills?: SkillRef[]
 }
 
 export type NativeEventType =
   | 'thread'
   | 'controls'
+  | 'commands'
   | 'start'
   | 'progress'
   | 'delta'
@@ -64,6 +94,7 @@ export type NativeEvent = {
   request?: string
   options?: Option[]
   controls?: Control[]
+  commands?: NativeCommand[]
   state?: string
   detail?: unknown
   key?: string
@@ -125,6 +156,7 @@ export type DiscoverResult = {
   note?: string
   usage?: Record<string, unknown>
   controls?: Control[]
+  commands?: NativeCommand[]
   canSignIn?: boolean
   updatePlan?: DriverUpdatePlan
   probeStatus?: ProbeStatus
@@ -176,6 +208,8 @@ export type SendRequest = {
   settings?: Record<string, string>
   confirmTurbo?: boolean
   clientCreateId?: string
+  command?: CommandInvocation
+  skills?: SkillRef[]
 }
 
 export type AssetManifestEntry = {
@@ -194,4 +228,51 @@ export type ScheduleProjection = {
   projectId: string
   title: string
   at: number
+}
+
+export type SideQuestionMode = 'native-fork' | 'ephemeral-excerpt'
+
+export type SideQuestionQuote = {
+  text: string
+  role?: 'user' | 'assistant'
+  entryId?: string
+}
+
+export type SideQuestionTurn = {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export type SideQuestionRequest = {
+  projectId: string
+  topicId?: string
+  quote?: SideQuestionQuote
+  question: string
+  history?: SideQuestionTurn[]
+  driver?: string
+  node?: string
+  cwd?: string
+  model?: string
+  effort?: string
+  cancelId?: string
+  requestId?: string
+}
+
+export type SideQuestionResult = {
+  ok: true
+  answer: string
+  mode: SideQuestionMode
+  driver: string
+  model?: string
+  usage?: Usage
+  durationMs: number
+  contextTurns?: number
+  truncated?: boolean
+}
+
+export type SideQuestionCancelRequest = {
+  cancelId: string
+  node?: string
+  projectId?: string
+  topicId?: string
 }

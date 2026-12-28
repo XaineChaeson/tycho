@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import { createHost } from '../src/cli/main.ts'
 import { createActionCard } from '../src/modules/action-cards.ts'
 import * as proposals from '../src/modules/proposals.ts'
 import { handoffToTycho, sendMail } from '../src/modules/work.ts'
 import { AgentNode } from '../src/node/node.ts'
 import { english, errorMessages, fmtDate, trError } from '../src/web/i18n.ts'
+import { candidateAssets } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -63,8 +63,6 @@ test(
 
     const workspace = join(data, 'work')
     await mkdir(workspace)
-    const assetsDir = join(data, 'public')
-    await buildWeb(assetsDir)
 
     const secret = randomUUID()
     const nodeSecret = randomUUID()
@@ -72,7 +70,7 @@ test(
       data: join(data, 'host'),
       secret,
       nodes: { local: nodeSecret },
-      assets: assetsDir,
+      assets: await candidateAssets(),
     })
     const url = await host.listen()
     cleanup.push(() => {
@@ -237,7 +235,10 @@ test(
     ] as const) {
       await click(nav)
       await p.locator('main').getByText(marker, { exact: true }).first().waitFor()
-      if (nav === 'Accounts') await wait('Legacy Codex Account')
+      if (nav === 'Accounts') {
+        await p.getByRole('button', { name: /Migrated legacy accounts/ }).click()
+        await wait('Legacy Codex Account')
+      }
       await assertNoChinese(`Settings:${nav}`)
     }
 

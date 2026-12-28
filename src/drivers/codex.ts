@@ -11,6 +11,7 @@ import type {
   HarnessAdapter,
   Input,
   InstalledDriver,
+  NativeCommand,
   NativeConfig,
   NativeEvent,
   Open,
@@ -19,7 +20,17 @@ import type {
   ThreadSummary,
   Usage,
 } from '../contracts/native.ts'
-import { catalog, probeCodexControls, requests, turnOptions, type CatalogUpdater } from './codex-controls.ts'
+import {
+  catalog,
+  fetchCodexCommandsSnapshot,
+  probeCodexCommands,
+  probeCodexControls,
+  requests,
+  turnOptions,
+  type CatalogUpdater,
+  type CodexCollaborationMode,
+  type CodexSkillEntry,
+} from './codex-controls.ts'
 import { listRolloutThreads, readRolloutPreview, resolveCodexHome } from './codex-rollout.ts'
 import { connect, isActiveWriterError, type Client } from './codex-rpc.ts'
 import { probeCwdOf, resolveSpawn, type Row } from './stdio.ts'
@@ -87,9 +98,83 @@ function toEpochMs(value: unknown): number | undefined {
   return value > 0 && value < 1e12 ? Math.round(value * 1000) : Math.round(value)
 }
 
-function parts({ text, files }: Input) {
+type CodexRpcCommandName = 'compact' | 'review' | 'plan' | 'default' | 'fork' | 'revert'
+const CODEX_RPC_COMMANDS = new Set<CodexRpcCommandName>(['compact', 'review', 'plan', 'default', 'fork', 'revert'])
+
+export function resolveCodexSkills(input: Input, discovered: CodexSkillEntry[]): Array<{ name: string; path: string }> {
+  const resolved: Array<{ name: string; path: string }> = []
+  const seen = new Set<string>()
+  const explicitNames = new Set<string>()
+  const push = (name: string, path: string, explicit = false) => {
+    const key = `${name}\0${path}`
+    if (!name || !path || seen.has(key)) return
+    seen.add(key)
+    if (explicit) explicitNames.add(name)
+    resolved.push({ name, path })
+  }
+  for (const ref of input.skills ?? []) {
+    if (!ref?.name) continue
+    const cleanName = ref.name.replace(/^\$/, '').trim()
+    if (!cleanName) continue
+    if (ref.path) {
+      push(cleanName, ref.path, true)
+    } else {
+      const match = discovered.find((s) => s.name === cleanName)
+      if (match?.path) push(match.name, match.path, true)
+    }
+  }
+  if (discovered.length > 0 && input.text.includes('$')) {
+    const tokenRe = /(?:^|[\s(])\$([a-zA-Z0-9][a-zA-Z0-9._:-]*)/g
+    let m: RegExpExecArray | null
+    while ((m = tokenRe.exec(input.text)) !== null) {
+      const token = m[1]!
+      if (explicitNames.has(token)) continue
+      const match = discovered.find((s) => s.name === token)
+      if (match?.path) push(match.name, match.path)
+    }
+  }
+  return resolved
+}
+
+export function parseCodexRpcCommand(input: Input): { name: CodexRpcCommandName; args: string } | null {
+  if (input.command) {
+    const rawId = input.command.id?.trim() ?? ''
+    let name = rawId.startsWith('codex:rpc:') ? rawId.slice('codex:rpc:'.length).toLowerCase() : input.command.name.replace(/^\//, '').trim().toLowerCase()
+    if (name === 'undo') name = 'revert'
+    if (CODEX_RPC_COMMANDS.has(name as CodexRpcCommandName)) {
+      let args = typeof input.command.args === 'string' ? input.command.args.trim() : ''
+      if (!args) {
+        const m = /^\/[a-zA-Z0-9_-]+(?:\s+([\s\S]*))?$/.exec(input.text.trimStart())
+        if (m?.[1]) args = m[1].trim()
+      }
+      return { name: name as CodexRpcCommandName, args }
+    }
+  }
+  const m = /^\/(compact|review|plan|default|fork|revert)(?:\s+([\s\S]*))?$/i.exec(input.text.trimStart())
+  if (!m) return null
+  return { name: m[1]!.toLowerCase() as CodexRpcCommandName, args: (m[2] ?? '').trim() }
+}
+
+export function parseCodexReviewTarget(args: string): Row {
+  const trimmed = args.trim()
+  if (!trimmed || /^uncommitted(?:\s+changes)?$/i.test(trimmed)) {
+    return { type: 'uncommittedChanges' }
+  }
+  const branchMatch = /^(?:branch|base|base-branch)\s+(\S+)$/i.exec(trimmed)
+  if (branchMatch) {
+    return { type: 'baseBranch', branch: branchMatch[1] }
+  }
+  const commitMatch = /^commit\s+([0-9a-f]{4,64})(?:\s+([\s\S]+))?$/i.exec(trimmed)
+  if (commitMatch) {
+    return { type: 'commit', sha: commitMatch[1], ...(commitMatch[2]?.trim() ? { title: commitMatch[2].trim() } : {}) }
+  }
+  return { type: 'custom', instructions: trimmed }
+}
+
+function parts({ text, files }: Input, skills: Array<{ name: string; path: string }> = []) {
   return [
     { type: 'text', text, text_elements: [] },
+    ...skills.map((s) => ({ type: 'skill', name: s.name, path: s.path })),
     ...(files ?? []).map((f) =>
       f.mime?.startsWith('image/') ? { type: 'localImage', path: f.path } : { type: 'mention', name: f.name, path: f.path },
     ),
@@ -116,6 +201,12 @@ function activity(item: Row): string | undefined {
       return item.query
     case 'plan':
       return item.text
+    case 'contextCompaction':
+      return '压缩上下文'
+    case 'enteredReviewMode':
+      return item.review ? `开始代码评审 · ${item.review}` : '开始代码评审'
+    case 'exitedReviewMode':
+      return item.review ? `完成代码评审 · ${item.review}` : '完成代码评审'
   }
 }
 
@@ -216,6 +307,9 @@ function timeline(emit: Emit) {
       return post({ type: progress ? 'progress' : 'answer', turn, id, key, text, state: entry.phase })
     }
     const text = activity(entry)
+    if (entry.type === 'contextCompaction') {
+      post({ type: 'status', turn, id, state: 'compacted', text: '已压缩上下文', key: `${turn}/compacted/${entry.id}` })
+    }
     return text ? post({ type: 'progress', turn, id, key, text, state: entry.status, detail: { kind: entry.type } }) : false
   }
 
@@ -311,6 +405,18 @@ function timeline(emit: Emit) {
           }
           break
         }
+        case 'thread/compacted': {
+          const targetTurn = turn ?? active
+          post({
+            type: 'status',
+            turn: targetTurn,
+            id: targetTurn ? labels.get(targetTurn) : undefined,
+            state: 'compacted',
+            text: '已压缩上下文',
+            detail: p,
+          })
+          break
+        }
       }
     },
   }
@@ -331,6 +437,9 @@ export const open: Open = async (cfg, emit) => {
   let client: Client
   let update: CatalogUpdater
   let idlePolls = 0
+  let discoveredSkills: CodexSkillEntry[] = []
+  let collaborationModes: CodexCollaborationMode[] = []
+  let activeCollaborationMode: 'plan' | 'default' | undefined
 
   const prompts = requests(
     (e) => emit({ ...e, turn: stream.active, id: stream.id }),
@@ -359,6 +468,10 @@ export const open: Open = async (cfg, emit) => {
       schedule()
     }
     if (method === 'thread/settings/updated' && params.threadSettings) update?.(params.threadSettings)
+    if (method === 'skills/changed') {
+      void refreshCommands(true).catch(() => {})
+      return
+    }
     stream.notify(method, params)
     if (method === 'turn/completed' && owner) {
       clearTimeout(release)
@@ -392,6 +505,15 @@ export const open: Open = async (cfg, emit) => {
 
   client = await begin()
   const call = (method: string, params: Row = {}) => client.call(method, params)
+
+  async function refreshCommands(forceReload = false): Promise<void> {
+    if (closed) return
+    const snapshot = await fetchCodexCommandsSnapshot(client, cwd, { forceReload })
+    if (closed) return
+    discoveredSkills = snapshot.skills
+    collaborationModes = snapshot.collaborationModes
+    emit({ type: 'commands', thread: threadId, commands: snapshot.commands })
+  }
   const verify = (thread: Row) => {
     if (
       !thread?.id ||
@@ -556,6 +678,10 @@ export const open: Open = async (cfg, emit) => {
 
   function direct(input: Input): boolean {
     if (input.files?.length) return true
+    if (input.skills?.length) return true
+    if (parseCodexRpcCommand(input)) return true
+    if (resolveCodexSkills(input, discoveredSkills).length > 0) return true
+    if (activeCollaborationMode === 'plan') return true
     const requested = turnOptions(input.settings ?? cfg.settings, update)
     const observed = update?.actual ?? {}
     for (const [key, value] of Object.entries(requested)) {
@@ -621,7 +747,113 @@ export const open: Open = async (cfg, emit) => {
       return ack('queued')
     }
     if (!owner) await acquire()
-    const args = { threadId, clientUserMessageId: id, input: parts(input) }
+    const rpcCmd = parseCodexRpcCommand(input)
+    const resolvedSkills = resolveCodexSkills(input, discoveredSkills)
+    const settings = input.settings ?? cfg.settings
+    const opts = turnOptions(settings, update)
+
+    const buildCollabPayload = (mode: 'plan' | 'default') => {
+      const preset = collaborationModes.find((m) => m.mode === mode)
+      if (collaborationModes.length > 0 && !preset) {
+        throw Error(`当前 Codex 服务未启用 ${mode} 协作模式`)
+      }
+      return {
+        mode,
+        settings: {
+          model: opts.model ?? preset?.model ?? update?.actual.model ?? null,
+          reasoning_effort: opts.effort ?? preset?.reasoningEffort ?? update?.actual.effort ?? null,
+          developer_instructions: null,
+        },
+      }
+    }
+
+    const completeLocalRpc = (state: string, answerText: string, detail?: unknown) => {
+      ack('accepted')
+      stream.post({ type: 'start', id, turn: id, key: `${id}/start` })
+      stream.post({ type: 'status', id, turn: id, state, text: answerText, ...(detail !== undefined ? { detail } : {}) })
+      stream.post({ type: 'answer', id, turn: id, text: answerText })
+      stream.post({ type: 'end', id, turn: id, state: 'completed', key: `${id}/end` })
+    }
+
+    if (rpcCmd) {
+      if (!owner || stream.active || queued.length) {
+        throw Error('原生线程仍在使用，请稍后重试原生命令。')
+      }
+      if (rpcCmd.name === 'compact') {
+        const res = await call('thread/compact/start', { threadId })
+        const startedTurn = res?.turn?.id ?? stream.active
+        if (startedTurn) {
+          ack('accepted', startedTurn)
+          stream.start(startedTurn, id)
+        } else {
+          completeLocalRpc('compacted', '已压缩上下文。', res)
+        }
+        return
+      }
+      if (rpcCmd.name === 'review') {
+        const target = parseCodexReviewTarget(rpcCmd.args)
+        const res = await call('review/start', { threadId, target, delivery: 'inline' })
+        const startedTurn = res?.turn?.id ?? stream.active
+        if (startedTurn) {
+          ack('accepted', startedTurn)
+          stream.start(startedTurn, id)
+        } else {
+          completeLocalRpc('review_started', '已启动原生代码评审。', res)
+        }
+        return
+      }
+      if (rpcCmd.name === 'fork') {
+        const res = await call('thread/fork', { threadId })
+        const forkedId = res?.thread?.id ?? res?.threadId
+        const msg = forkedId ? `已从当前线程分叉新线程：${forkedId}` : '已分叉新线程。'
+        completeLocalRpc('forked', msg, { ...(forkedId ? { forkedThreadId: forkedId } : {}), result: res })
+        return
+      }
+      if (rpcCmd.name === 'revert') {
+        const listed = rpcCmd.args ? null : await call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc' }).catch(() => null)
+        const beforeTurnId = rpcCmd.args || (Array.isArray(listed?.data) && typeof listed.data[0]?.id === 'string' ? listed.data[0].id : '')
+        if (!beforeTurnId) throw Error('请指定要回退的回合编号，例如 /revert <turnId>')
+        const res = await call('thread/revert', { threadId, beforeTurnId })
+        completeLocalRpc('reverted', '已回退当前原生线程。', res)
+        return
+      }
+      if (rpcCmd.name === 'plan' || rpcCmd.name === 'default') {
+        const turningOff = rpcCmd.name === 'default' || /^(?:off|exit|cancel|default)$/i.test(rpcCmd.args)
+        const targetMode: 'plan' | 'default' = turningOff ? 'default' : 'plan'
+        const collaborationMode = buildCollabPayload(targetMode)
+        const promptText =
+          rpcCmd.name === 'plan' && /^(?:off|exit|cancel|default)$/i.test(rpcCmd.args) ? '' : rpcCmd.args
+        activeCollaborationMode = targetMode
+        if (!promptText) {
+          completeLocalRpc(
+            'mode_changed',
+            targetMode === 'plan' ? '已切换到原生 Plan 协作模式。' : '已切回原生 Default 协作模式。',
+            { collaborationMode },
+          )
+          return
+        }
+        const planArgs = {
+          threadId,
+          clientUserMessageId: id,
+          input: parts({ ...input, text: promptText }, resolvedSkills),
+          ...opts,
+          collaborationMode,
+        }
+        stream.trackPending(id, text)
+        try {
+          const { turn } = await call('turn/start', planArgs)
+          if (!turn?.id) throw Error('Codex 未返回回合编号')
+          ack('accepted', turn.id)
+          stream.start(turn.id, id)
+        } catch (err) {
+          stream.pending.delete(id)
+          throw err
+        }
+        return
+      }
+    }
+
+    const args = { threadId, clientUserMessageId: id, input: parts(input, resolvedSkills) }
     if (!owner || stream.active || queued.length) {
       if (direct(input)) throw Error('原生线程仍在使用，所选设置和附件未发送。')
       const { queuedSubmission: q } = await call('thread/queue/add', args)
@@ -641,10 +873,14 @@ export const open: Open = async (cfg, emit) => {
       }
       return
     }
-    const settings = input.settings ?? cfg.settings
+    const turnParams: Row = {
+      ...args,
+      ...opts,
+      ...(activeCollaborationMode === 'plan' ? { collaborationMode: buildCollabPayload('plan') } : {}),
+    }
     stream.trackPending(id, text)
     try {
-      const { turn } = await call('turn/start', { ...args, ...turnOptions(settings, update) })
+      const { turn } = await call('turn/start', turnParams)
       if (!turn?.id) throw Error('Codex 未返回回合编号')
       ack('accepted', turn.id)
       stream.start(turn.id, id)
@@ -669,6 +905,7 @@ export const open: Open = async (cfg, emit) => {
       update(info)
     }
     emit({ type: 'thread', thread: threadId, key: `thread/${threadId}` })
+    await refreshCommands(false).catch(() => {})
     emit({ type: 'status', state: 'queue' })
     return {
       prepare,
@@ -810,6 +1047,16 @@ export const codexAdapter: HarnessAdapter = {
     }
   },
 
+  async probeCommands(installed, cwd, opts): Promise<NativeCommand[]> {
+    try {
+      return await withRpc(installed, cwd || tmpdir(), 7000, (rpc) =>
+        probeCodexCommands(rpc, cwd || tmpdir(), { forceReload: opts?.forceReload }),
+      )
+    } catch {
+      return []
+    }
+  },
+
   async discover(installed): Promise<DiscoverResult> {
     const canSignIn = Boolean(codexAdapter.signInArgs?.(installed)), probeCwd = probeCwdOf(installed) || tmpdir()
     const { out, err, exit } = await probeCommand(installed, ['--version'], AbortSignal.timeout(7000))
@@ -817,21 +1064,33 @@ export const codexAdapter: HarnessAdapter = {
     const result: DiscoverResult = { available: exit === 0, version, canSignIn }
     if (!result.available) { const note = err.trim().slice(-240); if (note) result.note = note; return result }
     if (installed.gateway || installed.args?.some((a) => !['acp', '--stdio', '--disable-telemetry'].includes(a))) {
-      const controls = await codexAdapter.probeControls!(installed, probeCwd).catch(() => [])
+      const probed = await withRpc(installed, probeCwd, 7000, async (rpc) => {
+        const [controls, commands] = await Promise.all([
+          probeCodexControls(rpc, probeCwd, 4000).catch(() => []),
+          probeCodexCommands(rpc, probeCwd, { timeoutMs: 4000 }).catch(() => []),
+        ])
+        return { controls, commands }
+      }).catch(() => ({ controls: [] as Control[], commands: [] as NativeCommand[] }))
       return {
         ...result,
         ...(installed.gateway ? { account: installed.gateway.id ?? installed.gateway.origin } : {}),
-        ...(controls.length ? { controls, probeStatus: 'ok' as const } : { probeStatus: 'failed' as const, probeError: 'Codex 选项探测失败' }),
+        ...(probed.commands.length ? { commands: probed.commands } : {}),
+        ...(probed.controls.length ? { controls: probed.controls, probeStatus: 'ok' as const } : { probeStatus: 'failed' as const, probeError: 'Codex 选项探测失败' }),
       }
     }
     try {
       await withRpc(installed, probeCwd, 7000, async (rpc) => {
-        const [acctRes, controls] = await Promise.all([rpc.call('account/read', { refreshToken: false }, 5000).catch(() => undefined), probeCodexControls(rpc, probeCwd, 4000).catch(() => [])])
+        const [acctRes, controls, commands] = await Promise.all([
+          rpc.call('account/read', { refreshToken: false }, 5000).catch(() => undefined),
+          probeCodexControls(rpc, probeCwd, 4000).catch(() => []),
+          probeCodexCommands(rpc, probeCwd, { timeoutMs: 4000 }).catch(() => []),
+        ])
         const account = acctRes?.account
         if (account === null) result.login = false
         else if (account?.type === 'apiKey') result.login = true
         else if (account?.type === 'chatgpt') { Object.assign(result, codexProfileFromEmail(account.email)); if (typeof account.planType === 'string' && account.planType) result.plan = account.planType }
         if (result.login) { const limits = await rpc.call('account/rateLimits/read', {}, 3000).catch(() => undefined); if (limits && typeof limits === 'object') result.usage = limits as Record<string, unknown> }
+        if (commands.length) result.commands = commands
         if (controls.length) { result.controls = controls; result.probeStatus = 'ok' }
         else { result.probeStatus = 'failed'; result.probeError = 'Codex 未返回可用选项' }
       })

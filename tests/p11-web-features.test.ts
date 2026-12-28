@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import { createHost } from '../src/cli/main.ts'
 import type { Emit, Input } from '../src/contracts/native.ts'
 import { AgentNode } from '../src/node/node.ts'
+import { candidateAssets, pickSelect } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -37,13 +37,12 @@ test(
       await rm(data, { force: true, recursive: true, maxRetries: 5 })
     })
 
-    const wsA = join(data, 'work-a'), wsB = join(data, 'work-b'), assetsDir = join(data, 'public')
+    const wsA = join(data, 'work-a'), wsB = join(data, 'work-b')
     await mkdir(wsA, { recursive: true })
     await mkdir(wsB, { recursive: true })
-    await buildWeb(assetsDir)
 
     const secret = randomUUID(), secA = randomUUID(), secB = randomUUID()
-    const host = createHost({ data: join(data, 'host'), secret, nodes: { 'node-a': secA, 'node-b': secB }, assets: assetsDir })
+    const host = createHost({ data: join(data, 'host'), secret, nodes: { 'node-a': secA, 'node-b': secB }, assets: await candidateAssets() })
     const url = await host.listen()
     cleanup.push(() => { host.server.closeAllConnections(); return host.close() })
 
@@ -212,14 +211,14 @@ test(
     await click('项目设置')
     await click('执行')
     await page.getByRole('switch', { name: '启用对话与定时' }).waitFor()
-    await page.getByLabel('Harness 与账号').selectOption('dsh')
+    await pickSelect(page, 'Harness 与账号', 'DSH')
     await wait('客户端登录')
 
-    await page.getByLabel('Harness 与账号').selectOption('codex')
+    await pickSelect(page, 'Harness 与账号', 'Codex')
     await wait('新对话默认选项')
-    await page.getByLabel('模型', { exact: true }).selectOption('gpt-5.4-mini')
-    await page.getByLabel('推理强度', { exact: true }).selectOption('medium')
-    await page.getByLabel('权限', { exact: true }).selectOption(':workspace')
+    await pickSelect(page, '模型', 'GPT-5.4 Mini')
+    await pickSelect(page, '推理强度', 'Medium')
+    await pickSelect(page, '权限', 'Workspace')
     await click('保存')
     await wait('项目设置已保存')
     assert.deepEqual(host.store.needProject(mainProj.id).settings, { model: 'gpt-5.4-mini', effort: 'medium', permissions: ':workspace' })
@@ -250,7 +249,7 @@ test(
     assert.deepEqual(navButtons, ['常规', '账号', '用量', '节点与工具', '消息渠道', 'Webhooks', '个人技能', '知识库管理', '安全', '系统维护'])
 
     await click('用量')
-    await page.getByRole('progressbar').first().waitFor()
+    await page.getByRole('meter').first().waitFor()
 
     let upgradePayload: unknown = null
     await page.route('**/api/drivers/updates/run', async (route) => {
@@ -295,7 +294,7 @@ test(
 
     // 5. Webhooks, Skills, Files & Maintenance destinations
     await click('Webhooks')
-    await page.getByRole('tab', { name: '外部队列与日志', exact: true }).click()
+    await page.getByRole('tab', { name: '外部队列', exact: true }).click()
     await page.getByText('ops-alerts').waitFor()
 
     await click('个人技能')

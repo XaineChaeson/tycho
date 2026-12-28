@@ -290,7 +290,9 @@ Astronomical Slate-Cobalt uses quiet, cool-slate structural neutrals so Tycho's 
 | Token (`tokens.css`) | Light Hex | Light OKLCH | Dark Hex | Dark OKLCH | Role |
 | --- | --- | --- | --- | --- | --- |
 | `--surface-canvas` | `#ffffff` | `oklch(100.0% 0.000 0)` | `#161a23` | `oklch(21.8% 0.019 266.1)` | Primary workspace & reading canvas |
-| `--surface-rail` | `#f5f7fa` | `oklch(97.5% 0.005 258.3)` | `#11141b` | `oklch(19.1% 0.015 266.8)` | Sidebar rail, table headers, recessed code wells, login ground |
+| `--surface-ground` | `#f7f9fc` | `oklch(98.2% 0.004 258.3)` | `#131720` | `oklch(20.4% 0.017 266.4)` | Quiet recessed Settings canvas separating resting `bg-card` planes in Light mode |
+| `--surface-rail` | `#f5f7fa` | `oklch(97.5% 0.005 258.3)` | `#11141b` | `oklch(19.1% 0.015 266.8)` | Sidebar rail, table headers, recessed code headers, login ground |
+| `--surface-code` | `#f6f8fb` | `oklch(97.8% 0.004 258.3)` | `#12161f` | `oklch(20.0% 0.017 266.5)` | Monospace `CodeSnippet`, CodeMirror 6 editor, and `GitDiffViewer` ground |
 | `--surface-subtle` | `#eef1f6` | `oklch(95.6% 0.007 264.5)` | `#222836` | `oklch(27.5% 0.024 266.5)` | User bubbles, segmented tracks, `<kbd>`, soft callouts |
 | `--surface-card` | `#ffffff` | `oklch(100.0% 0.000 0)` | `#1c212d` | `oklch(24.8% 0.024 267.0)` | Resting cards/blocks, default secondary buttons |
 | `--surface-overlay` | `#ffffff` | `oklch(100.0% 0.000 0)` | `#242a38` | `oklch(28.6% 0.027 266.6)` | Dialogs, popovers, dropdown menus, toasts, composer |
@@ -341,6 +343,8 @@ Six categorical tones (`data-tone="0"` through `"5"`) for sidebar project monogr
 - **The Restrained Accent Rule.** Cobalt (`--accent`) belongs solely to primary actions, links, active navigation indicators, and keyboard focus rings. Never spend accent fills on decorative icons, inactive chrome, or background banners.
 - **The Composed Dark Plane Rule.** Dark mode communicates elevation through four stepped cool-slate planes (`#11141b` rail -> `#161a23` canvas -> `#1c212d` card -> `#242a38` overlay) plus `--stroke-top-highlight`, never by pure black or washed-out gray text.
 - **The Forced-Colors Safety Rule.** Never rely solely on `box-shadow` or background tint to convey focus, borders, or state; pair interactive surfaces with real `border` / `outline` tokens so Windows High Contrast (`@media (forced-colors: active)`) preserves every affordance.
+- **The Oklab Mixing Rule.** When generating dynamic tints with `color-mix()`, always mix `in oklab` (never `in oklch` with neutral/low-chroma colors) to stay safely in gamut and avoid Chromium's powerless-hue `0deg` pink-shift bug.
+- **Diff, Chart & Dot Tokens.** Diff surfaces (`--diff-{add,del,hunk}-{bg,fg,line}`), ECharts series (`--chart-1..5`, `--chart-grid`), and semantic indicator dots (`--dot-{ok,warn,danger,info,muted}`, always paired with a visible text label) are centrally defined in `tokens.css` with WCAG 2.1 AA contrast (`>= 4.5:1` text, `>= 3:1` non-text) and Forced-Colors overrides.
 
 ---
 
@@ -422,7 +426,8 @@ Tycho declares **one unambiguous depth grammar** (Fluent 2):
 | `--z-drawer` | `30` | Mobile slide-over navigation drawer (`#sidebar`) |
 | `--z-popover` | `40` | Floating menus, comboboxes & popovers (`@base-ui/react` Portal) |
 | `--z-modal` | `50` | Dialogs, Slide-Over Sheets, AlertDialogs, `⌘K` Command Palette & lightboxes |
-| `--z-toast` | `60` | Global & modal-accessible `@base-ui/react` Toast viewport |
+| `--z-select` | `60` | Base UI `Select` popups rendered cleanly above `Sheet` and `Dialog` surfaces |
+| `--z-toast` | `70` | Global & modal-accessible `@base-ui/react` Toast viewport |
 
 ### Motion Vocabulary
 
@@ -475,7 +480,7 @@ Every sibling control on a row shares an identical baseline height (eliminating 
 ### Core Component Specs
 
 - **Buttons (`.btn`, `.btn.primary`, `.btn.danger`, `.icon`):** Unified `min-height: var(--control-md)`, `--radius-md`, `--weight-medium`, `1px solid` border (`--stroke-default` for secondary, `--accent` for primary, `--status-danger-stroke` for destructive actions like `永久吊销`/`删除`/`结束登录`), explicit hover/active/focus-visible/disabled states. Icon-only buttons always carry `aria-label` and `aria-hidden="true"` on the SVG glyph.
-- **Form Controls (`input`, `select`, `textarea`, `checkbox`):** Text inputs & native `<select>` share `min-height: var(--control-md)`, `--radius-md`, `--surface-input` fill, explicit `color: var(--ink-primary)` (Windows dark-mode `<select>` safety), and `1px solid var(--stroke-strong)` (`>= 3:1` non-text boundary contrast). Checkboxes/radios are explicitly excluded from flex-stretch (`input:not([type=checkbox],[type=radio])`) and share a single clickable `<label>` hit target.
+- **Form Controls (`input`, `textarea`, `Select`, `SegmentedControl`, `RadioCardGroup`, `Checkbox`):** Text inputs & selection triggers share `min-height: var(--control-md)`, `--radius-md`, `--surface-input` fill, explicit `color: var(--ink-primary)`, and `1px solid var(--stroke-strong)` (`>= 3:1` non-text boundary contrast). Ship zero raw OS `<select>` elements: use `SegmentedControl` or `RadioCardGroup` for 2–4 exclusive choices and token-skinned `@base-ui/react` `Select` (searchable when `> 8` options) for entity lists. Checkboxes and radios use Base UI `Checkbox`/`RadioGroup` inside a clickable `<label>` hit target.
 - **Status Lozenges (`.status-pill`, `.machine-tag`):** Inline-flex `--radius-sm` (`4px`) lozenges with `2px 8px` padding, `1px solid var(--status-*-stroke)`, `--status-*-bg` fill, `--status-*-fg` text, `--text-xs` (`12px`), `--weight-medium`. Never convey state with color alone.
 - **Navigation Rail (`#sidebar`) & Topbar (`#top`):** Rail sits on `--surface-rail` with `1px solid var(--stroke-default)` right divider. Nav & project rows use `--ink-primary` (not washed-out muted grey!), `--surface-hover` on hover, and `--surface-selected` + `--accent` text + `--weight-semibold` when active. Drag handles (`⋮⋮`) stay tucked/revealed cleanly on hover/focus without crowding badges; project monogram badges gracefully size to 1–2 chars or compact pill width without clipping `bot`.
 - **Chat Timeline, Composer & Mermaid Cards:**
@@ -509,8 +514,11 @@ Every sibling control on a row shares an identical baseline height (eliminating 
 | Modals, Sheets, Confirmations | **`@base-ui/react`** `Dialog`, `Drawer`, `AlertDialog` | `--surface-overlay`, `--radius-panel`, `--shadow-modal`, `--z-modal`, focus trap + restore |
 | Command Palette (`Ctrl/Cmd+K`) | **`@base-ui/react`** `Autocomplete` + `Dialog` | `--surface-overlay`, `--radius-panel`, `--z-modal`, suspended when nested overlay active |
 | Unified Model/Effort & Control Pickers | **`@base-ui/react`** `Combobox`, `Popover` | `--surface-overlay`, `--radius-panel`, `--shadow-popover`, `--z-popover`, collision-aware |
-| Tabs, Switches, Tooltips, Toasts | **`@base-ui/react`** `Tabs`, `Switch`, `Tooltip`, `Toast` | `--accent`, `--surface-selected`, `--z-toast`, single ARIA contract |
+| Tabs, Switches, Selects, Toggles, Radios, Checkboxes, Disclosures, Meters, Tooltips, Toasts | **`@base-ui/react`** `Tabs`, `Switch`, `Select`, `ToggleGroup`, `RadioGroup`, `Checkbox`, `Collapsible`, `Meter`, `Separator`, `ScrollArea`, `Tooltip`, `Toast` | `--accent`, `--surface-selected`, `--z-select`, `--z-toast`, `hiddenUntilFound`, single ARIA contract |
 | Complex Sortable/Filterable Grids | **`@tanstack/react-table`** (lazy chunk) | `--surface-rail` sticky `<thead>`, `tabular-nums`; simple lists stay semantic `<table>` |
+| Data Viz & Knowledge Graph | **`echarts`** (`BarChart`, `LineChart`, `ScatterChart`, `GraphChart`, `SVGRenderer`, lazy) | `resolveChartTokens()` OKLCH/sRGB probe from `tokens.css` (`--chart-1..5`, `--chart-grid`) |
+| Lossless Markdown Editor & Git Diff | **Modular CodeMirror 6** + **`@codemirror/merge`** (lazy-only, never in `ui/index.ts`) | `EditorView.theme` bound to `--surface-code`, `--diff-*`, `--font-mono`, 100% CSP-safe |
+| Hierarchical Folder Tree | **`@headless-tree/react`** + **`@headless-tree/core`** (lazy-only, never in `ui/index.ts`) | WAI-ARIA `role="tree"`, fluid row height, token-bound active highlight |
 | Icons | **`lucide-react`** (named imports only) | Uniform stroke `1.75`, `aria-hidden="true"` inside labeled controls |
 | Dates / Numbers / Responsive | **L0** `Intl.*` + CSS `@container` (`inline-size`) | `font-variant-numeric: tabular-nums`; adapts Companion Pane without viewport math |
 

@@ -11,13 +11,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { Job } from '../src/contracts/protocol.ts'
 import { Hub } from '../src/host/hub.ts'
-import { Host, type Request } from '../src/host/server.ts'
+import type { Request } from '../src/host/server.ts'
 import {
   attach, flushDigests, isQuietTime, listExternalQueue, pruneImRetention, publicRoute,
   readGroupContext, redeemImLoginToken, route, sendAlert, setImHooks,
 } from '../src/modules/im/index.ts'
 import type { Frame } from '../src/modules/im/wecom.ts'
 import { Store } from '../src/store/store.ts'
+import { startTestHost } from './rig.ts'
 
 async function waitFor<T>(probe: () => T): Promise<NonNullable<T>> {
   for (let i = 0; i < 300; i++) {
@@ -29,20 +30,22 @@ async function waitFor<T>(probe: () => T): Promise<NonNullable<T>> {
 }
 
 async function setupWecomHost(t: test.TestContext) {
-  const data = await mkdtemp(join(tmpdir(), 'tycho-im-m3-'))
   const gateway = new WebSocketServer({ port: 0, host: '127.0.0.1' })
   await once(gateway, 'listening')
   const wsPort = (gateway.address() as { port: number }).port
-  const host = new Host({ data, secret: randomUUID(), nodes: {}, routes: [route], publicRoute })
-  const url = await host.listen()
-  const { hub, store } = host
+  const { data, host, hub, store, url, req: api, close } = await startTestHost(undefined, {
+    prefix: 'tycho-im-m3-',
+    routes: [route],
+    publicRoute,
+  })
   const jobs: Job[] = [], frames: Frame[] = []
   let socket!: WebSocket
   const stop = attach(hub)
   t.after(async () => {
     stop()
     for (const c of gateway.clients) c.terminate()
-    gateway.close(); await host.close(); await rm(data, { recursive: true, force: true })
+    gateway.close()
+    await close()
   })
   gateway.on('connection', (ws) => {
     socket = ws
@@ -52,17 +55,6 @@ async function setupWecomHost(t: test.TestContext) {
       ws.send(JSON.stringify({ headers: f.headers, errcode: 0, body: { msgid: 'm-' + f.headers.req_id } }))
     })
   })
-  let cookie = ''
-  async function api(path: string, payload?: unknown) {
-    const r = await fetch(`${url}/api/${path}`, {
-      method: payload === undefined ? 'GET' : 'POST',
-      headers: payload === undefined ? { cookie } : { cookie, 'X-Tycho': '1' },
-      body: payload === undefined ? undefined : JSON.stringify(payload),
-    })
-    if (!cookie) cookie = r.headers.get('set-cookie')?.split(';')[0] ?? ''
-    return { status: r.status, ok: r.ok, body: await r.json() }
-  }
-  await api('login', { secret: host.config.secret })
   await api('im/config', { id: 'bot', secret: 'local-secret', url: `ws://127.0.0.1:${wsPort}` })
   await waitFor(() => frames.some((f) => f.cmd === 'aibot_subscribe'))
   hub.connect(

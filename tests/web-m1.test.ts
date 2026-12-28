@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import { createHost } from '../src/cli/main.ts'
 import type { Emit, HarnessAdapter, Input } from '../src/contracts/native.ts'
 import { registerAdapter, unregisterAdapter } from '../src/drivers/registry.ts'
 import { AgentNode } from '../src/node/node.ts'
+import { candidateAssets } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -138,16 +138,13 @@ test(
       unregisterAdapter(adapterId)
     })
 
-    const assetsDir = join(data, 'public')
-    await buildWeb(assetsDir)
-
     const secret = randomUUID()
     const nodeSecret = randomUUID()
     const host = createHost({
       data: join(data, 'host'),
       secret,
       nodes: { local: nodeSecret },
-      assets: assetsDir,
+      assets: await candidateAssets(),
     })
     const url = await host.listen()
     cleanup.push(() => {

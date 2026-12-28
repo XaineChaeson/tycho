@@ -152,10 +152,10 @@ export class AgentNode {
       version: this.config.version ?? TYCHO_VERSION,
       protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
       drivers: drivers.map(
-        ({ id, label, adapter, usage, account, identity, login, version, gateway, plan, note, available, controls, canSignIn, updatePlan, probeStatus, probeError }) => ({
+        ({ id, label, adapter, usage, account, identity, login, version, gateway, plan, note, available, controls, commands, canSignIn, updatePlan, probeStatus, probeError }) => ({
           id, label, adapter, usage, account, identity, login, version,
           gateway: gateway ? { id: gateway.id ?? gateway.origin, origin: gateway.origin, api: gateway.api, model: gateway.model } : undefined,
-          plan, note, available, controls, canSignIn, updatePlan, probeStatus, probeError,
+          plan, note, available, controls, commands, canSignIn, updatePlan, probeStatus, probeError,
         }),
       ),
     }

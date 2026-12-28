@@ -21,9 +21,9 @@ import {
 } from './groups.ts'
 import { deleteAccountSecret, hasAccountSecret, maskSecretPreview, writeAccountSecret } from './secrets.ts'
 
-export { discover, hashIdentity, isValidEmail, maskEmail, parseStatus, profileFromEmail, signInArgs } from './discover.ts'
-export { configureGateway, endpoint, normalizeGateway, sanitizeGatewayUrl } from './gateway.ts'
-export { deleteAccountSecret, hasAccountSecret, maskSecretPreview, readAccountSecret, writeAccountSecret } from './secrets.ts'
+export { discover, signInArgs } from './discover.ts'
+export { configureGateway, endpoint, sanitizeGatewayUrl } from './gateway.ts'
+export { deleteAccountSecret, hasAccountSecret, maskSecretPreview, writeAccountSecret } from './secrets.ts'
 export { loginStatusOf } from './groups.ts'
 
 function listManagedAccounts(store: Store, hostDataDir?: string): ManagedAccount[] {

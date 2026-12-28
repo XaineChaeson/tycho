@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, rmdirSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import type { Control, Entry, FileRef, Machine, NativeEvent, Project, SendRequest, State, Topic, TopicMutation } from '../contracts/api.ts'
+import type { CommandInvocation, Control, Entry, FileRef, Machine, NativeCommand, NativeEvent, Project, SendRequest, SkillRef, State, Topic, TopicMutation } from '../contracts/api.ts'
 import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
 import type { Command, InspectOp, Job, Packet, ToNode } from '../contracts/protocol.ts'
 import type { ChangeEvent, ProjectDeleteImpact, Store } from '../store/store.ts'
@@ -26,6 +26,7 @@ const PERMISSION_SETTING_KEYS = new Set(['mode', 'permissions', 'permission', 'a
 const EPHEMERAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm'])
 const TERMINAL_RECEIPT_STATES = new Set(['completed', 'end', 'failed', 'cancelled', 'unconfirmed'])
 const DRIVER_CONTROLS_NS = 'driver-controls'
+const DRIVER_COMMANDS_NS = 'driver-commands'
 const TOPIC_CREATE_NS = 'topic-create'
 
 type TopicCreateRecord = {
@@ -45,13 +46,11 @@ export function hasAuthoritativeCatalog(controls: Control[] | undefined): boolea
   )
 }
 
-export function stripControlSessionState(controls: Control[]): Control[] {
+export function stripControlSessionState(controls: Control[] | undefined, defaultSource?: Control['source']): Control[] {
+  if (!controls?.length) return []
   return controls
     .filter((c) => Array.isArray(c.options) && c.options.length > 0)
-    .map((c) => {
-      const { current: _c, actual: _a, ...rest } = c
-      return rest
-    })
+    .map(({ current: _c, actual: _a, ...rest }) => (defaultSource ? { ...rest, source: rest.source ?? defaultSource } : rest))
 }
 
 export function mergeDriverControlCatalogs(
@@ -88,6 +87,140 @@ export function overlayDriverControls(
 ): Control[] {
   const cached = store.getMeta<Control[]>(DRIVER_CONTROLS_NS, `${nodeId}:${driverId}`)
   return mergeDriverControlCatalogs(liveControls, cached) ?? []
+}
+
+function normalizeCommandCwd(cwd?: string): string {
+  if (!cwd) return ''
+  const trimmed = cwd.trim()
+  if (!trimmed) return ''
+  return trimmed.replace(/[\\/]+$/, '') || trimmed
+}
+
+export function driverCommandKey(nodeId: string, driverId: string, cwd?: string): string {
+  const norm = normalizeCommandCwd(cwd)
+  return norm ? `${nodeId}:${driverId}:${norm}` : `${nodeId}:${driverId}`
+}
+
+export function sanitizeNativeCommands(raw: unknown): NativeCommand[] {
+  if (!Array.isArray(raw)) return []
+  const out: NativeCommand[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const row = item as Record<string, unknown>
+    const id = typeof row.id === 'string' ? row.id.trim() : ''
+    const name = typeof row.name === 'string' ? row.name.trim() : ''
+    const trigger = row.trigger === '/' || row.trigger === '$' ? row.trigger : undefined
+    const kind = row.kind === 'command' || row.kind === 'skill' ? row.kind : undefined
+    if (!id || !name || !trigger || !kind) continue
+    out.push({
+      id,
+      name,
+      trigger,
+      kind,
+      ...(typeof row.description === 'string' && row.description.trim() ? { description: row.description.trim() } : {}),
+      ...(typeof row.argumentHint === 'string' && row.argumentHint.trim() ? { argumentHint: row.argumentHint.trim() } : {}),
+      ...(typeof row.source === 'string' && row.source.trim() ? { source: row.source.trim() } : {}),
+      ...(typeof row.scope === 'string' && row.scope.trim() ? { scope: row.scope.trim() } : {}),
+      ...(typeof row.acceptsArgs === 'boolean' ? { acceptsArgs: row.acceptsArgs } : {}),
+      ...(typeof row.multiSelect === 'boolean' ? { multiSelect: row.multiSelect } : {}),
+      ...(row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta)
+        ? { meta: row.meta as Record<string, unknown> }
+        : {}),
+    })
+  }
+  return out
+}
+
+export function isAuthoritativeCommands(commands: NativeCommand[] | undefined): boolean {
+  return Boolean(commands?.length && commands.some((c) => c.source && c.source !== 'filesystem'))
+}
+
+function commandDedupeKey(c: NativeCommand): string {
+  const path = typeof c.meta?.path === 'string' && c.meta.path ? `\0${c.meta.path}` : ''
+  return `${c.trigger}\0${c.name.toLowerCase()}${path}`
+}
+
+export function mergeDriverCommands(
+  live: NativeCommand[] | undefined,
+  cached: NativeCommand[] | undefined,
+  opts?: { forceReload?: boolean },
+): NativeCommand[] {
+  const liveClean = sanitizeNativeCommands(live)
+  const cachedClean = sanitizeNativeCommands(cached)
+  if (!liveClean.length) return cachedClean
+  if (!cachedClean.length) return liveClean
+  // Authoritative live protocol results (e.g. Codex RPC, Claude initialize, ACP live session) replace stale cache.
+  if (isAuthoritativeCommands(liveClean)) return liveClean
+
+  // Filesystem-only probe (e.g. AGY/DSH pre-chat skill scan): preserve live session built-in commands (`kind === 'command'`).
+  const liveSessionBuiltins = cachedClean.filter((c) => c.kind === 'command' && c.source !== 'filesystem')
+  if (opts?.forceReload) {
+    const out: NativeCommand[] = []
+    const seen = new Set<string>()
+    for (const item of [...liveSessionBuiltins, ...liveClean]) {
+      const key = commandDedupeKey(item)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(item)
+    }
+    return out
+  }
+
+  const out: NativeCommand[] = []
+  const seenToken = new Set<string>()
+  const seenFull = new Set<string>()
+  for (const item of cachedClean) {
+    if (item.source === 'filesystem') continue
+    const full = commandDedupeKey(item)
+    if (seenFull.has(full)) continue
+    seenFull.add(full)
+    seenToken.add(`${item.trigger}\0${item.name.toLowerCase()}`)
+    out.push(item)
+  }
+  for (const item of liveClean) {
+    const full = commandDedupeKey(item)
+    const tok = `${item.trigger}\0${item.name.toLowerCase()}`
+    if (seenFull.has(full) || seenToken.has(tok)) continue
+    seenFull.add(full)
+    seenToken.add(tok)
+    out.push(item)
+  }
+  return out
+}
+
+function normalizeCommandInvocation(value: unknown): CommandInvocation | undefined {
+  if (value === undefined) return undefined
+  ensure(value && typeof value === 'object' && !Array.isArray(value), '命令参数格式错误', 400, 'INVALID_COMMAND')
+  const row = value as Record<string, unknown>
+  const name = required(row.name, '命令名称', 160).trim()
+  const out: CommandInvocation = { name }
+  if (row.id !== undefined) out.id = required(row.id, '命令编号', 256).trim()
+  if (row.args !== undefined) {
+    ensure(typeof row.args === 'string' && row.args.length <= 100_000, '命令参数无效', 400, 'INVALID_COMMAND')
+    out.args = row.args
+  }
+  if (row.meta !== undefined) {
+    ensure(row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta), '命令元数据无效', 400, 'INVALID_COMMAND')
+    ensure(JSON.stringify(row.meta).length <= 8192, '命令元数据过大', 400, 'INVALID_COMMAND')
+    out.meta = row.meta as Record<string, unknown>
+  }
+  return out
+}
+
+function normalizeSkillRefs(value: unknown): SkillRef[] | undefined {
+  if (value === undefined) return undefined
+  ensure(Array.isArray(value) && value.length <= 32, '技能引用数量无效', 400, 'INVALID_SKILLS')
+  const out: SkillRef[] = []
+  for (const item of value) {
+    ensure(item && typeof item === 'object' && !Array.isArray(item), '技能引用格式错误', 400, 'INVALID_SKILLS')
+    const row = item as Record<string, unknown>
+    const name = required(row.name, '技能名称', 160).trim()
+    const ref: SkillRef = { name }
+    if (row.id !== undefined) ref.id = required(row.id, '技能编号', 512).trim()
+    if (row.path !== undefined) ref.path = required(row.path, '技能路径', 4000).trim()
+    out.push(ref)
+  }
+  return out.length ? out : undefined
 }
 
 function safeUnlinkInside(allowedRoot: string, rawPath: string): boolean {
@@ -219,11 +352,11 @@ export class Hub {
     const { promise, resolve, reject } = Promise.withResolvers<any>()
     this.probe.set(id, { node, resolve, reject })
     const timeoutMs =
-      op === 'prepare' || op === 'capture'
+      op === 'prepare' || op === 'capture' || op === 'side_question'
         ? 120_000
         : op === 'operation'
           ? 45_000
-          : op === 'reprobe_drivers' || op === 'probe_controls' || op === 'driver_update_run'
+          : op === 'reprobe_drivers' || op === 'probe_controls' || op === 'probe_commands' || op === 'driver_update_run'
             ? 30_000
             : 15_000
     const timer = setTimeout(
@@ -256,6 +389,18 @@ export class Hub {
         // ignore malformed cache
       }
     }
+    const commandRows = this.store
+      .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'driver-commands'")
+      .all() as Array<{ key: string; value_json: string }>
+    const cachedCommands = new Map<string, NativeCommand[]>()
+    for (const row of commandRows) {
+      try {
+        const parsed = sanitizeNativeCommands(JSON.parse(String(row.value_json)))
+        if (parsed.length) cachedCommands.set(String(row.key), parsed)
+      } catch {
+        // ignore malformed cache
+      }
+    }
     return {
       projects: this.store.listProjects().map((project) =>
         pinnedIds.has(project.id) ? { ...project, pinned: true } : project,
@@ -272,11 +417,76 @@ export class Hub {
         drivers: machine.drivers.map((driver) => {
           const cached = cachedControls.get(`${machine.id}:${driver.id}`)
           const merged = mergeDriverControlCatalogs(driver.controls, cached)
-          return merged !== undefined ? { ...driver, controls: merged } : driver
+          const defaultFolder = machine.folders[0]
+          const cachedCmds =
+            cachedCommands.get(driverCommandKey(machine.id, driver.id)) ??
+            (defaultFolder ? cachedCommands.get(driverCommandKey(machine.id, driver.id, defaultFolder)) : undefined)
+          const mergedCmds = mergeDriverCommands(cachedCmds, driver.commands)
+          return {
+            ...driver,
+            ...(merged !== undefined ? { controls: merged } : {}),
+            ...(mergedCmds.length || driver.commands !== undefined ? { commands: mergedCmds } : {}),
+          }
         }),
       })),
       seq: this.seq,
     }
+  }
+
+  async driverCommands(params: {
+    node: string
+    driver: string
+    cwd?: string
+    forceReload?: boolean
+  }): Promise<{ commands: NativeCommand[]; cached: boolean }> {
+    const nodeId = required(params.node, '机器')
+    const driverId = required(params.driver, '工具')
+    const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : undefined
+    const forceReload = Boolean(params.forceReload)
+    const machine = this.store.needMachine(nodeId)
+    const driverObj = machine.drivers.find((d) => d.id === driverId)
+    ensure(driverObj, '机器没有该工具', 404)
+
+    const exactKey = driverCommandKey(nodeId, driverId, cwd)
+    const driverKey = driverCommandKey(nodeId, driverId)
+    const exactCached = cwd ? sanitizeNativeCommands(this.store.getMeta<NativeCommand[]>(DRIVER_COMMANDS_NS, exactKey)) : []
+    const driverCached = sanitizeNativeCommands(this.store.getMeta<NativeCommand[]>(DRIVER_COMMANDS_NS, driverKey))
+    const fallbackCached = exactCached.length
+      ? exactCached
+      : cwd
+        ? driverCached.filter((c) => c.kind === 'command' || c.scope !== 'repo')
+        : driverCached.length
+          ? driverCached
+          : sanitizeNativeCommands(driverObj.commands)
+
+    if (this.live.has(nodeId) && !this.paused) {
+      try {
+        const live = await this.query(nodeId, 'probe_commands', JSON.stringify({ driver: driverId, cwd, forceReload }))
+        if (Array.isArray(live)) {
+          const liveClean = sanitizeNativeCommands(live)
+          // For cross-cwd filesystem probe with no exact workspace cache, inherit only live session commands (`kind === 'command'`)
+          // so another workspace's skills never bleed into the new workspace.
+          const mergeBase =
+            exactCached.length > 0
+              ? exactCached
+              : cwd && !isAuthoritativeCommands(liveClean)
+                ? driverCached.filter((c) => c.kind === 'command' && c.source !== 'filesystem')
+                : driverCached
+          const merged = mergeDriverCommands(liveClean, mergeBase, { forceReload })
+          if (merged.length > 0 || isAuthoritativeCommands(liveClean)) {
+            this.store.putMeta(DRIVER_COMMANDS_NS, exactKey, merged, nodeId)
+            const nonRepo = merged.filter((c) => c.scope !== 'repo')
+            if (!cwd || (nonRepo.length > 0 && driverCached.length === 0)) {
+              this.store.putMeta(DRIVER_COMMANDS_NS, driverKey, nonRepo, nodeId)
+            }
+          }
+          return { commands: merged, cached: false }
+        }
+      } catch {
+        // fallback cleanly to cached commands if node goes offline or probe fails
+      }
+    }
+    return { commands: fallbackCached, cached: true }
   }
 
   read(after: number, topic?: string): Change[] {
@@ -720,9 +930,11 @@ export class Hub {
     return this.store.write(() => {
       const id = required(input.id, '请求编号', 160)
       const topic = this.store.needTopic(required(input.topic, '话题'))
-      const text = input.text || ''
+      const command = normalizeCommandInvocation(input.command)
+      const skills = normalizeSkillRefs(input.skills)
+      const text = input.text || (command ? `/${command.name}${command.args ? ` ${command.args}` : ''}` : '')
       ensure(
-        typeof text === 'string' && text.length <= 500_000 && (text.trim() || input.files?.length),
+        typeof text === 'string' && text.length <= 500_000 && (text.trim() || input.files?.length || command),
         '消息正文无效',
       )
       ensure(!input.files || (Array.isArray(input.files) && input.files.length <= 12), '附件数量无效')
@@ -736,7 +948,10 @@ export class Hub {
         input.confirmTurbo === true && settings && !settings.confirmTurbo
           ? { ...settings, confirmTurbo: 'true' }
           : settings
-      const hash = canonicalDigest([topic.id, text, files, digestSettings])
+      const hash =
+        command !== undefined || skills !== undefined
+          ? canonicalDigest([topic.id, text, files, digestSettings, command ?? null, skills ?? null])
+          : canonicalDigest([topic.id, text, files, digestSettings])
       const prior = this.store.getReceipt(id)
       if (prior) {
         ensure(prior.digest === hash, '同一请求编号的内容不一致', 409, 'IDEMPOTENCY_CONFLICT')
@@ -765,14 +980,34 @@ export class Hub {
       }
 
       this.store.putReceipt({ id, digest: hash, topic: topic.id, state: 'pending', at: Date.now() })
-      this.record(topic.id, { type: 'user', text, id, state: 'pending', detail: { files } })
+      this.record(topic.id, {
+        type: 'user',
+        text,
+        id,
+        state: 'pending',
+        detail: { files, ...(command ? { command } : {}), ...(skills ? { skills } : {}) },
+      })
       topic.settings = stripEphemeralTurbo(topic.settings)
       topic.updated = Date.now()
       if (topic.name === '新对话') {
         topic.name = text.trim().slice(0, 42) || files?.[0].name || topic.name
       }
       this.store.putTopic(topic)
-      this.command(topic, { op: 'send', input: { id, text, files, settings: effectiveSettings } }, `send:${id}`)
+      this.command(
+        topic,
+        {
+          op: 'send',
+          input: {
+            id,
+            text,
+            files,
+            settings: effectiveSettings,
+            ...(command ? { command } : {}),
+            ...(skills ? { skills } : {}),
+          },
+        },
+        `send:${id}`,
+      )
       this.changed()
       return { id }
     })
@@ -948,6 +1183,17 @@ export class Hub {
         const incoming = stripControlSessionState(event.controls).map((c) => ({ ...c, source: 'session' as const }))
         if (incoming.length > 0) {
           this.store.putMeta(DRIVER_CONTROLS_NS, `${topic.node}:${topic.driver}`, incoming, topic.node)
+        }
+      }
+
+      if (event.type === 'commands' && Array.isArray(event.commands) && topic.node && topic.driver) {
+        const incoming = sanitizeNativeCommands(event.commands)
+        if (incoming.length > 0) {
+          this.store.putMeta(DRIVER_COMMANDS_NS, driverCommandKey(topic.node, topic.driver, topic.cwd), incoming, topic.node)
+          const nonRepo = incoming.filter((c) => c.scope !== 'repo')
+          if (nonRepo.length > 0) {
+            this.store.putMeta(DRIVER_COMMANDS_NS, driverCommandKey(topic.node, topic.driver), nonRepo, topic.node)
+          }
         }
       }
 

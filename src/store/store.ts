@@ -6,8 +6,6 @@ import type { Driver, Entry, FileRef, Machine, NativeEvent, Project, Topic } fro
 import type { Job, Packet } from '../contracts/protocol.ts'
 import { initHostSchema, initNodeSchema, initOpsSchema } from './schema.ts'
 
-export { Fault, ensure, options, required, uid }
-
 export type StoredFile = FileRef & { project: string; size: number }
 export type ReceiptRecord = { id: string; topic: string; digest?: string; state: string; at: number }
 export type PendingRequestRecord = { topic: string; request: string; turn?: string; choices?: string[] }

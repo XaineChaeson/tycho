@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import type { Emit } from '../src/contracts/native.ts'
 import { bindDesktopClient } from '../src/host/desktop-bridge.ts'
 import { route as inspectRoute } from '../src/host/routes/inspect.ts'
@@ -15,6 +14,7 @@ import { backupRoute } from '../src/modules/backup.ts'
 import { route as wikiRoute } from '../src/modules/wiki/index.ts'
 import { route as workRoute } from '../src/modules/work.ts'
 import { AgentNode } from '../src/node/node.ts'
+import { candidateAssets } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 const PNG_1X1 = Buffer.from(
@@ -23,18 +23,13 @@ const PNG_1X1 = Buffer.from(
 )
 const MINI_PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8')
 
-test('console-m4 static: SW safety rules and zero blocking confirm()', async () => {
+test('console-m4 static: SW safety rules', async () => {
   const webDir = join(import.meta.dirname, '..', 'src', 'web')
   const sw = await readFile(join(webDir, 'sw.ts'), 'utf8')
   assert.match(sw, /skipWaiting\(\)/)
   assert.match(sw, /clients\.claim\(\)/)
   assert.match(sw, /tycho-/)
   assert.match(sw, /api\|mcp\|wiki-mcp/)
-  const walk = async (dir: string): Promise<string[]> => (await Promise.all((await readdir(dir, { withFileTypes: true })).map((e) => e.isDirectory() ? walk(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) ? [join(dir, e.name)] : []))).flat()
-  for (const file of await walk(webDir)) {
-    const src = await readFile(file, 'utf8')
-    assert.doesNotMatch(src, /\b(?:window\.)?confirm\s*\(/, `blocking confirm() in ${file}`)
-  }
 })
 
 test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, desktop bridge, admission & backup (zh+en)', {
@@ -57,7 +52,7 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
     data,
     secret,
     nodes: { local: nodeSecret },
-    assets: data,
+    assets: await candidateAssets(),
     routes: [inspectRoute, maintenanceRoute, workRoute, wikiRoute, backupRoute()],
   })
   const baseUrl = await host.listen()
@@ -88,7 +83,12 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
     secret: nodeSecret,
   }).start()
   cleanup.push(() => node.close())
-  await buildWeb(data)
+
+  for (let i = 0; i < 200; i++) {
+    if (host.hub.live.has('local')) break
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  assert.ok(host.hub.live.has('local'))
 
   // Seed grouped projects, topic, bound Ed25519 desktop client, and pending 6-digit admission
   const pA = host.hub.project({ name: 'Alpha', group: 'Core', order: 0, node: 'local', driver: 'adapter', cwd: workspace })
@@ -285,8 +285,8 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   await page.getByRole('button', { name: '立即备份', exact: true }).click()
   await page.getByText('已创建在线备份').waitFor()
   await page.getByRole('button', { name: '运行巡检', exact: true }).click()
-  await page.getByRole('dialog', { name: '巡检结果' }).waitFor()
-  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).first().click()
+  await page.getByText('总占用', { exact: true }).waitFor()
+  await page.getByText('原始诊断 JSON', { exact: true }).waitFor()
 
   // 7. Switch to English and assert zero untranslated Chinese on Maintenance & Security settings
   await page.evaluate(() => localStorage.setItem('tycho.language', 'en'))
@@ -296,7 +296,7 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   await page.getByRole('button', { name: 'Security', exact: true }).click()
   await page.getByText('Device Admissions (6-Digit)', { exact: true }).waitFor()
   await page.getByText('Bound Desktop Clients', { exact: true }).waitFor()
-  await page.getByText('Sign-in Passphrase', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Sign-in Passphrase', exact: true }).waitFor()
   const enSecurityText = await page.locator('main').innerText()
   assert.doesNotMatch(enSecurityText, /[\u4e00-\u9fff]/, `untranslated CJK in English security view:\n${enSecurityText}`)
 

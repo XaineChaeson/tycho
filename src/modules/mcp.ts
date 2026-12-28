@@ -688,11 +688,6 @@ export const publicRoute: Route = async (req) => {
   return
 }
 
-export const wikiPublicRoute: Route = async (req) => {
-  if (req.url.pathname !== '/wiki-mcp') return
-  return handleMcpRequest(req, true)
-}
-
 export const route: Route = ({ store, method, url, body }) => {
   if (url.pathname !== '/api/mcp' || method !== 'POST') return
 

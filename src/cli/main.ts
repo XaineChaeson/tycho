@@ -10,7 +10,7 @@ import { TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
 import { withProbeCwd } from '../drivers/stdio.ts'
 import { AuthManager } from '../host/auth.ts'
-import { Hub } from '../host/hub.ts'
+import { Hub, stripControlSessionState } from '../host/hub.ts'
 import { beginDrain, checkDrainComplete, route as maintenance } from '../host/maintenance.ts'
 import { route as admin } from '../host/routes/inspect.ts'
 import { Host, type Config } from '../host/server.ts'
@@ -27,6 +27,7 @@ import {
 import * as mcp from '../modules/mcp.ts'
 import * as operations from '../modules/operations/index.ts'
 import { route as proposals } from '../modules/proposals.ts'
+import { route as sideQuestion } from '../modules/side-question.ts'
 import * as skills from '../modules/skills/index.ts'
 import {
   allowedCloneRoots, checkout, commitChangedFiles, exclusive, historyWithFiles,
@@ -111,18 +112,10 @@ export function createHost(config: Config): Host {
   const host = new Host({
     ...config,
     publicRoute: (req) => (req.url.pathname === '/mcp' || req.url.pathname === '/wiki-mcp' ? mcp.publicRoute(req) : im.publicRoute(req)),
-    routes: [admin, maintenance, backupRoute(), proposals, operations.route, continuity, accounts.route, skills.route, handoff, work.route, mcp.route, wiki.route, im.route],
+    routes: [admin, maintenance, backupRoute(), proposals, operations.route, continuity, sideQuestion, accounts.route, skills.route, handoff, work.route, mcp.route, wiki.route, im.route],
   })
   host.onClose.push(accounts.attach(host.hub), operations.attach(host.hub), work.attach(host.hub), im.attach(host.hub))
   return host
-}
-
-function stripSessionControls(controls: Control[] | undefined): Control[] | undefined {
-  if (!controls?.length) return undefined
-  const cleaned = controls
-    .filter((c) => Array.isArray(c.options) && c.options.length > 0)
-    .map(({ current: _c, actual: _a, ...rest }) => ({ ...rest, source: rest.source ?? ('catalog' as const) }))
-  return cleaned.length ? cleaned : undefined
 }
 
 const hasModelCatalog = (controls: Control[] | undefined): boolean =>
@@ -140,11 +133,12 @@ export async function prepareNodeDrivers(profiles: Profile[], defaultCwd?: strin
     Object.assign(driver, discovered)
     const adapter = getAdapter(driver.adapter)
     driver.canSignIn = discovered.canSignIn ?? Boolean(accounts.signInArgs(driver))
-    let controls = stripSessionControls(discovered.controls)
+    let controls = stripControlSessionState(discovered.controls, 'catalog')
     if (driver.available && adapter?.probeControls && discovered.probeStatus === undefined && !hasModelCatalog(controls)) {
-      controls = stripSessionControls(await adapter.probeControls(runtimeDriver, defaultCwd).catch(() => [])) ?? controls
+      const probed = stripControlSessionState(await adapter.probeControls(runtimeDriver, defaultCwd).catch(() => []), 'catalog')
+      if (probed.length) controls = probed
     }
-    driver.controls = controls
+    driver.controls = controls.length ? controls : undefined
     try {
       driver.updatePlan = discovered.updatePlan ?? resolveDriverUpdatePlan(runtimeDriver)
     } catch {

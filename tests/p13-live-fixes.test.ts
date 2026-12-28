@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -9,7 +9,6 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { Job } from '../src/contracts/protocol.ts'
-import { Host } from '../src/host/server.ts'
 import { bindingAllowsActor } from '../src/modules/im/core.ts'
 import { attach, normalizeLeadRoutes, publicRoute, route, setImHooks } from '../src/modules/im/index.ts'
 import type { Frame } from '../src/modules/im/wecom.ts'
@@ -17,6 +16,7 @@ import { bundle, selectSkills, update, type Source } from '../src/modules/skills
 import { command, githubAuthEnv, isGitHubHttpsUrl, readGitHubToken, resolveGitAuthEnv, scrubGitSecrets } from '../src/modules/wiki/git.ts'
 import { defaultSkillTargetDirs, syncSkillsOnNode } from '../src/node/skills-sync.ts'
 import { Store } from '../src/store/store.ts'
+import { startTestHost } from './rig.ts'
 
 async function waitFor<T>(probe: () => T): Promise<NonNullable<T>> {
   for (let i = 0; i < 300; i++) { const v = probe(); if (v) return v as NonNullable<T>; await delay(10) }
@@ -81,19 +81,13 @@ test('Fix 2: Skills ULID skill_sources IDs, lazy skill-index/ creation & travers
 })
 
 test('Fix 3, 4 & 5: broadcastGroupIds push, group actor="" + im-group-policy @mention/cards, leadRoutes string & object', async (t) => {
-  const data = await mkdtemp(join(tmpdir(), 'tycho-p13-im-')), gateway = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+  const gateway = new WebSocketServer({ port: 0, host: '127.0.0.1' })
   await once(gateway, 'listening')
-  const host = new Host({ data, secret: randomUUID(), nodes: {}, routes: [route], publicRoute }), url = await host.listen()
-  const { hub, store } = host, jobs: Job[] = [], frames: Frame[] = [], stop = attach(hub)
-  let socket!: WebSocket, cookie = ''
-  t.after(async () => { stop(); for (const c of gateway.clients) c.terminate(); gateway.close(); await host.close(); await rm(data, { recursive: true, force: true }) })
+  const { data, hub, store, url, req: api, close } = await startTestHost(undefined, { prefix: 'tycho-p13-im-', routes: [route], publicRoute })
+  const jobs: Job[] = [], frames: Frame[] = [], stop = attach(hub)
+  let socket!: WebSocket
+  t.after(async () => { stop(); for (const c of gateway.clients) c.terminate(); gateway.close(); await close() })
   gateway.on('connection', (ws) => { socket = ws; ws.on('message', (raw) => { const f = JSON.parse(raw.toString()) as Frame; frames.push(f); ws.send(JSON.stringify({ headers: f.headers, errcode: 0, body: { msgid: 'm-' + f.headers.req_id } })) }) })
-  const api = async (path: string, payload?: unknown) => {
-    const r = await fetch(`${url}/api/${path}`, { method: payload === undefined ? 'GET' : 'POST', headers: payload === undefined ? { cookie } : { cookie, 'X-Tycho': '1' }, body: payload === undefined ? undefined : JSON.stringify(payload) })
-    if (!cookie) cookie = r.headers.get('set-cookie')?.split(';')[0] ?? ''
-    return { status: r.status, body: await r.json() }
-  }
-  await api('login', { secret: host.config.secret })
   await api('im/config', { id: 'bot', secret: 'sec', url: `ws://127.0.0.1:${(gateway.address() as { port: number }).port}` })
   await waitFor(() => frames.some((f) => f.cmd === 'aibot_subscribe'))
   hub.connect({ id: 'n1', name: 'win', online: true, folders: [data], platform: 'test', drivers: [{ id: 'native', label: 'native' }] }, { deliver: (p) => { if (p.type === 'job') jobs.push(p.job) }, close() {} })

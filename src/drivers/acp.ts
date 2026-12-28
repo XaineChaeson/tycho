@@ -11,6 +11,7 @@ import type {
   Input,
   InstalledDriver,
   Native,
+  NativeCommand,
   NativeConfig,
   Open,
   Option,
@@ -170,6 +171,48 @@ export function parseConfigOptions(list: Row[]): Control[] {
   })
 }
 
+export function parseAvailableCommands(list: unknown): NativeCommand[] {
+  if (!Array.isArray(list)) return []
+  const out: NativeCommand[] = []
+  const seen = new Set<string>()
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const item = raw as Row
+    const name = typeof item.name === 'string' ? item.name.replace(/^\//, '').trim() : ''
+    if (!name) continue
+    const dedupeKey = name.toLowerCase()
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    const description = typeof item.description === 'string' && item.description.trim() ? item.description.trim() : undefined
+    const hint =
+      typeof item.input?.hint === 'string' && item.input.hint.trim()
+        ? item.input.hint.trim()
+        : typeof item.argumentHint === 'string' && item.argumentHint.trim()
+          ? item.argumentHint.trim()
+          : undefined
+    const metaObj = item._meta && typeof item._meta === 'object' && !Array.isArray(item._meta) ? (item._meta as Record<string, unknown>) : undefined
+    const kind: 'command' | 'skill' =
+      item.kind === 'skill' || metaObj?.kind === 'skill' || typeof metaObj?.skillPath === 'string' || typeof metaObj?.path === 'string'
+        ? 'skill'
+        : 'command'
+    const scope = typeof metaObj?.scope === 'string' ? metaObj.scope : typeof item.scope === 'string' ? item.scope : undefined
+    out.push({
+      id: `acp:${name}`,
+      name,
+      trigger: '/',
+      kind,
+      ...(description ? { description } : {}),
+      ...(hint ? { argumentHint: hint } : {}),
+      source: 'acp',
+      ...(scope ? { scope } : {}),
+      acceptsArgs: Boolean(hint || item.input !== undefined),
+      multiSelect: kind === 'skill',
+      ...(metaObj ? { meta: metaObj } : {}),
+    })
+  }
+  return out
+}
+
 export function resolveAcpReadOnlyMode(options?: readonly Option[]): string | undefined {
   if (!options?.length) return undefined
   return (
@@ -301,6 +344,10 @@ export async function openACP(
       }
     }
     if (hasConfigPayload(data)) { publish(); for (const notify of [...configWaiters]) notify() }
+    if (Array.isArray(data.availableCommands)) {
+      const cmdThread = thread ?? (typeof data.sessionId === 'string' ? data.sessionId : undefined)
+      emit({ type: 'commands', thread: cmdThread, commands: parseAvailableCommands(data.availableCommands) })
+    }
   }
 
   function receive(msg: Row): void {
@@ -329,6 +376,26 @@ export async function openACP(
     if (method !== 'session/update' || !p.update || (thread && p.sessionId && p.sessionId !== thread)) return
     const u = p.update, kind = u.sessionUpdate
     if (kind === 'config_option_update' || kind === 'current_mode_update') return ingest(u)
+    if (kind === 'available_commands_update') {
+      const cmdThread = thread ?? (typeof p.sessionId === 'string' ? p.sessionId : undefined)
+      emit({ type: 'commands', thread: cmdThread, commands: parseAvailableCommands(u.availableCommands) })
+      return
+    }
+    if (kind === 'session_info_update') {
+      const title = typeof u.title === 'string' && u.title.trim() ? u.title.trim() : undefined
+      if (title) emit({ type: 'status', thread, state: 'session_info', text: title, detail: u })
+      return
+    }
+    if (kind === 'usage_update') {
+      if (actor.active && (hooks?.normalizeUsage?.(u) || pickUsageSource(u))) turnUsage = u
+      const text =
+        typeof u.used === 'number' && typeof u.size === 'number' && u.size > 0
+          ? `上下文使用 ${Math.round((u.used / u.size) * 100)}% (${u.used}/${u.size})`
+          : undefined
+      if (actor.active) actor.post({ type: 'status', state: 'usage', ...(text ? { text } : {}), detail: u })
+      else emit({ type: 'status', thread, state: 'usage', ...(text ? { text } : {}), detail: u })
+      return
+    }
     if (actor.active && (hooks?.normalizeUsage?.(u) || pickUsageSource(u))) turnUsage = u
     if (!actor.active) return projectPassiveUpdate(kind, u)
     if (kind === 'agent_message_chunk') {

@@ -4,7 +4,9 @@ import {mkdtemp,rm,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as delay} from 'node:timers/promises'
+import type {Locator,Page} from 'playwright-core'
 import {buildWeb} from '../build.ts'
+import {Fault} from '../src/contracts/errors.ts'
 import {Host,type Config} from '../src/host/server.ts'
 import {AgentNode,type Installed} from '../src/node/node.ts'
 import type {State,Topic,Project,Entry} from '../src/contracts/api.ts'
@@ -17,10 +19,82 @@ export function candidateAssets():Promise<string>{
     return dir
   })())
 }
+export async function pickSelect(
+  scope: Page | Locator,
+  label: string | RegExp,
+  option: string | RegExp,
+  opts: { exact?: boolean; optionExact?: boolean } = {},
+) {
+  const trigger = scope.getByRole('combobox', { name: label, exact: opts.exact ?? true })
+  await trigger.click()
+  const page = 'page' in scope ? scope.page() : scope
+  const listbox = page.getByRole('listbox').last()
+  await listbox.waitFor({ state: 'visible' })
+  const item =
+    typeof option === 'string' && opts.optionExact !== true
+      ? listbox.getByRole('option').filter({ has: page.getByText(option, { exact: true }) }).first()
+      : listbox.getByRole('option', { name: option, exact: opts.optionExact }).first()
+  await item.click()
+  await listbox.waitFor({ state: 'hidden' }).catch(() => {})
+}
 export async function until<T>(check:()=>T|Promise<T>,timeout=10000){
   const deadline=Date.now()+timeout
   do{const result=await check();if(result)return result;await delay(25)}while(Date.now()<deadline)
   throw new Error('Timed out: '+check.toString().slice(0,230))
+}
+export type TestHostOptions = Partial<Omit<Config, 'data' | 'secret' | 'nodes'>> & {
+  data?: string
+  prefix?: string
+  secret?: string
+  nodes?: Record<string, string>
+  login?: boolean
+}
+export async function startTestHost(
+  t?: { after: (fn: () => Promise<void> | void) => void },
+  opts: TestHostOptions = {},
+) {
+  const { data: givenData, prefix = 'tycho-test-host-', secret = randomUUID(), nodes = {}, login = true, ...rest } = opts
+  const ownDir = !givenData
+  const data = givenData ?? await mkdtemp(join(tmpdir(), prefix))
+  const host = new Host({ data, secret, nodes, ...rest })
+  const url = await host.listen()
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
+    await host.close().catch(() => {})
+    if (ownDir) await rm(data, { recursive: true, force: true, maxRetries: 10 })
+  }
+  t?.after(close)
+  let cookie = ''
+  const req = async <T = any>(
+    path: string,
+    body?: unknown,
+    raw?: { data: Buffer | Uint8Array; contentType: string },
+  ): Promise<{ status: number; ok: boolean; headers: Headers; body: T }> => {
+    const headers: Record<string, string> = { cookie, 'X-Tycho': '1', connection: 'close' }
+    if (raw) headers['content-type'] = raw.contentType
+    else if (body !== undefined) headers['content-type'] = 'application/json'
+    const res = await fetch(`${url}/api/${path}`, {
+      method: raw || body !== undefined ? 'POST' : 'GET',
+      body: raw ? new Uint8Array(raw.data) : body !== undefined ? JSON.stringify(body) : undefined,
+      headers,
+    })
+    if (!cookie) cookie = res.headers.get('set-cookie')?.split(';')[0] ?? ''
+    const parsed = (await res.json().catch(() => null)) as T
+    return { status: res.status, ok: res.ok, headers: res.headers, body: parsed }
+  }
+  const api = async <T = any>(path: string, body?: unknown): Promise<T> => {
+    const r = await req<any>(path, body)
+    if (!r.ok) throw new Fault(r.body?.error ?? `HTTP ${r.status}`, r.status, r.body?.code)
+    return r.body as T
+  }
+  if (login) await api('login', { secret })
+  return {
+    data, host, hub: host.hub, store: host.store, url, secret,
+    get cookie() { return cookie },
+    req, api, close,
+  }
 }
 export async function rig(drivers:Installed[],cwd?:string,extra:Partial<Config>={}){
   const folder=await mkdtemp(join(tmpdir(),'tycho-native-test-'))

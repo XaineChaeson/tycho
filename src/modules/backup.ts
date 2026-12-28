@@ -438,5 +438,3 @@ export function backupRoute(store?: Store, hostData?: string, backupsDir?: strin
     }
   }
 }
-
-export const route: Route = backupRoute()

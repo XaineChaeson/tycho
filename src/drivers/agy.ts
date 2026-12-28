@@ -1,9 +1,12 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { ensure, required } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver, Open, Option, ProbeStatus, ThreadPreview, ThreadSummary, Usage } from '../contracts/native.ts'
+import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver, NativeCommand, Open, Option, ProbeStatus, ThreadPreview, ThreadSummary, Usage } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
 import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, previewAcpSession, probeCli } from './acp.ts'
+import { ancestorDirsToGitRoot, scanSkillFrontmatter, type SkillScanRoot } from './skill-frontmatter.ts'
 import { help, menuOrder, probeCwdOf } from './stdio.ts'
 
 export const AGY_TURBO_FLAG = '--dangerously-skip-permissions'
@@ -165,6 +168,30 @@ async function probeAgyControlsDetailed(installed: InstalledDriver, cwd?: string
 const probeAgyControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(AGY_PROBE_DEADLINE_MS)) =>
   (await probeAgyControlsDetailed(installed, cwd, signal)).controls
 
+/**
+ * Read-only pre-chat skill metadata scan for Antigravity.
+ * NEVER spawns `agy acp session/new` (prevents persistent `.db` conversation leaks!).
+ */
+export function probeAgyCommands(installed: InstalledDriver, cwd?: string): NativeCommand[] {
+  const env = installed.env
+  const explicitHome = env?.HOME ?? env?.USERPROFILE
+  const home = explicitHome ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir()
+  const agentsHome = env?.AGENTS_HOME ?? (explicitHome ? join(home, '.agents') : process.env.AGENTS_HOME ?? join(home, '.agents'))
+  const roots: SkillScanRoot[] = []
+  if (cwd) {
+    for (const dir of ancestorDirsToGitRoot(cwd)) {
+      roots.push({ dir: join(dir, '.agents', 'skills'), scope: 'repo' })
+      roots.push({ dir: join(dir, '.agent', 'skills'), scope: 'repo' })
+    }
+  }
+  roots.push(
+    { dir: join(home, '.gemini', 'config', 'skills'), scope: 'user' },
+    { dir: join(home, '.gemini', 'antigravity-cli', 'skills'), scope: 'user' },
+    { dir: join(agentsHome, 'skills'), scope: 'user' },
+  )
+  return scanSkillFrontmatter(roots, { prefix: 'agy', trigger: '/', respectDisableSlashCommand: true })
+}
+
 export function normalizeAgyUsage(raw: unknown): Usage | undefined {
   if (raw && typeof raw === 'object') {
     const agyMeta = (raw as Record<string, any>)._meta?.antigravity?.turnUsage
@@ -299,12 +326,17 @@ export const agyAdapter: HarnessAdapter = {
   probeControls(installed, cwd) {
     return probeAgyControls(installed, cwd)
   },
+  probeCommands(installed, cwd) {
+    return Promise.resolve(probeAgyCommands(installed, cwd))
+  },
   async discover(installed): Promise<DiscoverResult> {
     const canSignIn = Boolean(agyAdapter.signInArgs?.(installed)), probeCwd = probeCwdOf(installed), signal = AbortSignal.timeout(AGY_PROBE_DEADLINE_MS), prefix = cliPrefix(installed.args)
     const ver = await probeCli(installed.command, [...prefix, '--version'], installed.env, boundedSubSignal(signal, 7000), probeCwd)
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
     const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn }
     if (!result.available) { if (ver.err.trim()) result.note = ver.err.trim().slice(-240); return result }
+    const scannedCommands = probeAgyCommands(installed, probeCwd)
+    if (scannedCommands.length) result.commands = scannedCommands
     const controlsPromise = probeAgyControlsDetailed(installed, probeCwd, signal).catch((err) => ({ controls: [] as Control[], probeStatus: 'failed' as const, probeError: err instanceof Error ? err.message.slice(0, 200) : 'agy 选项探测失败' }))
     const applyControls = (p: { controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }) => {
       if (p.controls.length) result.controls = p.controls

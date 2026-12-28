@@ -153,9 +153,9 @@ export function visible(page: Page, v: Vault, projectOrPolicy: string | AccessPo
 }
 
 export function summary(p: Page) {
-  const { title, path, summary, page_id, cite, vault_id, status, loading, review_after, commit } = p
+  const { title, path, summary, page_id, cite, vault_id, status, loading, review_after, commit, links } = p
   const due = parseReviewAfter(review_after)
-  return { title, path, summary, page_id, cite, vault_id, status, loading, review_after, commit, stale: Number.isFinite(due) && due < Date.now() }
+  return { title, path, summary, page_id, cite, vault_id, status, loading, review_after, commit, links, stale: Number.isFinite(due) && due < Date.now() }
 }
 
 export function lintPages(targetPages: Page[], allPages: Page[], rawByPath: Map<string, string>, now = Date.now()): LintIssue[] {

@@ -1,29 +1,14 @@
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
-import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises'
+import {writeFile,readFile} from 'node:fs/promises'
 import {join} from 'node:path'
-import {tmpdir} from 'node:os'
 import {execFileSync} from 'node:child_process'
-import {randomUUID} from 'node:crypto'
-import {Host} from '../src/host/server.ts'
 import {route,tool} from '../src/modules/wiki/index.ts'
 import {location} from '../src/modules/wiki/git.ts'
+import {startTestHost} from './rig.ts'
 
 test('Wiki HTTP and MCP share Git history, conflict handling and project scope',async t=>{
-  const data=await mkdtemp(join(tmpdir(),'tycho-wiki-'))
-  const secret=randomUUID()
-  const host=new Host({data,secret,nodes:{},routes:[route]})
-  t.after(async()=>{await host.close();await rm(data,{recursive:true,force:true,maxRetries:10})})
-  const url=await host.listen()
-  let cookie=''
-  const api=async(path:string,body?:object)=>{
-    const r=await fetch(url+'/api/'+path,{method:body?'POST':'GET',body:body&&JSON.stringify(body),headers:{cookie,'X-Tycho':'1'}})
-    if(!cookie)cookie=r.headers.get('set-cookie')?.split(';')[0]??''
-    const response:any=await r.json()
-    if(!r.ok)throw Error(response.error)
-    return response
-  }
-  await api('login',{secret})
+  const {data,host,api}=await startTestHost(t,{prefix:'tycho-wiki-',routes:[route]})
   const a=host.hub.project({name:'核对'}).id, b=host.hub.project({name:'回执'}).id
   const remote=join(data,'remote.git')
   execFileSync('git',['init','-q','--bare','--template=','--initial-branch=main',remote],{cwd:data,windowsHide:true})

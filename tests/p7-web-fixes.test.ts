@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { buildWeb } from '../build.ts'
 import { createHost } from '../src/cli/main.ts'
 import type { Emit, Input } from '../src/contracts/native.ts'
 import { Handoff } from '../src/modules/handoff.ts'
@@ -16,6 +15,7 @@ import { AgentNode } from '../src/node/node.ts'
 import { parseMermaidFlowchart } from '../src/web/content.ts'
 import { trLabel } from '../src/web/i18n.ts'
 import { formatQuotaDetails } from '../src/web/lib/quota.ts'
+import { candidateAssets } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -73,11 +73,8 @@ test(
     git(workspace, 'add', 'README.md')
     git(workspace, 'commit', '-qm', 'initial')
 
-    const assetsDir = join(data, 'public')
-    await buildWeb(assetsDir)
-
     const secret = randomUUID(), nodeSecret = randomUUID(), peerSecret = randomUUID()
-    const host = createHost({ data: join(data, 'host'), secret, nodes: { '01NODEALPHA000000000000001': nodeSecret, '01NODEBETA0000000000000002': peerSecret }, assets: assetsDir })
+    const host = createHost({ data: join(data, 'host'), secret, nodes: { '01NODEALPHA000000000000001': nodeSecret, '01NODEBETA0000000000000002': peerSecret }, assets: await candidateAssets() })
     const url = await host.listen()
     cleanup.push(() => { host.server.closeAllConnections(); return host.close() })
 
@@ -300,7 +297,8 @@ test(
     await wait('指纹已变化')
     await click('远端备机')
     const betaSheet = page.getByRole('dialog', { name: '远端备机' })
-    await betaSheet.getByLabel('跨机访问策略').selectOption('restricted')
+    await betaSheet.getByRole('radiogroup', { name: '跨机访问策略' }).getByText('仅项目显式授权', { exact: true }).click()
+    await wait('已更新机器访问策略')
     await betaSheet.getByRole('button', { name: '重新核验指纹', exact: true }).click()
     await wait('已重新核验机器指纹')
     const updatedPaired = host.store.getMeta<{ accessMode: string; user: string }>('paired-node-user', betaId)
@@ -374,7 +372,7 @@ test(
 
     await click('新建定时')
     const schedDialog = page.getByRole('dialog', { name: '新建定时' })
-    await schedDialog.getByLabel('频率').selectOption('cron')
+    await schedDialog.getByRole('button', { name: '定期执行', exact: true }).click()
     await schedDialog.getByLabel('Cron 表达式').fill('0 9 * * *')
     await schedDialog.getByText(/^3\./).waitFor()
     await schedDialog.getByLabel('名称').fill('坏定时')
@@ -390,7 +388,7 @@ test(
     await wait('最近移交与副本')
     await click('带回原工作区')
     const hbDialog = page.getByRole('dialog', { name: '确认带回原工作区' })
-    assert.equal(await hbDialog.getByLabel('原位应用回原工作目录（未改动时直接合并）').isChecked(), true)
+    assert.equal(await hbDialog.getByRole('checkbox', { name: '原位应用回原工作目录（未改动时直接合并）' }).isChecked(), true)
     await hbDialog.getByRole('button', { name: '确认带回', exact: true }).click()
     await hbDialog.waitFor({ state: 'hidden' })
     await wait('已原位带回原工作区')
@@ -399,13 +397,13 @@ test(
     await page.locator('#sidebar').getByRole('button', { name: 'P7只读知识', exact: true }).click()
     await click('项目知识')
     await wait('只读权限')
-    await wait('Doc')
+    await page.locator('article').getByRole('heading', { name: 'Doc', exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: '新建页面', exact: true }).count(), 0)
     assert.equal(await page.getByRole('button', { name: '编辑', exact: true }).count(), 0)
 
     await page.locator('#sidebar').getByRole('button', { name: 'P7验证', exact: true }).click()
     await click('项目知识')
-    await wait('Doc')
+    await page.locator('article').getByRole('heading', { name: 'Doc', exact: true }).waitFor()
     await click('提交历史')
     const histDialog = page.getByRole('dialog', { name: '提交历史' })
     const titleBox = histDialog.getByText(/very-long-unspaced-commit-subject/).first()

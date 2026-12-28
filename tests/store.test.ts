@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,9 +6,9 @@ import { test } from 'node:test'
 import { AuthManager } from '../src/host/auth.ts'
 import { Hub } from '../src/host/hub.ts'
 import { route as inspectRoute } from '../src/host/routes/inspect.ts'
-import { Host } from '../src/host/server.ts'
 import { HOST_SCHEMA_VERSION } from '../src/store/schema.ts'
 import { Store, openNodeStore, openOpsStore } from '../src/store/store.ts'
+import { startTestHost } from './rig.ts'
 
 test('relational schema version, SAVEPOINT nested rollback, isolated post-commit hooks and FTS5 search', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tycho-store-'))
@@ -75,14 +74,7 @@ test('relational schema version, SAVEPOINT nested rollback, isolated post-commit
 })
 
 test('AuthManager rejects malformed Origin with 403 and /api/inbox skips orphaned pending requests safely', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'tycho-auth-'))
-  const secret = randomUUID()
-  const host = new Host({ data: dir, secret, nodes: {}, routes: [inspectRoute] })
-  t.after(async () => {
-    await host.close()
-    await rm(dir, { recursive: true, force: true, maxRetries: 4 })
-  })
-  const url = await host.listen()
+  const { host, url, secret, req } = await startTestHost(t, { prefix: 'tycho-auth-', routes: [inspectRoute], login: false })
 
   // Malformed Origin must be 403 (not 500)
   const badOrigin = await fetch(`${url}/api/login`, {
@@ -93,20 +85,14 @@ test('AuthManager rejects malformed Origin with 403 and /api/inbox skips orphane
   assert.equal(badOrigin.status, 403)
 
   // Valid login + orphaned pending request does not crash /api/inbox
-  const login = await fetch(`${url}/api/login`, {
-    method: 'POST',
-    headers: { 'X-Tycho': '1' },
-    body: JSON.stringify({ secret }),
-  })
-  assert.equal(login.status, 200)
-  const cookie = login.headers.get('set-cookie')!.split(';')[0]
+  assert.equal((await req('login', { secret })).status, 200)
 
   const hub = new Hub(host.store)
   const project = hub.project({ name: 'InboxTest' })
   host.store.putPendingRequest({ topic: project.id, request: 'orphan-req-without-event' })
-  const inboxRes = await fetch(`${url}/api/inbox`, { headers: { cookie } })
+  const inboxRes = await req('inbox')
   assert.equal(inboxRes.status, 200)
-  assert.deepEqual(await inboxRes.json(), [])
+  assert.deepEqual(inboxRes.body, [])
 
   // Direct unit check on AuthManager
   const auth = new AuthManager(secret, {})

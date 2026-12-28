@@ -3,6 +3,7 @@ import type { Project } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { sessionStore } from '../../lib/store.ts'
+import { Checkbox } from './controls.tsx'
 import { Dialog } from './overlays.tsx'
 import { Button, INPUT_CLS, LoadingState } from './primitives.tsx'
 import { toast } from './Toast.tsx'
@@ -49,8 +50,8 @@ export function TypedDeleteDialog({ project, open, onOpenChange, onDeleted }: { 
         <div className="flex flex-col gap-3 text-ui">
           {impact && <div className="rounded-card border border-border-subtle bg-subtle px-3 py-2 text-caption text-content-secondary tabular">{impact.topics ?? 0} {tr('对话')} · {impact.files ?? 0} {tr('文件')} · {impact.wikis ?? 0} {tr('关联知识库（仅解除）')}</div>}
           {hasBlockers && blk && <div role="alert" className="rounded-control border border-status-danger-stroke bg-status-danger-bg px-3 py-2 text-caption text-status-danger-fg">{tr('该项目存在进行中的任务，请先停止后再删除')}（{tr('进行中回合 {0} · 跨机操作 {1} · 未确认移交 {2}', blk.inflight, blk.runningOperations, blk.unconfirmedTransfers)}）</div>}
-          {subCount > 0 && <label className="flex items-center gap-2"><input type="checkbox" checked={includeSubprojects} onChange={(e) => setIncludeSubprojects(e.target.checked)} /><span>{tr('同时永久删除 {0} 个子项目及其全部数据', subCount)}</span></label>}
-          {imTotal > 0 && <label className="flex items-center gap-2"><input type="checkbox" checked={cascadeIm} onChange={(e) => setCascadeIm(e.target.checked)} /><span>{tr('同时解除 {0} 条外部聊天绑定并撤销 {1} 个事件来源', imBindings, imSources)}</span></label>}
+          {subCount > 0 && <Checkbox checked={includeSubprojects} onCheckedChange={setIncludeSubprojects} label={tr('同时永久删除 {0} 个子项目及其全部数据', subCount)} />}
+          {imTotal > 0 && <Checkbox checked={cascadeIm} onCheckedChange={setCascadeIm} label={tr('同时解除 {0} 条外部聊天绑定并撤销 {1} 个事件来源', imBindings, imSources)} />}
           <label className="flex flex-col gap-1"><span className="text-caption font-medium text-content-secondary">{tr('请输入项目名称「{0}」以确认永久删除', project.name)}</span>
             <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={project.name} className={INPUT_CLS} />
           </label>

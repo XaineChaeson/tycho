@@ -51,7 +51,6 @@ if (typeof document !== 'undefined') {
   darkMedia?.addEventListener('change', () => { if (currentTheme === 'auto') { syncThemeDom('auto'); for (const fn of themeSubs) fn() } })
 }
 
-export const getTheme = (): ThemeChoice => currentTheme
 export function setTheme(mode: ThemeChoice): void {
   currentTheme = mode
   try { localStorage.setItem('tycho.theme', mode) } catch {}

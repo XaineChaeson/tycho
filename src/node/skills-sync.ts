@@ -20,10 +20,25 @@ const MAX_REVS = 5
 const SAFE_PART = /^(?!\.{1,2}$)(?!\.git$)(?!(?:con|prn|aux|nul|lpt\d|com\d)(?:\..*)?$)[^\x00-\x1f\\/:*?"<>|\uFFFD]+$/i
 const LEGACY_MIRROR_RE = /(?:^|\/)\.tycho\/(?:[^/]+\/)*skills-mirror(?:\/|$)|(?:^|\/)host\/nodes\/[^/]+\/skills-mirror(?:\/|$)/i
 
-export function defaultSkillTargetDirs(home = homedir()): string[] {
-  const dirs = [join(home, '.agents', 'skills')]
-  for (const parent of ['.codex', '.claude']) if (existsSync(join(home, parent))) dirs.push(join(home, parent, 'skills'))
-  return dirs.map((d) => resolve(d))
+export function defaultSkillTargetDirs(
+  home?: string,
+  env?: NodeJS.ProcessEnv,
+  opts?: { includeGemini?: boolean },
+): string[] {
+  const useProcessEnv = home === undefined && env === undefined
+  const resolvedHome = home ?? homedir()
+  const resolvedEnv = env ?? (useProcessEnv ? process.env : {})
+  const agentsRoot = resolvedEnv.AGENTS_HOME?.trim() || join(resolvedHome, '.agents')
+  const dirs = [join(agentsRoot, 'skills')]
+  const codexHome = resolvedEnv.CODEX_HOME?.trim() || join(resolvedHome, '.codex')
+  if (existsSync(codexHome)) dirs.push(join(codexHome, 'skills'))
+  const claudeHome = resolvedEnv.CLAUDE_CONFIG_DIR?.trim() || join(resolvedHome, '.claude')
+  if (existsSync(claudeHome)) dirs.push(join(claudeHome, 'skills'))
+  const geminiRoot = join(resolvedHome, '.gemini')
+  if (existsSync(geminiRoot) || opts?.includeGemini) dirs.push(join(geminiRoot, 'config', 'skills'))
+  const dshHome = resolvedEnv.DSH_HOME?.trim() || join(resolvedHome, '.dsh')
+  if (existsSync(dshHome)) dirs.push(join(dshHome, 'skills'))
+  return [...new Set(dirs.map((d) => resolve(d)))]
 }
 
 function assertPart(part: string, label: string): void {

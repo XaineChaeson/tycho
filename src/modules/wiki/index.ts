@@ -408,7 +408,7 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
     if (page) await readPage(hub, project, `wiki:${vault.id}/${markdown(page)}`, false)
     const commits = (await historyWithFiles(dir, page, commit))
       .filter((e) => e.files.length > 0 && e.files.every((file) => canReadPath(vault, policy, file)))
-      .map(({ commit: c, time, title }) => ({ commit: c, time, title }))
+      .map(({ commit: c, parent, time, title }) => ({ commit: c, ...(parent ? { parent } : {}), time, title }))
     return { commit, dirty: await dirty(dir), commits }
   }
   if (method === 'GET' && path === '/api/wiki/page') return readPage(hub, required(q.get('project')), required(q.get('cite')), true)

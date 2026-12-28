@@ -1,8 +1,7 @@
 import { compile, optimize } from '@tailwindcss/node'
 import { Scanner } from '@tailwindcss/oxide'
 import { build, type BuildResult } from 'esbuild'
-import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { icon } from './src/cli/icon.ts'
 import type { AssetManifest, AssetManifestEntry } from './src/contracts/browser.ts'
@@ -76,59 +75,50 @@ export async function compileTailwindCss(
 export async function buildWeb(dir: string = DEFAULT_OUT_DIR): Promise<AssetManifest> {
   // Never wipe caller `dir`: test suites share `dir` with Host data files.
   await mkdir(dir, { recursive: true })
+  const assetsDir = join(dir, 'assets')
+  const staleAssets = await readdir(assetsDir, { withFileTypes: true }).catch(() => [])
+  await Promise.all(
+    staleAssets
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+      .map((entry) => rm(join(assetsDir, entry.name), { force: true })),
+  )
   const files: Record<string, AssetManifestEntry> = {}
   const reactEntry = join(WEB_DIR, 'main.tsx')
 
-  if (existsSync(reactEntry)) {
-    const [appBuild, swBuild, appCss] = await Promise.all([
-      build({
-        entryPoints: { app: reactEntry },
-        bundle: true,
-        splitting: true,
-        format: 'esm',
-        target: 'es2022',
-        jsx: 'automatic',
-        define: { 'process.env.NODE_ENV': '"production"' },
-        outdir: dir,
-        chunkNames: 'assets/[name]-[hash]',
-        assetNames: 'assets/[name]-[hash]',
-        metafile: true,
-        minify: true,
-      }),
-      build({
-        entryPoints: { sw: join(WEB_DIR, 'sw.ts') },
-        bundle: true,
-        splitting: false,
-        format: 'esm',
-        target: 'es2022',
-        outdir: dir,
-        metafile: true,
-        minify: true,
-      }),
-      compileTailwindCss(join(WEB_DIR, 'app.css')),
-    ])
-    await writeAtomic(join(dir, 'app.css'), appCss)
-    addMetafile(files, dir, appBuild)
-    addMetafile(files, dir, swBuild)
-    addEntry(files, 'app.css', false)
-    for (const name of ['index.html', 'favicon.svg', 'manifest.webmanifest']) {
-      await copyFile(join(WEB_DIR, name), join(dir, name))
-      addEntry(files, name, false)
-    }
-  } else {
-    const legacyBuild = await build({
-      entryPoints: { app: join(WEB_DIR, 'main.ts'), sw: join(WEB_DIR, 'sw.ts'), style: join(WEB_DIR, 'style.css') },
+  const [appBuild, swBuild, appCss] = await Promise.all([
+    build({
+      entryPoints: { app: reactEntry },
       bundle: true,
+      splitting: true,
+      format: 'esm',
+      target: 'es2022',
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      outdir: dir,
+      chunkNames: 'assets/[name]-[hash]',
+      assetNames: 'assets/[name]-[hash]',
+      metafile: true,
+      minify: true,
+    }),
+    build({
+      entryPoints: { sw: join(WEB_DIR, 'sw.ts') },
+      bundle: true,
+      splitting: false,
       format: 'esm',
       target: 'es2022',
       outdir: dir,
       metafile: true,
-    })
-    addMetafile(files, dir, legacyBuild)
-    for (const name of ['index.html', 'tokens.css', 'favicon.svg', 'manifest.webmanifest']) {
-      await copyFile(join(WEB_DIR, name), join(dir, name))
-      if (name !== 'tokens.css') addEntry(files, name, false)
-    }
+      minify: true,
+    }),
+    compileTailwindCss(join(WEB_DIR, 'app.css')),
+  ])
+  await writeAtomic(join(dir, 'app.css'), appCss)
+  addMetafile(files, dir, appBuild)
+  addMetafile(files, dir, swBuild)
+  addEntry(files, 'app.css', false)
+  for (const name of ['index.html', 'favicon.svg', 'manifest.webmanifest']) {
+    await copyFile(join(WEB_DIR, name), join(dir, name))
+    addEntry(files, name, false)
   }
 
   for (const size of [192, 512]) {

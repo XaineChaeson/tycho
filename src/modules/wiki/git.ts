@@ -1,8 +1,9 @@
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, type ExecException } from 'node:child_process'
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Fault, ensure } from '../../contracts/errors.ts'
 import type { Hub } from '../../host/hub.ts'
 import type { Store } from '../../store/store.ts'
@@ -10,11 +11,19 @@ import { inside } from '../../util/path.ts'
 
 export type Vault = { id: string; name: string; projects: string[]; branch: string; remote?: string; writePrefixes?: string[] }
 export type Blob = { path: string; blob: string; content: string }
-export type CommitEntry = { commit: string; time: string; title: string; files: string[] }
+export type CommitEntry = { commit: string; parent?: string; time: string; title: string; files: string[] }
 type Env = Record<string, string>
 const inflight = new Map<string, Promise<unknown>>()
 const SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const NETWORK_CMDS = new Set(['clone', 'fetch', 'pull', 'push', 'ls-remote'])
+const WIN32_MSYS2_RETRY_CMDS = new Set([
+  'clone', 'fetch', 'ls-remote', 'pull', 'push',
+  'rev-parse', 'ls-tree', 'cat-file', 'log', 'status', 'symbolic-ref',
+  'merge-base', 'diff-tree', 'rev-list', 'ls-files', 'remote', 'check-ref-format', 'config',
+])
+const MSYS2_TRANSIENT_RE =
+  /\*\*\* fatal error - (?:add_item|cygheap|couldn't create signal pipe|Unable to remap)|msys-2\.0\.dll|Couldn't reserve space for cygwin's heap|(?:sh\.exe|msys-2\.0\.dll|\*\*\* fatal error)[^\r\n]*errno 1\b/i
+const MAX_WIN32_MSYS2_ATTEMPTS = 3
 const GITHUB_HEADER_KEY = 'http.https://github.com/.extraHeader'
 let configEnvOk: boolean | undefined
 
@@ -105,31 +114,49 @@ export function allowedCloneRoots(store?: Store): string[] {
   return [...new Set(roots.map((r) => resolve(r)))]
 }
 
-export function command(cwd: string, args: string[], input?: string, env?: Env, optional = false) {
-  return new Promise<Buffer>((done, reject) => {
-    const hooksPath = (args.includes('--bare') || isBareRepo(cwd)) ? join(cwd, 'tycho-empty-hooks') : join(cwd, '.git', 'tycho-empty-hooks')
-    const resolved = resolveGitAuthEnv(cwd, args, env)
+export async function command(cwd: string, args: string[], input?: string, env?: Env, optional = false): Promise<Buffer> {
+  const subcmd = args[0] ?? ''
+  const hooksPath = (args.includes('--bare') || isBareRepo(cwd)) ? join(cwd, 'tycho-empty-hooks') : join(cwd, '.git', 'tycho-empty-hooks')
+  const resolved = resolveGitAuthEnv(cwd, args, env)
+  const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')))
+  const canRetryMsys2 = process.platform === 'win32' && WIN32_MSYS2_RETRY_CMDS.has(subcmd)
+  const maxAttempts = canRetryMsys2 ? MAX_WIN32_MSYS2_ATTEMPTS : 1
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let extraEnv = resolved.env, askpassDir: string | undefined
     if (resolved.token && !gitSupportsConfigEnv()) {
       const ap = makeAskpass(resolved.token)
-      askpassDir = ap.dir; extraEnv = { ...(env ?? {}), ...ap.env }
+      askpassDir = ap.dir
+      extraEnv = { ...(env ?? {}), ...ap.env }
     }
-    const git = execFile('git', [
-      '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'core.hooksPath=' + hooksPath,
-      '-c', 'user.name=Tycho', '-c', 'user.email=tycho@localhost', '-c', 'commit.gpgSign=false',
-      '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...(askpassDir ? ['-c', 'credential.helper='] : []), '--literal-pathspecs', ...args,
-    ], {
-      cwd, encoding: 'buffer', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024,
-      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_'))), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...extraEnv },
-    }, (err, out) => {
-      if (askpassDir) rmSync(askpassDir, { recursive: true, force: true })
-      if (!err) return done(out)
-      if (optional && err.code === 1) return done(Buffer.alloc(0))
-      reject(new Fault(scrubGitSecrets('Git ' + (args[0] ?? '') + ' 未完成，请检查仓库、分支、文件改动和远端登录。', resolved.token), 409))
+    const result = await new Promise<{ ok: true; out: Buffer } | { ok: false; err: ExecException; stderr: string }>((resolveRun) => {
+      const git = execFile('git', [
+        '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'core.hooksPath=' + hooksPath,
+        '-c', 'user.name=Tycho', '-c', 'user.email=tycho@localhost', '-c', 'commit.gpgSign=false',
+        '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...(askpassDir ? ['-c', 'credential.helper='] : []), '--literal-pathspecs', ...args,
+      ], {
+        cwd, encoding: 'buffer', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024,
+        env: { ...baseEnv, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...extraEnv },
+      }, (err, out, stderr) => {
+        if (askpassDir) rmSync(askpassDir, { recursive: true, force: true })
+        if (!err) return resolveRun({ ok: true, out })
+        resolveRun({ ok: false, err, stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? '') })
+      })
+      git.stdin?.on('error', () => {})
+      git.stdin?.end(input)
     })
-    git.stdin?.on('error', () => {})
-    git.stdin?.end(input)
-  })
+    if (result.ok) return result.out
+    if (canRetryMsys2 && attempt < maxAttempts && MSYS2_TRANSIENT_RE.test(result.stderr)) {
+      if (subcmd === 'clone' && args.at(-1) === '.') {
+        await rm(join(cwd, '.git'), { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+      }
+      await delay(150 + Math.floor(Math.random() * 251))
+      continue
+    }
+    if (optional && result.err.code === 1) return Buffer.alloc(0)
+    throw new Fault(scrubGitSecrets('Git ' + subcmd + ' 未完成，请检查仓库、分支、文件改动和远端登录。', resolved.token), 409)
+  }
+  throw new Fault(scrubGitSecrets('Git ' + subcmd + ' 未完成，请检查仓库、分支、文件改动和远端登录。', resolved.token), 409)
 }
 
 const git = async (dir: string, ...args: string[]) => (await command(dir, args)).toString().trimEnd()
@@ -229,22 +256,21 @@ export async function snapshot(dir: string, current: string, revision?: string):
 }
 
 export async function historyWithFiles(dir: string, path?: string, ref = 'HEAD'): Promise<CommitEntry[]> {
-  const raw = (await command(dir, ['log', '--max-count=100', '-m', '--first-parent', '--name-only', '-z', '--format=%x1e%H%x1f%aI%x1f%s%x1f', ref, '--', ...(path ? [path] : [])])).toString('utf8')
+  const raw = (await command(dir, ['log', '--max-count=100', '-m', '--first-parent', '--name-only', '-z', '--format=%x1e%H%x1f%P%x1f%aI%x1f%s%x1f', ref, '--', ...(path ? [path] : [])])).toString('utf8')
   const entries: CommitEntry[] = [], seen = new Set<string>()
   for (const chunk of raw.split('\x1e')) {
     if (!chunk) continue
-    const i1 = chunk.indexOf('\x1f'), i2 = chunk.indexOf('\x1f', i1 + 1), i3 = chunk.indexOf('\x1f', i2 + 1)
-    if (i1 < 0 || i2 < 0 || i3 < 0) continue
+    const i1 = chunk.indexOf('\x1f'), i2 = chunk.indexOf('\x1f', i1 + 1), i3 = chunk.indexOf('\x1f', i2 + 1), i4 = chunk.indexOf('\x1f', i3 + 1)
+    if (i1 < 0 || i2 < 0 || i3 < 0 || i4 < 0) continue
     const commit = chunk.slice(0, i1).trim()
     if (!commit || seen.has(commit)) continue
     seen.add(commit)
-    const files = chunk.slice(i3 + 1).split('\0').map((s) => s.replace(/^[\r\n]+|[\r\n]+$/g, '')).filter(Boolean)
-    entries.push({ commit, time: chunk.slice(i1 + 1, i2), title: chunk.slice(i2 + 1, i3), files })
+    const parent = chunk.slice(i1 + 1, i2).trim().split(/\s+/)[0] || undefined
+    const files = chunk.slice(i4 + 1).split('\0').map((s) => s.replace(/^[\r\n]+|[\r\n]+$/g, '')).filter(Boolean)
+    entries.push({ commit, ...(parent ? { parent } : {}), time: chunk.slice(i2 + 1, i3), title: chunk.slice(i3 + 1, i4), files })
   }
   return entries
 }
-export const history = async (dir: string, path?: string, ref = 'HEAD') =>
-  (await historyWithFiles(dir, path, ref)).map(({ commit, time, title }) => ({ commit, time, title }))
 
 export async function commitChangedFiles(dir: string, commit: string): Promise<{ parent: string; files: string[] }> {
   const verified = await verifyCommit(dir, commit)

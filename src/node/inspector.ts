@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, InstalledDriver } from '../contracts/native.ts'
+import type { Control, DiscoverResult, InstalledDriver, NativeCommand } from '../contracts/native.ts'
 import type {
   DriverUpdateRunRequest,
   DriverUpdateStatusRequest,
+  ProbeCommandsRequest,
   ProbeControlsRequest,
 } from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
@@ -39,6 +40,7 @@ export type InspectorHooks = {
 }
 
 const CONTROLS_CACHE_TTL_MS = 60_000
+const COMMANDS_CACHE_TTL_MS = 30_000
 const CONFIG_ENV_KEYS = ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'DEEPSEEK_BASE_URL', 'HOME', 'USERPROFILE'] as const
 
 const hasModelCatalog = (controls: Control[] | undefined): boolean =>
@@ -142,6 +144,7 @@ export class Inspector {
   hooks?: InspectorHooks
   logins = new Map<string, LoginAttempt>()
   controlsCache = new Map<string, { controls: Control[]; until: number }>()
+  commandsCache = new Map<string, { commands: NativeCommand[]; until: number }>()
   updatingDrivers = new Set<string>()
   updatingLockKeys = new Set<string>()
   activeUpdates = new Map<string, Promise<unknown>>()
@@ -162,6 +165,17 @@ export class Inspector {
     }
   }
 
+  private clearCommandsCache(driverId?: string): void {
+    if (!driverId) {
+      this.commandsCache.clear()
+      return
+    }
+    const prefix = `${driverId}\0`
+    for (const key of this.commandsCache.keys()) {
+      if (key.startsWith(prefix)) this.commandsCache.delete(key)
+    }
+  }
+
   private async refreshDriver(driver: Installed, defaultCwd?: string): Promise<void> {
     if (driver.gateway) configureGateway(driver)
     const canonicalCwd = defaultCwd ? await realpath(defaultCwd).catch(() => defaultCwd) : undefined
@@ -173,17 +187,23 @@ export class Inspector {
       const probed = await adapter.probeControls(runtime, canonicalCwd).catch(() => undefined)
       if (probed?.length) probedControls = probed
     }
+    let probedCommands = discovered.commands
+    if (discovered.available && adapter?.probeCommands && !probedCommands?.length) {
+      const probed = await adapter.probeCommands(runtime, canonicalCwd).catch(() => undefined)
+      if (probed?.length) probedCommands = probed
+    }
     if (runtime.command !== driver.command) return // A concurrent update already switched executables.
     const controls = stripCatalogControls(probedControls)
     const canSignIn = discovered.canSignIn ?? Boolean(signInArgs(driver))
     const updatePlan = resolveDriverUpdatePlan(runtime, this.hooks?.updatePlanOpts)
     Object.assign(
       driver,
-      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, canSignIn: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
+      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, commands: undefined, canSignIn: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
       discovered,
-      { controls, canSignIn, updatePlan },
+      { controls, ...(probedCommands?.length ? { commands: probedCommands } : {}), canSignIn, updatePlan },
     )
     this.clearControlsCache(driver.id)
+    this.clearCommandsCache(driver.id)
   }
 
   async run(cfg: NodeConfig, op: string, arg: string): Promise<any> {
@@ -198,19 +218,33 @@ export class Inspector {
       return controlOp(id, action ?? 'cancel', signal)
     }
 
+    if (op === 'side_question') {
+      const { runSideQuestionInspect } = await import('../drivers/side-question.ts')
+      return runSideQuestionInspect(cfg, arg)
+    }
+
     if (op === 'sync_skills') {
       const payload = JSON.parse(arg) as {
         bundles: import('./skills-sync.ts').SkillBundleItem[]
         opts?: { targetDirs?: string[]; homeProjection?: 'manage' | 'none' }
       }
-      const { syncSkillsOnNode } = await import('./skills-sync.ts')
-      return syncSkillsOnNode(cfg.data, payload.bundles, payload.opts)
+      const { defaultSkillTargetDirs, syncSkillsOnNode } = await import('./skills-sync.ts')
+      const hasAgy = cfg.drivers.some((d) => d.available !== false && provider(d) === 'agy')
+      const effectiveOpts =
+        payload.opts?.homeProjection === 'none' || payload.opts?.targetDirs
+          ? payload.opts
+          : { ...payload.opts, targetDirs: defaultSkillTargetDirs(undefined, undefined, { includeGemini: hasAgy }) }
+      const result = syncSkillsOnNode(cfg.data, payload.bundles, effectiveOpts)
+      this.clearCommandsCache()
+      return result
     }
 
     if (op === 'rollback_skill') {
       const payload = JSON.parse(arg) as { slug: string; opts?: { targetDirs?: string[] } }
       const { rollbackSkillOnNode } = await import('./skills-sync.ts')
-      return rollbackSkillOnNode(cfg.data, payload.slug, payload.opts)
+      const result = rollbackSkillOnNode(cfg.data, payload.slug, payload.opts)
+      this.clearCommandsCache()
+      return result
     }
 
     if (op === 'create_dir') {
@@ -327,6 +361,38 @@ export class Inspector {
       return controls
     }
 
+    if (op === 'probe_commands') {
+      const payload = JSON.parse(arg) as ProbeCommandsRequest
+      const driverId = required(payload.driver, '工具')
+      const installed = cfg.drivers.find((d) => d.id === driverId)
+      ensure(installed, '机器没有该工具', 404)
+      const defaultRoot = cfg.folders[0] ? await realpath(cfg.folders[0]).catch(() => cfg.folders[0]) : undefined
+      const cwd = payload.cwd ? await resolveRegisteredCwd(cfg.folders, payload.cwd) : defaultRoot
+      const cacheKey = controlsCacheKeyOf(installed, cwd ?? '')
+      const now = Date.now()
+      if (!payload.forceReload) {
+        const cached = this.commandsCache.get(cacheKey)
+        if (cached && cached.until > now) {
+          return cached.commands
+        }
+      }
+      const adapter = getAdapter(provider(installed))
+      let commands = installed.commands ?? []
+      if (adapter?.probeCommands) {
+        const probed = await adapter
+          .probeCommands(withRuntimeEnv(installed), cwd, { forceReload: Boolean(payload.forceReload) })
+          .catch(() => undefined)
+        if (Array.isArray(probed)) {
+          commands = probed
+        }
+      }
+      this.commandsCache.set(cacheKey, { commands, until: now + COMMANDS_CACHE_TTL_MS })
+      if ((!payload.cwd || cwd === defaultRoot) && commands.length) {
+        installed.commands = commands
+      }
+      return commands
+    }
+
     if (op === 'driver_update_status') {
       const payload = JSON.parse(arg) as DriverUpdateStatusRequest
       const attemptId = required(payload.attemptId, '升级任务编号', 128)
@@ -429,8 +495,8 @@ export class Inspector {
       ensure(targets.length > 0 || !targetId, '机器没有该工具', 404)
       await Promise.all(targets.map((driver) => this.refreshDriver(driver, cfg.folders[0])))
       this.onChange()
-      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, canSignIn, updatePlan, probeStatus, probeError }) => ({
-        id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, canSignIn, updatePlan, probeStatus, probeError,
+      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, updatePlan, probeStatus, probeError }) => ({
+        id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, updatePlan, probeStatus, probeError,
       }))
     }
 

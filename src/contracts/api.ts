@@ -1,6 +1,7 @@
 import type {
   Control,
   DriverUpdatePlan,
+  NativeCommand,
   NativeEvent,
   ProbeStatus,
   StateActivity,
@@ -9,17 +10,26 @@ import type {
 export type {
   AssetManifest,
   AssetManifestEntry,
+  CommandInvocation,
   Control,
   DiscoverResult,
   DriverUpdatePlan,
   FileRef,
   GatewaySpec,
+  NativeCommand,
   NativeEvent,
   Option,
   PendingNativeRequest,
   ProbeStatus,
   ScheduleProjection,
   SendRequest,
+  SideQuestionCancelRequest,
+  SideQuestionMode,
+  SideQuestionQuote,
+  SideQuestionRequest,
+  SideQuestionResult,
+  SideQuestionTurn,
+  SkillRef,
   StateActivity,
   ThreadPreview,
   ThreadPreviewTurn,
@@ -75,6 +85,7 @@ export type Driver = {
   note?: string
   available?: boolean
   controls?: Control[]
+  commands?: NativeCommand[]
   canSignIn?: boolean
   updatePlan?: DriverUpdatePlan
   probeStatus?: ProbeStatus
@@ -129,14 +140,4 @@ export type State = {
   topics: Topic[]
   seq: number
   activity?: StateActivity
-}
-
-export type Context = {
-  state: State
-  project?: Project
-  topic?: Topic
-  api: <T = any>(path: string, body?: unknown) => Promise<T>
-  refresh: () => Promise<void>
-  navigate: (project: string, topic?: string, view?: string) => void
-  notice: (message: string) => void
 }

@@ -25,8 +25,8 @@ function OverlayShell({ open, onOpenChange, title, description, footer, error, p
             </div>
             <BaseDialog.Close render={<Button variant="ghost" size="icon" aria-label={tr('关闭')}><X className="h-4 w-4" aria-hidden="true" /></Button>} />
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}{error && <p role="alert" className={ERR_CLS}>{error}</p>}</div>
-          {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-subtle px-5 py-3">{footer}</div>}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">{children}{error && <p role="alert" className={ERR_CLS}>{error}</p>}</div>
+          {footer && <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border-subtle bg-panel px-5 py-3">{footer}</div>}
         </BaseDialog.Popup>
       </BaseDialog.Portal>
     </BaseDialog.Root>
@@ -40,7 +40,7 @@ export function Dialog({ open, onOpenChange, title, description, footer, error, 
   return (
     <OverlayShell
       open={open} onOpenChange={onOpenChange} title={title} description={description} footer={footer} error={error}
-      popupClass={cn('fixed left-1/2 top-1/2 z-[var(--z-modal)] flex max-h-[88dvh] w-[min(94vw,100%)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-panel border border-border bg-panel text-content shadow-modal outline-none overscroll-contain transition-[opacity,transform] duration-[var(--duration-normal)] ease-enter data-[starting-style]:scale-95 data-[starting-style]:opacity-0', DIALOG_W[size], className)}
+      popupClass={cn('fixed left-1/2 top-1/2 z-[var(--z-modal)] flex max-h-[88dvh] w-[min(94vw,100%)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel border border-border bg-panel text-content shadow-modal outline-none overscroll-contain transition-[opacity,transform] duration-[var(--duration-normal)] ease-enter data-[starting-style]:scale-95 data-[starting-style]:opacity-0', DIALOG_W[size], className)}
     >
       {children}
     </OverlayShell>
@@ -54,7 +54,7 @@ export function Sheet({ open, onOpenChange, title, description, footer, error, w
   return (
     <OverlayShell
       open={open} onOpenChange={onOpenChange} title={title} description={description} footer={footer} error={error}
-      popupClass={cn('fixed z-[var(--z-modal)] flex flex-col border-border bg-panel text-content shadow-modal outline-none overscroll-contain inset-x-0 bottom-0 max-h-[88dvh] rounded-t-panel border-t sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-l', widthClass)}
+      popupClass={cn('fixed z-[var(--z-modal)] flex flex-col overflow-hidden border-border bg-panel text-content shadow-modal outline-none overscroll-contain inset-x-0 bottom-0 max-h-[88dvh] rounded-t-panel border-t sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-l', widthClass)}
     >
       {children}
     </OverlayShell>

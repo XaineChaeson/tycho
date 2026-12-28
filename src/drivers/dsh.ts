@@ -4,11 +4,12 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import YAML from 'yaml'
 import { ensure, required } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDriver, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary } from '../contracts/native.ts'
+import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDriver, NativeCommand, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
 import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, parseConfigOptions, previewAcpSession, probeCli } from './acp.ts'
 import { headless } from './dsh-headless.ts'
+import { findGitRoot, scanSkillFrontmatter, type SkillScanRoot } from './skill-frontmatter.ts'
 import { help, pipe, probeCwdOf, type Row } from './stdio.ts'
 
 export const DSH_STICKY_WARNING =
@@ -267,6 +268,33 @@ async function probeDshControlsDetailed(installed: InstalledDriver, cwd?: string
 const probeDshControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)) =>
   (await probeDshControlsDetailed(installed, cwd, signal)).controls
 
+/**
+ * Read-only YAML frontmatter scan of DSH's 4 native skill roots (`/<skill-name>`).
+ * Honestly omits built-in TUI commands (`/compact`, `/plan`, `/goal`, `/feedback`) until upstream dsh-acp supports them.
+ */
+export function probeDshCommands(installed: InstalledDriver, cwd?: string): NativeCommand[] {
+  const env = installed.env
+  const explicitHome = env?.HOME ?? env?.USERPROFILE
+  const home = explicitHome ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir()
+  const dshHome = env?.DSH_HOME || (explicitHome ? join(home, '.dsh') : process.env.DSH_HOME || join(home, '.dsh'))
+  const agentsHome = env?.AGENTS_HOME ?? (explicitHome ? join(home, '.agents') : process.env.AGENTS_HOME ?? join(home, '.agents'))
+  const roots: SkillScanRoot[] = []
+  if (cwd) {
+    const gitRoot = findGitRoot(cwd)
+    roots.push(
+      { dir: join(cwd, '.dsh', 'skills'), scope: 'repo', flatMd: true },
+      { dir: join(gitRoot, '.dsh', 'skills'), scope: 'repo', flatMd: true },
+      { dir: join(cwd, '.agents', 'skills'), scope: 'repo', flatMd: true },
+      { dir: join(gitRoot, '.agents', 'skills'), scope: 'repo', flatMd: true },
+    )
+  }
+  roots.push(
+    { dir: join(dshHome, 'skills'), scope: 'user', flatMd: true },
+    { dir: join(agentsHome, 'skills'), scope: 'user', flatMd: true },
+  )
+  return scanSkillFrontmatter(roots, { prefix: 'dsh', trigger: '/' })
+}
+
 const safeResetPreset = (presets: Option[]) =>
   presets.find((p) => p.id === 'workspace-write')?.id ?? presets.find((p) => p.id === 'read-only')?.id ?? presets.find((p) => !p.risky)?.id
 
@@ -472,6 +500,9 @@ export const dshAdapter: HarnessAdapter = {
   probeControls(installed, cwd) {
     return probeDshControls(installed, cwd)
   },
+  probeCommands(installed, cwd) {
+    return Promise.resolve(probeDshCommands(installed, cwd))
+  },
   async discover(installed): Promise<DiscoverResult> {
     const signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)
     const probeCwd = probeCwdOf(installed)
@@ -480,6 +511,8 @@ export const dshAdapter: HarnessAdapter = {
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
     const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn: false }
     if (!result.available) { if (ver.err.trim()) result.note = ver.err.trim().slice(-240); return result }
+    const scannedCommands = probeDshCommands(installed, probeCwd)
+    if (scannedCommands.length) result.commands = scannedCommands
     const probed = await probeDshControlsDetailed(installed, probeCwd, signal).catch((err) => ({
       controls: [] as Control[],
       probeStatus: 'failed' as const,
