@@ -6,14 +6,14 @@ import { cn } from './primitives.tsx'
 const POPUP_CLS = [
   'min-w-[172px] max-h-[min(76dvh,420px)] max-w-[min(94vw,280px)] overflow-y-auto',
   'rounded-panel border border-border bg-panel p-1 text-ui text-content shadow-popover outline-none',
-  'origin-[var(--transform-origin)] transition-[opacity,transform] duration-[var(--duration-fast)] ease-enter',
+  'origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter',
   'data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0',
-  'data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0',
-  'motion-reduce:transition-none motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100',
+  'data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[ending-style]:ease-exit',
+  'motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100',
 ].join(' ')
 
 const ITEM_BASE_CLS = [
-  'flex min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full select-none',
+  'flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full select-none',
   'items-center gap-2 rounded-control px-2 py-1 text-left text-ui outline-none cursor-pointer',
   'transition-[background-color,color] duration-[var(--duration-fast)] ease-ui',
   'data-[disabled]:cursor-not-allowed data-[disabled]:text-content-disabled data-[disabled]:opacity-55',

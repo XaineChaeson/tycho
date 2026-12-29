@@ -174,12 +174,12 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
     <div className="flex flex-col gap-5">
       <PageHeader
         title={tr('节点与工具')}
-        subtitle={`${stats.online} / ${state.nodes.length}${tr(' 台在线')}`}
+        subtitle={<span className="tabular">{`${stats.online} / ${state.nodes.length}${tr(' 台在线')}`}</span>}
         actions={
           tab === 'nodes' && (
             <>
               <Button size="sm" disabled={probing} onClick={() => void reprobeAll()}>
-                <RefreshCw className={cn('h-3.5 w-3.5', probing && 'animate-spin')} aria-hidden="true" />
+                <RefreshCw className={cn('h-3.5 w-3.5', probing && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
                 <span>{tr('刷新机器')}</span>
               </Button>
               <Button size="sm" variant="primary" onClick={() => setJoinOpen(true)}>
@@ -198,7 +198,7 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
           {
             value: 'nodes',
             label: tr('节点列表'),
-            badge: <Lozenge tone="neutral">{`${stats.online}/${state.nodes.length}`}</Lozenge>,
+            badge: <Lozenge tone="neutral" className="tabular">{`${stats.online}/${state.nodes.length}`}</Lozenge>,
           },
           { value: 'updates', label: tr('工具版本与升级') },
         ]}
@@ -264,7 +264,7 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                   onClick={() => void syncAllUpdatable()}
                 >
                   {updatingAll ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                   ) : (
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
@@ -317,7 +317,7 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                             e.stopPropagation()
                             setSelectedId(n.id)
                           }}
-                          className="cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-content hover:text-accent"
+                          className="inline-flex items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-content hover:text-accent"
                         >
                           {n.name}
                         </button>
@@ -342,7 +342,7 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                       ) : n.online && !n.buildOutdated && n.buildId ? (
                         <Lozenge tone="success">
                           <span>{tr('已同步')}</span>
-                          <code translate="no" className="font-code text-micro opacity-80">
+                          <code translate="no" className="font-code text-micro text-content-secondary">
                             {n.buildId.slice(0, 8)}
                           </code>
                         </Lozenge>
@@ -397,7 +397,7 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                             }}
                           >
                             {updatingIds.has(n.id) ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                             ) : (
                               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                             )}

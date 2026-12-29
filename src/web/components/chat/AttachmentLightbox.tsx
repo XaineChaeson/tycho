@@ -44,15 +44,52 @@ export function AttachmentLightbox({ files, initialIndex = 0, open, onOpenChange
   if (!current) return null
   const inlineSrc = fileInlineUrl(current)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={current.name} size="xl" className="file-window" footer={
-      <div className="flex w-full flex-wrap items-center gap-2">
-        {files.length > 1 && (<><Button size="icon" aria-label={tr('上一个附件')} onClick={() => setIndex((i) => (i - 1 + files.length) % files.length)}><ChevronLeft className="h-4 w-4" aria-hidden="true" /></Button><span className="text-caption text-content-secondary tabular">{index + 1} / {files.length}</span><Button size="icon" aria-label={tr('下一个附件')} onClick={() => setIndex((i) => (i + 1) % files.length)}><ChevronRight className="h-4 w-4" aria-hidden="true" /></Button></>)}
-        <span className="flex-1" />
-        {isPdf && <a href={inlineSrc} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[var(--control-md)] items-center gap-1.5 rounded-control border border-border bg-card px-3 text-ui font-medium text-content no-underline hover:bg-hover"><ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />{tr('在浏览器中预览 PDF')}</a>}
-        {textBody && <Button onClick={async () => { try { await navigator.clipboard.writeText(textBody.text); toast(tr('已复制内容')) } catch { toast(tr('未能复制，请选中文字后复制。')) } }}><Copy className="h-3.5 w-3.5" aria-hidden="true" />{tr('复制内容')}</Button>}
-        <a href={fileUrl(current)} download={current.name} className="inline-flex min-h-[var(--control-md)] items-center gap-1.5 rounded-control border border-accent bg-accent px-3 text-ui font-medium text-on-accent no-underline hover:bg-accent-hover"><Download className="h-3.5 w-3.5" aria-hidden="true" />{tr('下载')}</a>
-      </div>
-    }>
+    <Dialog open={open} onOpenChange={onOpenChange} title={current.name} size="xl" className="file-window"       footer={
+        <div className="flex w-full flex-wrap items-center gap-2">
+          {files.length > 1 && (
+            <>
+              <Button size="icon" aria-label={tr('上一个附件')} onClick={() => setIndex((i) => (i - 1 + files.length) % files.length)}>
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </Button>
+              <span className="text-caption text-content-secondary tabular">{index + 1} / {files.length}</span>
+              <Button size="icon" aria-label={tr('下一个附件')} onClick={() => setIndex((i) => (i + 1) % files.length)}>
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </>
+          )}
+          <span className="flex-1" />
+          {isPdf && (
+            <a
+              href={inlineSrc}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control border border-border bg-card px-3 text-ui font-medium text-content no-underline hover:bg-hover"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              {tr('在浏览器中预览 PDF')}
+            </a>
+          )}
+          {textBody && (
+            <Button
+              onClick={async () => {
+                try { await navigator.clipboard.writeText(textBody.text); toast(tr('已复制内容')) }
+                catch { toast(tr('未能复制，请选中文字后复制。')) }
+              }}
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              {tr('复制内容')}
+            </Button>
+          )}
+          <a
+            href={fileUrl(current)}
+            download={current.name}
+            className="inline-flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control border border-accent bg-accent px-3 text-ui font-medium text-on-accent no-underline hover:bg-accent-hover"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {tr('下载')}
+          </a>
+        </div>
+      }>
       {loading ? <LoadingState /> : isPdf ? <iframe title={current.name} src={inlineSrc} className="preview-pdf h-[65dvh] w-full rounded-control border border-border-subtle bg-canvas" />
         : imageUrl ? <img src={imageUrl} alt={current.name} className="mx-auto block h-auto w-auto max-h-[65dvh] max-w-full rounded-control object-contain" />
         : textBody ? <div className="flex flex-col gap-2">{textBody.truncated && <small className="text-caption text-status-warning-fg">{tr('仅显示前 512 KB，可下载完整文件。')}</small>}{textBody.isMd ? <MarkdownContent text={textBody.text} /> : <pre className="m-0 overflow-auto rounded-card border border-border-subtle bg-rail p-3 font-code text-caption text-content">{textBody.text}</pre>}</div>

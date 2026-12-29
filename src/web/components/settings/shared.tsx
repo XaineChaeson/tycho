@@ -7,7 +7,6 @@ import { sessionStore } from '../../lib/store.ts'
 import { AlertDialog, Button, Dialog, INPUT_CLS, Lozenge, Tooltip, cn, toast } from '../ui/index.ts'
 
 export { INPUT_CLS }
-export const SELECT_CLS = INPUT_CLS
 export const TEXTAREA_CLS = 'w-full rounded-control border border-border-strong bg-input p-2.5 text-ui text-content focus-visible:outline-2 focus-visible:outline-focus'
 export const CODE_BLOCK_CLS = 'm-0 max-h-64 overflow-auto rounded-card border border-border-subtle bg-rail p-3 font-code text-caption text-content whitespace-pre-wrap break-words'
 export const looksOpaqueId = (v?: string) => Boolean(v && v.length >= 16 && /^[A-Za-z0-9_-]+$/.test(v))
@@ -20,9 +19,6 @@ export const Field = ({ label, hint, className, children }: { label: ReactNode; 
 const CALLOUT_TONE = { info: 'border-status-info-stroke bg-status-info-bg text-status-info-fg', warning: 'border-status-warning-stroke bg-status-warning-bg text-status-warning-fg', danger: 'border-status-danger-stroke bg-status-danger-bg text-status-danger-fg', success: 'border-status-success-stroke bg-status-success-bg text-status-success-fg' } as const
 export const Callout = ({ tone = 'info', className, children }: { tone?: keyof typeof CALLOUT_TONE; className?: string; children: ReactNode }) => (
   <div className={cn('flex flex-wrap items-center justify-between gap-3 rounded-card border px-3.5 py-2.5 text-ui', CALLOUT_TONE[tone], className)}>{children}</div>
-)
-export const KpiStrip = ({ items }: { items: Array<{ label: string; value: ReactNode }> }) => (
-  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{items.map((it) => <div key={it.label} className="flex flex-col gap-1 rounded-card border border-border bg-card px-3.5 py-3"><span className="text-caption text-content-secondary">{it.label}</span><span className="text-dialog font-semibold text-content tabular">{it.value}</span></div>)}</div>
 )
 
 export function SimpleTable({ headers, rows, empty, label, flush, onRowClick }: {
@@ -86,7 +82,7 @@ export function SignInDialog({ target, onClose, onDone }: { target: { node: Mach
   }, [target?.node.id, target?.driver.id, attempt])
   return (
     <Dialog open={Boolean(target)} onOpenChange={(o) => { if (!o) onClose() }} title={target ? `${tr('登录 ')}${target.driver.label}` : ''} description={target?.node.name} footer={<>
-      {phase === 'waiting' && authUrl && <a href={authUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[var(--control-md)] items-center rounded-control border border-accent bg-accent px-3 text-ui font-medium text-on-accent no-underline hover:bg-accent-hover">{tr('打开登录页面')}</a>}
+      {phase === 'waiting' && authUrl && <a href={authUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-control border border-accent bg-accent px-3 text-ui font-medium text-on-accent no-underline hover:bg-accent-hover">{tr('打开登录页面')}</a>}
       {phase === 'error' && <Button variant="primary" onClick={() => setAttempt((a) => a + 1)}><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />{tr('重试')}</Button>}
       <Button variant={phase === 'done' ? 'primary' : 'secondary'} onClick={onClose}>{phase === 'done' ? tr('完成') : tr('取消')}</Button>
     </>}>

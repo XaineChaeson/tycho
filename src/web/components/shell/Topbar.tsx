@@ -23,7 +23,7 @@ export function Topbar({ route, project, topic, sidebarCollapsed, companionOpen,
 
   const tabList = (cls: string) => route.kind === 'project' && project ? (
     <nav aria-label={project.name} className={cls}>
-      {tabs.map(([id, label]) => <button key={id} type="button" aria-current={route.tab === id ? 'page' : undefined} onClick={() => navigateProject(project.id, id === 'chat' ? topic?.id : undefined, id)} className={cn('inline-flex min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] shrink-0 items-center justify-center rounded-control px-2.5 text-ui whitespace-nowrap cursor-pointer', route.tab === id ? 'bg-selected text-accent font-semibold' : 'text-content-secondary hover:bg-hover hover:text-content')}>{label}</button>)}
+      {tabs.map(([id, label]) => <button key={id} type="button" aria-current={route.tab === id ? 'page' : undefined} onClick={() => navigateProject(project.id, id === 'chat' ? topic?.id : undefined, id)} className={cn('inline-flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] shrink-0 items-center justify-center rounded-control px-2.5 text-ui whitespace-nowrap transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer', route.tab === id ? 'bg-selected text-accent font-semibold' : 'text-content-secondary hover:bg-hover hover:text-content')}>{label}</button>)}
     </nav>
   ) : null
 
@@ -37,10 +37,10 @@ export function Topbar({ route, project, topic, sidebarCollapsed, companionOpen,
         {route.kind === 'project' && project ? (
           <>
             <Popover open={switcherOpen} onOpenChange={setSwitcherOpen} className="w-[min(92vw,320px)] p-1.5"
-              trigger={<button type="button" aria-label={tr('切换对话')} className="page-title flex min-h-[32px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 sm:flex-initial sm:max-w-[210px] xl:max-w-[320px] items-center gap-1.5 rounded-control px-2 text-ui hover:bg-hover cursor-pointer"><ProjectBadge project={project} /><span className={cn('truncate font-semibold text-content', route.tab === 'chat' ? 'max-w-[84px] sm:max-w-[100px] xl:max-w-[120px] shrink' : 'min-w-0')}>{project.name}</span>{route.tab === 'chat' && <><span className="shrink-0 text-content-tertiary">/</span><span className="min-w-0 flex-1 truncate text-left text-content-secondary">{topic ? topic.name : tr('新建对话')}</span></>}<ChevronDown className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" /></button>}>
+              trigger={<button type="button" aria-label={tr('切换对话')} className="page-title flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 sm:flex-initial sm:max-w-[210px] xl:max-w-[320px] items-center gap-1.5 rounded-control px-2 text-ui hover:bg-hover transition-[background-color] duration-[var(--duration-fast)] ease-ui cursor-pointer"><ProjectBadge project={project} /><span className={cn('truncate font-semibold text-content', route.tab === 'chat' ? 'max-w-[84px] sm:max-w-[100px] xl:max-w-[120px] shrink' : 'min-w-0')}>{project.name}</span>{route.tab === 'chat' && <><span className="shrink-0 text-content-tertiary">/</span><span className="min-w-0 flex-1 truncate text-left text-content-secondary">{topic ? topic.name : tr('新建对话')}</span></>}<ChevronDown className={cn('h-3.5 w-3.5 shrink-0 text-content-secondary transition-transform duration-[var(--duration-fast)] ease-ui', switcherOpen && 'rotate-180')} aria-hidden="true" /></button>}>
               <div className="flex flex-col gap-0.5">
                 {recent.slice(0, 5).map((t) => (
-                  <button key={t.id} type="button" onClick={() => { setSwitcherOpen(false); navigateProject(project.id, t.id, 'chat') }} className={cn('flex min-h-[32px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-2 rounded-control px-2.5 text-left text-ui cursor-pointer hover:bg-hover', topic?.id === t.id && 'bg-selected text-accent font-semibold')}>
+                  <button key={t.id} type="button" onClick={() => { setSwitcherOpen(false); navigateProject(project.id, t.id, 'chat') }} className={cn('flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-2 rounded-control px-2.5 text-left text-ui cursor-pointer hover:bg-hover', topic?.id === t.id && 'bg-selected text-accent font-semibold')}>
                     <span className="min-w-0 flex-1 truncate">{t.name}</span>{inflight.has(t.id) && <span className="h-2 w-2 shrink-0 rounded-pill bg-accent" />}
                   </button>
                 ))}
@@ -108,7 +108,7 @@ function TopicHistoryDialog({ project, currentTopicId, open, onOpenChange }: { p
           <div role="list" className="flex flex-col divide-y divide-border-subtle rounded-card border border-border-subtle">
             {list.length === 0 ? <div className="px-4 py-8 text-center text-caption text-content-secondary">{tr('暂无对话')}</div> : list.map((t) => (
               <div key={t.id} role="listitem" className="flex items-center gap-2 px-3 py-2 hover:bg-hover">
-                <button type="button" onClick={() => { onOpenChange(false); navigateProject(project.id, t.id, 'chat') }} className="min-w-0 flex-1 text-left cursor-pointer">
+                <button type="button" onClick={() => { onOpenChange(false); navigateProject(project.id, t.id, 'chat') }} className="min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 text-left cursor-pointer">
                   <div className="flex items-center gap-2"><span className="truncate font-medium text-content">{t.name}</span>{t.archived && <Lozenge tone="neutral">{tr('已归档')}</Lozenge>}</div>
                   <div className="text-caption text-content-secondary tabular">{t.driver} · {fmtDate(t.updated)}</div>
                 </button>
@@ -128,7 +128,7 @@ function TopicHistoryDialog({ project, currentTopicId, open, onOpenChange }: { p
       </Dialog>
       <Dialog open={Boolean(renameTarget)} onOpenChange={(v) => { if (!v) setRenameTarget(null) }} title={tr('重命名')} size="sm"
         footer={<><Button onClick={() => setRenameTarget(null)}>{tr('取消')}</Button><Button variant="primary" disabled={!renameVal.trim()} onClick={async () => { if (!renameTarget) return; try { await api('/api/topic', { id: renameTarget.id, name: renameVal.trim() }); setRenameTarget(null); await sessionStore.refresh() } catch (err) { errToast(err) } }}>{tr('保存')}</Button></>}>
-        <input value={renameVal} autoFocus onChange={(e) => setRenameVal(e.target.value)} className={cn(INPUT_CLS, 'w-full')} />
+        <input value={renameVal} autoFocus aria-label={tr('重命名')} onChange={(e) => setRenameVal(e.target.value)} className={cn(INPUT_CLS, 'w-full')} />
       </Dialog>
       <AlertDialog open={Boolean(delTarget)} onOpenChange={(v) => { if (!v) setDelTarget(null) }} title={tr('确认永久删除对话')}
         description={delTarget?.cascadeIm ? tr('该对话仍关联外部聊天绑定或事件来源，确认一并解除并永久删除？') : delTarget ? tr('确定永久删除对话「{0}」？该对话的历史消息、回执与本地线程绑定将被永久移除，不会删除本地代码目录。', delTarget.topic.name) : ''}

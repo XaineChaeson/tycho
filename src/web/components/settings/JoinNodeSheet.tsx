@@ -245,7 +245,7 @@ export function JoinNodeSheet({
                 </span>
               </Lozenge>
               <Button size="sm" disabled={issuing} onClick={() => void issueFreshCode(nodeName)}>
-                <RefreshCw className={cn('h-3.5 w-3.5', issuing && 'animate-spin')} aria-hidden="true" />
+                <RefreshCw className={cn('h-3.5 w-3.5', issuing && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
                 <span>{tr('重新生成')}</span>
               </Button>
             </div>

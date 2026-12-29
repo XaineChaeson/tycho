@@ -16,8 +16,8 @@ import {
 } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
-  Button, Checkbox, Lozenge, PageHeader, Select, SettingRow, SettingsGroup, StatusDot, Switch,
-  TypedDeleteDialog, cn, toast, type SelectOption,
+  Button, Checkbox, FolderPickerField, Lozenge, PageHeader, Select, SettingRow, SettingsGroup,
+  StatusDot, Switch, TypedDeleteDialog, cn, toast, type SelectOption,
 } from '../ui/index.ts'
 import {
   Callout, DriverAuthControl, Field, INPUT_CLS, SecretDialog, SignInDialog, SimpleTable,
@@ -220,11 +220,6 @@ export function ProjectSettings({
     })),
   ], [eligibleList, tr])
 
-  const cwdOptions = useMemo<SelectOption[]>(() => [
-    { value: '', label: tr('使用机器默认目录') },
-    ...(activeNode?.folders ?? []).map((f) => ({ value: f, label: f, mono: true })),
-  ], [activeNode?.folders, tr])
-
   const driverOptions = useMemo<SelectOption[]>(() => [
     { value: '', label: tr('使用机器默认工具') },
     ...(activeNode?.drivers ?? []).map((dr) => ({
@@ -377,12 +372,13 @@ export function ProjectSettings({
                       />
                     </SelectField>
                     <SelectField label={tr('对话工作目录')}>
-                      <Select
-                        ariaLabel={tr('对话工作目录')}
-                        disabled={!activeNode}
+                      <FolderPickerField
+                        node={activeNode}
                         value={d.cwd}
-                        onValueChange={(cwd) => patch({ cwd })}
-                        options={cwdOptions}
+                        onChange={(cwd) => patch({ cwd })}
+                        ariaLabel={tr('对话工作目录')}
+                        emptyOptionLabel={tr('使用机器默认目录')}
+                        disabled={!activeNode}
                       />
                     </SelectField>
                     <SelectField label={tr('Harness 与账号')}>

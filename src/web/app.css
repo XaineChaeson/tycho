@@ -31,24 +31,17 @@
   --color-status-warning-bg: var(--status-warning-bg); --color-status-warning-fg: var(--status-warning-fg); --color-status-warning-stroke: var(--status-warning-stroke);
   --color-status-danger-bg: var(--status-danger-bg); --color-status-danger-hover: var(--status-danger-hover-bg); --color-status-danger-fg: var(--status-danger-fg); --color-status-danger-stroke: var(--status-danger-stroke);
 
-  /* Diff, Chart Series & Status Dots */
-  --color-diff-add-bg: var(--diff-add-bg); --color-diff-add-fg: var(--diff-add-fg); --color-diff-add-line: var(--diff-add-line);
-  --color-diff-add: var(--diff-add-bg); --color-diff-add-word: var(--diff-add-line);
-  --color-diff-del-bg: var(--diff-del-bg); --color-diff-del-fg: var(--diff-del-fg); --color-diff-del-line: var(--diff-del-line);
-  --color-diff-del: var(--diff-del-bg); --color-diff-del-word: var(--diff-del-line);
-  --color-diff-hunk-bg: var(--diff-hunk-bg); --color-diff-hunk-fg: var(--diff-hunk-fg); --color-diff-hunk-line: var(--diff-hunk-line);
-  --color-diff-hunk: var(--diff-hunk-bg);
+  /* Chart Series & Status Dots */
   --color-chart-1: var(--chart-1); --color-chart-2: var(--chart-2); --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4); --color-chart-5: var(--chart-5); --color-chart-grid: var(--chart-grid);
+  --color-chart-4: var(--chart-4); --color-chart-5: var(--chart-5);
   --color-dot-ok: var(--dot-ok); --color-dot-warn: var(--dot-warn); --color-dot-danger: var(--dot-danger);
   --color-dot-info: var(--dot-info); --color-dot-muted: var(--dot-muted);
-  --color-dot-online: var(--dot-ok); --color-dot-warning: var(--dot-warn); --color-dot-offline: var(--dot-muted);
 
   /* Fluent 2 Radii, Typography, Elevation & Motion */
   --radius-chip: var(--radius-xs); --radius-lozenge: var(--radius-sm); --radius-control: var(--radius-md);
   --radius-card: var(--radius-lg); --radius-panel: var(--radius-xl);
   --radius-2xl: var(--radius-2xl); --radius-pill: var(--radius-full);
-  --font-ui: var(--font-sans); --font-code: var(--font-mono); --font-formula: var(--font-math);
+  --font-code: var(--font-mono);
   --text-micro: var(--text-2xs); --text-caption: var(--text-xs); --text-ui: var(--text-sm);
   --text-prose: var(--text-read); --text-subtitle: var(--text-base); --text-dialog: var(--text-lg); --text-page: var(--text-xl);
   --shadow-control: var(--shadow-sm); --shadow-popover: var(--shadow-md); --shadow-modal: var(--shadow-lg); --shadow-ring: var(--shadow-focus);
@@ -79,7 +72,6 @@
   button:disabled { cursor: not-allowed; }
   img { display: block; max-width: 100%; }
   a, summary { touch-action: manipulation; }
-  select option { background-color: var(--surface-overlay); color: var(--ink-primary); }
   input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); flex: none; cursor: pointer; }
   input::placeholder, textarea::placeholder { color: var(--ink-secondary); opacity: 1; }
   pre, code, kbd { font-family: var(--font-mono); }
@@ -114,6 +106,7 @@
   .markdown h1, .markdown h2, .markdown h3, .markdown h4 {
     margin: 1.35em 0 0.5em;
     letter-spacing: var(--tracking-tight);
+    scroll-margin-top: var(--space-lg);
   }
   .markdown h1 { font-size: 1.32em; }
   .markdown h2 { font-size: 1.16em; }

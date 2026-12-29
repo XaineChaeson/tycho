@@ -1,11 +1,11 @@
 export {
-  Button, EmptyState, ErrorState, INPUT_CLS, IdChip, KpiStrip, LoadingState, Lozenge, MetricTile,
+  Button, EmptyState, ErrorState, INPUT_CLS, IdChip, KpiStrip, LoadingState, Lozenge,
   PageHeader, SettingRow, SettingsGroup, Skeleton, SkeletonCard, SkeletonTable, Switch, Tabs,
   Tooltip, cn,
   type MetricTileProps, type SettingRowProps, type SettingsGroupProps, type StatusTone,
 } from './primitives.tsx'
 export {
-  Checkbox, Collapsible, MeterBar, RadioCardGroup, ScrollArea, SegmentedControl, Separator,
+  Checkbox, Collapsible, MeterBar, RadioCardGroup, ScrollArea, SegmentedControl,
   StatusDot,
   type CheckboxProps, type CollapsibleProps, type MeterBarProps, type MeterBarTone,
   type RadioCardGroupProps, type RadioCardOption, type SegmentedControlProps,
@@ -18,3 +18,5 @@ export { AlertDialog, Dialog, Sheet } from './overlays.tsx'
 export { Menu, MenuItem, MenuSeparator, MenuSubmenu, type MenuItemProps, type MenuProps, type MenuSubmenuProps } from './Menu.tsx'
 export { ToastProvider, toast } from './Toast.tsx'
 export { TypedDeleteDialog } from './TypedDeleteDialog.tsx'
+export { FolderBrowserDialog, type FolderBrowserDialogProps } from './FolderBrowserDialog.tsx'
+export { FolderPickerField, type FolderPickerFieldProps } from './FolderPickerField.tsx'

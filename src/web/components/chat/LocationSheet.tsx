@@ -5,7 +5,7 @@ import { api } from '../../lib/api.ts'
 import { matchDriver } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateSettings } from '../../lib/router.ts'
-import { Button, INPUT_CLS, Lozenge, Select, Sheet, cn } from '../ui/index.ts'
+import { Button, FolderPickerField, INPUT_CLS, Lozenge, Select, Sheet, cn } from '../ui/index.ts'
 
 export type LocationDraft = { node: string; driver: string; cwd: string }
 export type PriorHint = { ref?: string; node?: string; cwd?: string; driver?: string }
@@ -205,12 +205,11 @@ export function LocationSheet({
 
           <div className="flex flex-col gap-1">
             <span className="text-caption font-medium text-content-secondary">{tr('工作目录')}</span>
-            <Select
-              ariaLabel={tr('工作目录')}
+            <FolderPickerField
+              node={machine}
               value={cwd}
-              disabled={!machine?.folders.length}
-              options={(machine?.folders ?? []).map((f) => ({ value: f, label: f, mono: true }))}
-              onValueChange={setCwd}
+              onChange={setCwd}
+              ariaLabel={tr('工作目录')}
             />
           </div>
 
@@ -242,7 +241,7 @@ export function LocationSheet({
           </div>
 
           {warnText && (
-            <p className="m-0 rounded-control bg-status-warning-bg px-3 py-2 text-caption text-status-warning-fg">{warnText}</p>
+            <p className="m-0 rounded-control border border-status-warning-stroke bg-status-warning-bg px-3 py-2 text-caption text-status-warning-fg">{warnText}</p>
           )}
 
           {threads.length > 0 && (
@@ -275,7 +274,7 @@ export function LocationSheet({
             <div className="flex flex-col gap-1.5 rounded-card border border-border bg-card p-3">
               <div className="flex items-center justify-between gap-2">
                 <b className="truncate text-ui">{preview.title || preview.id}</b>
-                <Lozenge tone={preview.active ? 'info' : 'neutral'}>
+                <Lozenge tone={preview.active ? 'info' : 'neutral'} className="tabular">
                   {preview.active ? tr('运行中') : tr('空闲')} · {tr('{0} 轮', preview.totalTurns ?? preview.turns.length)}
                 </Lozenge>
               </div>

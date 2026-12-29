@@ -93,7 +93,13 @@ export function PermissionPopover({
             <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
           <span className="truncate">{triggerLabel}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+          <ChevronDown
+            className={cn(
+              'h-3 w-3 shrink-0 text-content-tertiary transition-transform duration-[var(--duration-fast)] ease-ui',
+              open && 'rotate-180',
+            )}
+            aria-hidden="true"
+          />
         </Button>
       }
     >
@@ -125,7 +131,7 @@ export function PermissionPopover({
                     aria-checked={cur === undefined}
                     onClick={() => pick(c, undefined)}
                     className={cn(
-                      'flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer hover:bg-hover',
+                      'flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer hover:bg-hover',
                       cur === undefined && 'bg-selected text-accent font-medium',
                     )}
                   >
@@ -151,7 +157,7 @@ export function PermissionPopover({
                         aria-checked={active}
                         onClick={() => pick(c, opt.id)}
                         className={cn(
-                          'flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer hover:bg-hover',
+                          'flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer hover:bg-hover',
                           active &&
                             (opt.risky || isTurboOpt
                               ? 'bg-status-warning-bg text-status-warning-fg font-medium'
@@ -183,7 +189,7 @@ export function PermissionPopover({
                 </div>
 
                 {(c.sticky || c.warning) && (
-                  <p className="m-0 rounded-control bg-status-warning-bg px-2.5 py-1.5 text-caption text-status-warning-fg">
+                  <p className="m-0 rounded-control border border-status-warning-stroke bg-status-warning-bg px-2.5 py-1.5 text-caption text-status-warning-fg">
                     {c.warning || tr('此选项可能会被原生端持久化保存。')}
                   </p>
                 )}

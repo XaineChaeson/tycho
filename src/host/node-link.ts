@@ -348,8 +348,13 @@ export class NodeLinkServer {
         if (msg.type === 'result') {
           const call = this.hub.probe.get(msg.id)
           if (call?.node === nodeId) {
-            if (msg.error) call.reject(new Fault(msg.error))
-            else call.resolve(msg.value)
+            if (msg.error) {
+              const status = typeof msg.status === 'number' && msg.status >= 400 && msg.status < 600 ? msg.status : 400
+              const code = typeof msg.code === 'string' && msg.code ? msg.code : undefined
+              call.reject(new Fault(msg.error, status, code))
+            } else {
+              call.resolve(msg.value)
+            }
           }
         }
         if (msg.type === 'accepted') {

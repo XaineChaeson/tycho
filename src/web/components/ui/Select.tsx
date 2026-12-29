@@ -156,20 +156,22 @@ export function Select<T extends string = string>({
         </BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
-        <BaseSelect.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[60] outline-none">
+        <BaseSelect.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[var(--z-select)] outline-none">
           <BaseSelect.Popup
             className={cn(
-              'min-w-[var(--anchor-width)] max-w-[min(92vw,380px)] overflow-hidden rounded-panel border border-border bg-panel text-content shadow-popover outline-none',
-              'transition-[opacity,transform] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0',
+              'min-w-[var(--anchor-width)] max-w-[min(92vw,380px)] overflow-hidden rounded-panel border border-border bg-panel text-content shadow-popover outline-none origin-[var(--transform-origin)]',
+              'transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0',
+              'data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[ending-style]:ease-exit',
+              'motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100',
             )}
           >
             {isSearchable && (
-              <div className="flex items-center gap-2 border-b border-border-subtle bg-rail/60 px-2.5 py-1.5">
+              <div className="flex items-center gap-2 border-b border-border-subtle bg-rail/60 px-2.5 py-1.5 focus-within:border-accent focus-within:shadow-ring">
                 <Search className="h-3.5 w-3.5 shrink-0 text-content-tertiary" aria-hidden="true" />
                 <BaseSelect.Input
                   placeholder={searchPlaceholder || tr('筛选选项…')}
                   aria-label={searchPlaceholder || tr('筛选选项…')}
-                  className="min-h-[26px] w-full border-0 bg-transparent text-caption text-content outline-none focus-visible:outline-none"
+                  className="min-h-[var(--control-sm)] w-full border-0 bg-transparent text-caption text-content outline-none focus-visible:outline-none"
                 />
               </div>
             )}

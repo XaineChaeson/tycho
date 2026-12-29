@@ -9,8 +9,8 @@ import { api, type ApiError } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
-  Button, CodeSnippet, Dialog, LoadingState, Lozenge, RadioCardGroup, SettingRow, SettingsGroup,
-  Sheet, StatusDot, Tooltip, cn, toast, type RadioCardOption,
+  Button, CodeSnippet, Dialog, FolderBrowserDialog, LoadingState, Lozenge, RadioCardGroup,
+  SettingRow, SettingsGroup, Sheet, StatusDot, Tooltip, cn, toast, type RadioCardOption,
 } from '../ui/index.ts'
 import {
   Callout, DriverAuthControl, Field, INPUT_CLS, SignInDialog, bytes, loginStateText, useConfirm,
@@ -130,6 +130,7 @@ export function NodeSheet({
 
   const [newFolderPath, setNewFolderPath] = useState('')
   const [addingFolder, setAddingFolder] = useState(false)
+  const [registerBrowserOpen, setRegisterBrowserOpen] = useState(false)
   const [folderMutBusy, setFolderMutBusy] = useState(false)
   const [folderOpErr, setFolderOpErr] = useState<string | null>(null)
   const [updatingNode, setUpdatingNode] = useState(false)
@@ -138,7 +139,7 @@ export function NodeSheet({
 
   useEffect(() => {
     setBrowsePath(null); setDirData(null); setDirErr(null); setSheetErr(null)
-    setNewFolderPath(''); setFolderOpErr(null); setUpdateReceipt(null); setUpdateErr(null)
+    setNewFolderPath(''); setRegisterBrowserOpen(false); setFolderOpErr(null); setUpdateReceipt(null); setUpdateErr(null)
   }, [node?.id])
 
   useEffect(() => { if (node && !node.buildOutdated) setUpdateErr(null) }, [node?.buildOutdated])
@@ -348,7 +349,7 @@ export function NodeSheet({
           node && (
             <>
               <Button size="sm" disabled={!node.online || probing} onClick={() => void reprobe()}>
-                <RefreshCw className={cn('h-3.5 w-3.5', probing && 'animate-spin')} aria-hidden="true" />
+                <RefreshCw className={cn('h-3.5 w-3.5', probing && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
                 <span>{tr('重新探测')}</span>
               </Button>
               <Button variant="primary" size="sm" onClick={onClose}>
@@ -375,11 +376,11 @@ export function NodeSheet({
                     {`${node.version || '—'} · ${node.buildId ? node.buildId.slice(0, 8) : tr('旧版')}`}
                   </code>
                 }
-                description={hostBuild?.buildId ? `${tr('主控版本')}: ${hostBuild.version} · ${hostBuild.buildId.slice(0, 8)}` : undefined}
+                description={hostBuild?.buildId ? <span className="tabular">{`${tr('主控版本')}: ${hostBuild.version} · ${hostBuild.buildId.slice(0, 8)}`}</span> : undefined}
               >
                 {node.online && node.buildOutdated && node.canSelfUpdate && (
                   <Button size="sm" variant="primary" disabled={updatingNode} onClick={() => void syncNodeBuild()}>
-                    {updatingNode ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {updatingNode ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
                     <span>{updatingNode ? tr('正在同步并重启…') : tr('同步至主控版本')}</span>
                   </Button>
                 )}
@@ -411,7 +412,7 @@ export function NodeSheet({
             <SettingsGroup
               icon={<ShieldCheck className="h-4 w-4" />}
               title={tr('跨机操作与用户指纹')}
-              description={paired?.verifiedAt ? tr('核验于 {0}', fmtDate(paired.verifiedAt)) : tr('尚未核验')}
+              description={paired?.verifiedAt ? <span className="tabular">{tr('核验于 {0}', fmtDate(paired.verifiedAt))}</span> : tr('尚未核验')}
               badge={
                 <Lozenge tone={!paired ? 'neutral' : matched ? 'success' : 'warning'}>
                   {!paired ? tr('尚未核验') : matched ? tr('已核验') : tr('指纹已变化')}
@@ -474,7 +475,20 @@ export function NodeSheet({
               )}
             </SettingsGroup>
 
-            <SettingsGroup icon={<FolderGit2 className="h-4 w-4" />} title={tr('工作目录')}>
+            <SettingsGroup
+              icon={<FolderGit2 className="h-4 w-4" />}
+              title={tr('工作目录')}
+              actions={
+                <Tooltip content={node.online ? tr('浏览或登记远程目录') : tr('执行机上线后可浏览远程目录')}>
+                  <span className="inline-flex">
+                    <Button size="sm" disabled={!node.online} onClick={() => setRegisterBrowserOpen(true)}>
+                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{tr('浏览并添加')}</span>
+                    </Button>
+                  </span>
+                </Tooltip>
+              }
+            >
               {node.folders.length === 0 ? (
                 <div className="px-4 py-3.5 text-caption text-content-secondary">
                   {tr('这台机器没有登记工作目录。')}
@@ -497,7 +511,7 @@ export function NodeSheet({
                     <SettingRow
                       key={fp}
                       label={<code translate="no" className="font-code text-caption text-content break-all">{fp}</code>}
-                      badge={refs.length > 0 ? <Lozenge tone="neutral">{tr('{0} 个项目使用', refs.length)}</Lozenge> : undefined}
+                      badge={refs.length > 0 ? <Lozenge tone="neutral" className="tabular">{tr('{0} 个项目使用', refs.length)}</Lozenge> : undefined}
                     >
                       <Button size="sm" disabled={!node.online} onClick={() => void loadDir(node, fp)}>
                         <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -549,7 +563,7 @@ export function NodeSheet({
                     disabled={!node.online || addingFolder || !newFolderPath.trim()}
                   >
                     {addingFolder ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     ) : (
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
@@ -595,7 +609,7 @@ export function NodeSheet({
                             disabled={isLast}
                             onClick={() => void loadDir(node, crumb.path)}
                             className={cn(
-                              'rounded-chip px-1 py-0.5 text-left break-all',
+                              'inline-flex items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] rounded-chip px-1 py-0.5 text-left break-all',
                               isLast
                                 ? 'font-medium text-content cursor-default'
                                 : 'text-content-secondary hover:bg-hover hover:text-content cursor-pointer',
@@ -646,7 +660,7 @@ export function NodeSheet({
                               size="icon"
                               variant="ghost"
                               aria-label={tr('重命名目录')}
-                              className="opacity-70 group-hover:opacity-100 focus-visible:opacity-100"
+                              className="text-content-tertiary hover:text-content"
                               onClick={() => {
                                 setFolderErr(null)
                                 setFolderName(name)
@@ -732,6 +746,17 @@ export function NodeSheet({
           />
         </Field>
       </Dialog>
+
+      {node && (
+        <FolderBrowserDialog
+          open={registerBrowserOpen}
+          onOpenChange={setRegisterBrowserOpen}
+          node={node}
+          initialPath={node.folders[0]}
+          mode="register-only"
+          onSelectFolder={() => { onUpdated() }}
+        />
+      )}
 
       {confirmDialog}
     </>

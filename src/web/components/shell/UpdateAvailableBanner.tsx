@@ -16,7 +16,7 @@ export function UpdateAvailableBanner() {
       aria-atomic="true"
       data-testid="web-update-banner"
       data-host-build={session.hostWebBuildId || undefined}
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-info-stroke bg-status-info-bg px-4 py-2 text-caption text-status-info-fg"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-info-stroke bg-status-info-bg px-4 py-2 text-caption text-status-info-fg transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter starting:-translate-y-2 starting:opacity-0 motion-reduce:starting:translate-y-0"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 font-medium">
         <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

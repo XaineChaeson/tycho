@@ -2,7 +2,7 @@ import { useDroppable } from '@dnd-kit/react'
 import { useSortable } from '@dnd-kit/react/sortable'
 import { SortableKeyboardPlugin, type SortableTransition } from '@dnd-kit/dom/sortable'
 import {
-  Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Ellipsis,
+  Archive, ArrowDown, ArrowUp, Check, ChevronRight, Ellipsis,
   Folder, FolderInput, FolderX, GripVertical, Pin, PinOff, Plus, Settings, SquarePen,
 } from 'lucide-react'
 import { createContext, useContext, type ReactNode } from 'react'
@@ -25,11 +25,11 @@ const HANDLE_CLS =
 const MENU_CLS =
   'inline-flex h-6 w-6 [@media(pointer:coarse)]:h-[var(--control-touch)] [@media(pointer:coarse)]:w-[var(--control-touch)] ' +
   'shrink-0 items-center justify-center rounded-control text-content-secondary opacity-0 transition-opacity ' +
-  'duration-[var(--duration-fast)] focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100 hover:bg-active hover:text-content cursor-pointer'
+  'duration-[var(--duration-fast)] focus-visible:opacity-100 data-[popup-open]:opacity-100 [@media(pointer:coarse)]:opacity-100 hover:bg-active hover:text-content cursor-pointer'
 const ROW_HIT_CLS =
-  'flex min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 items-center gap-2 text-left cursor-pointer'
+  'flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 items-center gap-2 text-left cursor-pointer'
 const OVERLAY_CLS =
-  'flex min-h-[32px] items-center gap-2 rounded-control border border-accent-stroke bg-panel px-2.5 py-1 ' +
+  'flex min-h-[var(--control-md)] items-center gap-2 rounded-control border border-accent-stroke bg-panel px-2.5 py-1 ' +
   'text-ui text-content shadow-popover cursor-grabbing scale-[1.02] motion-reduce:scale-100'
 const CHEVRON_CLS =
   'inline-flex h-5 w-5 [@media(pointer:coarse)]:h-[var(--control-touch)] [@media(pointer:coarse)]:w-[var(--control-touch)] ' +
@@ -106,7 +106,7 @@ export function ProjectsHeaderBar({
     data: { kind: 'pinned-zone' } satisfies DragTargetData,
   })
   return (
-    <div className="flex h-[42px] shrink-0 items-center border-t border-border-subtle px-2 py-1">
+    <div className="flex h-10 shrink-0 items-center border-t border-border-subtle px-2 py-1">
       {showPinZone ? (
         <div
           ref={ref}
@@ -320,13 +320,15 @@ export function SortableGroupSection(props: {
           onClick={() => {
             if (!ctx.isClickBlocked()) ctx.onToggleFold(foldKey)
           }}
-          className="flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 items-center gap-1.5 px-1 text-left cursor-pointer"
+          className="flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] min-w-0 flex-1 items-center gap-1.5 px-1 text-left cursor-pointer"
         >
-          {isOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          )}
+          <ChevronRight
+            className={cn(
+              'h-3.5 w-3.5 shrink-0 transition-transform duration-[var(--duration-fast)] ease-ui',
+              isOpen && 'rotate-90',
+            )}
+            aria-hidden="true"
+          />
           <span className="truncate">{groupKey || tr('未分类')}</span>
           <small className="ml-auto text-caption font-normal text-content-secondary tabular">{itemIds.length}</small>
         </button>
@@ -471,7 +473,13 @@ export function ProjectRowItem({
             onClick={() => ctx.onToggleFold(p.id)}
             className={CHEVRON_CLS}
           >
-            {expanded ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+            <ChevronRight
+              className={cn(
+                'h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ease-ui',
+                expanded && 'rotate-90',
+              )}
+              aria-hidden="true"
+            />
           </button>
         )}
 

@@ -242,7 +242,7 @@ export function AccountAddSheet({
     selectedDriver?.canSignIn === false ? (
       <>
         <Button size="sm" disabled={!selectedMachine || reprobing} onClick={() => void runReprobe()}>
-          <RefreshCw className={cn('h-3.5 w-3.5', reprobing && 'animate-spin')} aria-hidden="true" />
+          <RefreshCw className={cn('h-3.5 w-3.5', reprobing && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
           <span>{tr('重新探测')}</span>
         </Button>
         <Button size="sm" variant="primary" onClick={() => onOpenChange(false)}>{tr('关闭')}</Button>
@@ -266,7 +266,7 @@ export function AccountAddSheet({
   ) : (
     <>
       <Button size="sm" className="mr-auto" disabled={testing || (!editingManaged && !apiKey.trim())} onClick={() => void runTest()}>
-        {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
+        {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
         <span>{tr('测试连通性')}</span>
       </Button>
       <Button size="sm" disabled={saving} onClick={() => onOpenChange(false)}>{tr('取消')}</Button>
@@ -503,7 +503,7 @@ export function RotateManagedKeyDialog({ account, onClose }: { account: ManagedA
       footer={
         <>
           <Button size="sm" className="mr-auto" disabled={testing || !nextKey.trim()} onClick={() => void testNewKey()}>
-            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
+            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
             <span>{tr('测试新密钥')}</span>
           </Button>
           <Button size="sm" disabled={saving} onClick={onClose}>{tr('取消')}</Button>

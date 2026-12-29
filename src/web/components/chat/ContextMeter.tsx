@@ -109,7 +109,7 @@ export function ContextMeter({
         />
         <BaseTooltip.Portal>
           <BaseTooltip.Positioner side="top" align="end" sideOffset={8} className="z-[var(--z-popover)]">
-            <BaseTooltip.Popup className="w-[268px] rounded-panel border border-border bg-panel p-3 text-caption text-content shadow-popover outline-none">
+            <BaseTooltip.Popup className="w-[272px] rounded-panel border border-border bg-panel p-3 text-caption text-content shadow-popover outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[ending-style]:ease-exit motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100">
               <div className="flex flex-col gap-2.5">
                 {hasWindow && (
                   <>

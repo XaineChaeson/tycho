@@ -228,7 +228,7 @@ export function CommandPopover({
         <BasePopover.Positioner anchor={anchorRef} side="top" align="start" sideOffset={8} className="z-[var(--z-popover)] outline-none">
           <BasePopover.Popup
             initialFocus={false} finalFocus={false}
-            className="w-[min(92vw,460px)] overflow-hidden rounded-panel border border-border bg-panel text-content shadow-popover outline-none transition-[opacity,transform] duration-[var(--duration-fast)] ease-enter data-[starting-style]:translate-y-1 data-[starting-style]:opacity-0"
+            className="w-[min(92vw,460px)] overflow-hidden rounded-panel border border-border bg-panel text-content shadow-popover outline-none origin-[var(--transform-origin)] transition-[opacity,translate] duration-[var(--duration-fast)] ease-enter data-[starting-style]:translate-y-1 data-[starting-style]:opacity-0 data-[ending-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:ease-exit motion-reduce:data-[starting-style]:translate-y-0 motion-reduce:data-[ending-style]:translate-y-0"
           >
             <div className="flex items-center justify-between gap-2 border-b border-border-subtle bg-rail px-3 py-1.5">
               <div className="flex min-w-0 items-center gap-1.5 text-caption font-medium text-content">

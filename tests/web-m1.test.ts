@@ -236,7 +236,9 @@ test(
     await p.getByRole('button', { name: /^测试适配器 · 标准模型/ }).click()
     await p.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '默认重置', exact: true }).click()
     await p.keyboard.press('Escape')
-    await p.waitForFunction(() => true)
+    for (let i = 0; i < 100 && host.store.needTopic(topic.id).settings.effort !== ''; i++) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
     assert.equal(host.store.needTopic(topic.id).settings.effort, '')
 
     // === 2. Native thread list, preview & in-place rebind ===

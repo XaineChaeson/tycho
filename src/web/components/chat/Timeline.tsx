@@ -463,7 +463,7 @@ export function Timeline({
                           <div
                             data-testid="user-quote-excerpt"
                             className={cn(
-                              'line-clamp-3 whitespace-pre-wrap break-words rounded-control border-l-2 border-accent/70 bg-canvas/55 px-2.5 py-1.5 text-caption text-content-secondary',
+                              'line-clamp-3 whitespace-pre-wrap break-words rounded-control border border-border bg-canvas/65 px-2.5 py-1.5 text-caption text-content-secondary',
                               quoted.bodyText && 'mb-2',
                             )}
                           >
@@ -617,7 +617,7 @@ export function Timeline({
           data-testid="selection-toolbar"
           style={{ left: `${selMenu.x}px`, top: `${selMenu.y}px` }}
           onMouseDown={(e) => e.preventDefault()}
-          className="absolute z-[var(--z-popover)] flex -translate-x-1/2 items-center gap-0.5 rounded-pill border border-border bg-panel p-1 shadow-popover"
+          className="absolute z-[var(--z-popover)] flex -translate-x-1/2 items-center gap-0.5 rounded-pill border border-border bg-panel p-1 shadow-popover transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter starting:scale-95 starting:opacity-0 motion-reduce:starting:scale-100"
         >
           <Button size="sm" variant="ghost" className="rounded-pill px-2.5" onClick={() => pickSelection('quote')}>
             <Quote className="h-3.5 w-3.5" aria-hidden="true" />
@@ -632,18 +632,24 @@ export function Timeline({
         </div>
       )}
 
-      {showDown && (
-        <button
-          type="button"
-          aria-label={tr('跳到最新消息')}
-          title={tr('跳到最新消息')}
-          onClick={scrollToLatest}
-          className="absolute left-1/2 bottom-3 z-[var(--z-sticky)] inline-flex min-h-[32px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] -translate-x-1/2 items-center gap-1.5 rounded-pill border border-border bg-panel px-3 py-1 text-caption font-medium text-content shadow-popover hover:bg-hover transition-[opacity,transform,background-color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
-        >
-          <ArrowDown className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-          <span>{tr('回到最新')}</span>
-        </button>
-      )}
+      <button
+        type="button"
+        data-visible={showDown ? 'true' : undefined}
+        aria-hidden={!showDown}
+        tabIndex={showDown ? 0 : -1}
+        aria-label={tr('跳到最新消息')}
+        title={tr('跳到最新消息')}
+        onClick={scrollToLatest}
+        className={cn(
+          'absolute left-1/2 bottom-3 z-[var(--z-sticky)] inline-flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] -translate-x-1/2 items-center gap-1.5 rounded-pill border border-border bg-panel px-3 py-1 text-caption font-medium text-content shadow-popover hover:bg-hover transition-[opacity,translate,background-color] cursor-pointer',
+          showDown
+            ? 'opacity-100 translate-y-0 duration-[var(--duration-normal)] ease-enter'
+            : 'pointer-events-none opacity-0 translate-y-2 motion-reduce:translate-y-0 duration-[var(--duration-fast)] ease-exit',
+        )}
+      >
+        <ArrowDown className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+        <span>{tr('回到最新')}</span>
+      </button>
 
       <AttachmentLightbox
         files={lightbox?.files ?? []}

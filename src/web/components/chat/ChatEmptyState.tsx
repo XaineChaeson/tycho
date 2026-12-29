@@ -19,7 +19,7 @@ export type ChatEmptyStateProps = {
 }
 
 const CHIP_CLS =
-  'inline-flex min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control border border-border-subtle bg-rail/70 px-2.5 py-1 text-caption text-content-secondary hover:border-border hover:bg-hover hover:text-content transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer'
+  'inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control border border-border-subtle bg-rail/70 px-2.5 py-1 text-caption text-content-secondary hover:border-border hover:bg-hover hover:text-content transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer'
 
 const KBD_CLS =
   'rounded-chip border border-border-subtle bg-canvas px-1.5 py-px font-code text-micro font-medium text-content'
@@ -69,7 +69,7 @@ export function ChatEmptyState({
           <button
             type="button"
             onClick={onOpenLocation}
-            className="inline-flex max-w-full min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control px-2.5 py-1 text-caption text-content-tertiary hover:bg-hover hover:text-content-secondary transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+            className="inline-flex max-w-full min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control px-2.5 py-1 text-caption text-content-tertiary hover:bg-hover hover:text-content-secondary transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
           >
             <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{envLabel}</span>

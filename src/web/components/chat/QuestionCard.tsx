@@ -1,9 +1,10 @@
+import { Radio as BaseRadio, RadioGroup as BaseRadioGroup } from '@base-ui/react'
 import { CircleHelp } from 'lucide-react'
 import { useState } from 'react'
 import type { Entry } from '../../../contracts/api.ts'
 import { api, type ApiError } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
-import { Button, Collapsible, INPUT_CLS, Select } from '../ui/index.ts'
+import { Button, Checkbox, Collapsible, INPUT_CLS, Select } from '../ui/index.ts'
 
 type Prompt = {
   id?: string
@@ -109,35 +110,53 @@ export function QuestionCard({ entry, onResolved }: { entry: Entry; onResolved?:
       {questions.map((q) => {
         const key = q.id || q.question
         const cur = selected[key] ?? []
+        const opts = q.options ?? []
         return (
           <div key={key} role="group" aria-label={q.question || q.header || key} className="flex flex-col gap-1.5">
             <div className="font-medium text-content">{q.question || q.header || key}</div>
-            {(q.options ?? []).map((o) => (
-              <label key={o.label} className="flex items-start gap-2 rounded-control px-2 py-1 hover:bg-hover cursor-pointer">
-                <input
-                  type={q.multiSelect ? 'checkbox' : 'radio'}
-                  name={key}
-                  checked={cur.includes(o.label)}
-                  onChange={(e) => {
-                    if (!q.multiSelect) {
-                      setSelected((p) => ({ ...p, [key]: [o.label] }))
-                      setCustomText((p) => ({ ...p, [key]: '' }))
-                    } else {
-                      setSelected((p) => ({
+            {opts.length > 0 && (
+              q.multiSelect ? (
+                <div className="flex flex-col gap-1">
+                  {opts.map((o) => (
+                    <Checkbox
+                      key={o.label}
+                      checked={cur.includes(o.label)}
+                      label={o.label}
+                      description={o.description}
+                      className="w-full rounded-control px-2 py-1 hover:bg-hover"
+                      onCheckedChange={(checked) => setSelected((p) => ({
                         ...p,
-                        [key]: e.target.checked
-                          ? [...(p[key] ?? []), o.label]
-                          : (p[key] ?? []).filter((x) => x !== o.label),
-                      }))
-                    }
+                        [key]: checked ? [...(p[key] ?? []), o.label] : (p[key] ?? []).filter((x) => x !== o.label),
+                      }))}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <BaseRadioGroup
+                  aria-label={q.question || q.header || key}
+                  value={cur[0] ?? ''}
+                  onValueChange={(val) => {
+                    setSelected((p) => ({ ...p, [key]: [String(val)] }))
+                    setCustomText((p) => ({ ...p, [key]: '' }))
                   }}
-                />
-                <span className="flex flex-col">
-                  <span>{o.label}</span>
-                  {o.description && <small className="text-caption text-content-secondary">{o.description}</small>}
-                </span>
-              </label>
-            ))}
+                  className="flex flex-col gap-1"
+                >
+                  {opts.map((o) => (
+                    <label key={o.label} className="flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start gap-2 rounded-control px-2 py-1 text-ui select-none hover:bg-hover cursor-pointer">
+                      <BaseRadio.Root value={o.label} className="group/radio mt-0.5 inline-flex shrink-0 items-center justify-center rounded-pill [@media(pointer:coarse)]:-m-2.5 [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] cursor-pointer">
+                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border border-border-strong bg-input transition-[border-color,background-color] duration-[var(--duration-fast)] ease-ui group-data-[checked]/radio:border-accent group-data-[checked]/radio:bg-accent">
+                          <BaseRadio.Indicator className="h-1.5 w-1.5 rounded-pill bg-on-accent" />
+                        </span>
+                      </BaseRadio.Root>
+                      <span className="flex min-w-0 flex-col text-left">
+                        <span className="text-ui text-content">{o.label}</span>
+                        {o.description && <span className="text-caption text-content-secondary">{o.description}</span>}
+                      </span>
+                    </label>
+                  ))}
+                </BaseRadioGroup>
+              )
+            )}
             <input
               type={q.isSecret ? 'password' : 'text'}
               autoComplete={q.isSecret ? 'off' : undefined}

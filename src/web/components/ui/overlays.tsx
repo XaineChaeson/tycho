@@ -6,7 +6,43 @@ import { Button, cn } from './primitives.tsx'
 
 const DIALOG_W = { sm: 'max-w-[400px]', md: 'max-w-[480px]', lg: 'max-w-[640px]', xl: 'max-w-[860px]' } as const
 const ERR_CLS = 'mt-3 mb-0 rounded-control border border-status-danger-stroke bg-status-danger-bg px-3 py-2 text-caption text-status-danger-fg'
-const BACKDROP_CLS = 'fixed inset-0 z-[var(--z-modal)] bg-backdrop transition-opacity duration-[var(--duration-normal)] ease-enter data-[starting-style]:opacity-0 data-[ending-style]:opacity-0'
+const BACKDROP_CLS = [
+  'fixed inset-0 z-[var(--z-modal)] bg-backdrop transition-opacity duration-[var(--duration-normal)] ease-enter',
+  'data-[starting-style]:opacity-0 data-[ending-style]:opacity-0',
+  'data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit',
+].join(' ')
+const DIALOG_POPUP_CLS = [
+  'fixed left-1/2 top-1/2 z-[var(--z-modal)] -translate-x-1/2 -translate-y-1/2 rounded-panel border border-border',
+  'bg-panel text-content shadow-modal outline-none overscroll-contain data-[nested-dialog-open]:pointer-events-none',
+  'transition-[opacity,scale] duration-[var(--duration-normal)] ease-enter',
+  'data-[starting-style]:scale-95 data-[starting-style]:opacity-0',
+  'data-[ending-style]:scale-95 data-[ending-style]:opacity-0',
+  'data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit',
+  'motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100',
+].join(' ')
+const SHEET_POPUP_CLS = [
+  'fixed z-[var(--z-modal)] flex flex-col overflow-hidden border-border bg-panel text-content shadow-modal outline-none overscroll-contain data-[nested-dialog-open]:pointer-events-none',
+  'inset-x-0 bottom-0 max-h-[88dvh] rounded-t-panel border-t',
+  'sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-l',
+  'transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter',
+  'data-[starting-style]:translate-y-full data-[starting-style]:opacity-0',
+  'sm:data-[starting-style]:translate-y-0 sm:data-[starting-style]:translate-x-full',
+  'data-[ending-style]:translate-y-full data-[ending-style]:opacity-0',
+  'sm:data-[ending-style]:translate-y-0 sm:data-[ending-style]:translate-x-full',
+  'data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit',
+  'motion-reduce:data-[starting-style]:translate-y-0 motion-reduce:data-[starting-style]:translate-x-0',
+  'motion-reduce:sm:data-[starting-style]:translate-x-0',
+  'motion-reduce:data-[ending-style]:translate-y-0 motion-reduce:data-[ending-style]:translate-x-0',
+  'motion-reduce:sm:data-[ending-style]:translate-x-0',
+].join(' ')
+const POPOVER_POPUP_CLS = [
+  'rounded-panel border border-border bg-panel p-2 text-content shadow-popover outline-none',
+  'max-h-[min(76dvh,560px)] max-w-[min(94vw,420px)] overflow-y-auto origin-[var(--transform-origin)]',
+  'transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter',
+  'data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0',
+  'data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[ending-style]:ease-exit',
+  'motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100',
+].join(' ')
 
 function OverlayShell({ open, onOpenChange, title, description, footer, error, popupClass, children }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: ReactNode; description?: ReactNode
@@ -16,7 +52,7 @@ function OverlayShell({ open, onOpenChange, title, description, footer, error, p
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal>
-        <BaseDialog.Backdrop className={BACKDROP_CLS} />
+        <BaseDialog.Backdrop forceRender className={BACKDROP_CLS} />
         <BaseDialog.Popup aria-modal="true" className={popupClass}>
           <div className="flex items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">
             <div className="min-w-0">
@@ -40,7 +76,7 @@ export function Dialog({ open, onOpenChange, title, description, footer, error, 
   return (
     <OverlayShell
       open={open} onOpenChange={onOpenChange} title={title} description={description} footer={footer} error={error}
-      popupClass={cn('fixed left-1/2 top-1/2 z-[var(--z-modal)] flex max-h-[88dvh] w-[min(94vw,100%)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel border border-border bg-panel text-content shadow-modal outline-none overscroll-contain transition-[opacity,transform] duration-[var(--duration-normal)] ease-enter data-[starting-style]:scale-95 data-[starting-style]:opacity-0', DIALOG_W[size], className)}
+      popupClass={cn(DIALOG_POPUP_CLS, 'flex max-h-[88dvh] w-[min(94vw,100%)] flex-col overflow-hidden', DIALOG_W[size], className)}
     >
       {children}
     </OverlayShell>
@@ -54,7 +90,7 @@ export function Sheet({ open, onOpenChange, title, description, footer, error, w
   return (
     <OverlayShell
       open={open} onOpenChange={onOpenChange} title={title} description={description} footer={footer} error={error}
-      popupClass={cn('fixed z-[var(--z-modal)] flex flex-col overflow-hidden border-border bg-panel text-content shadow-modal outline-none overscroll-contain inset-x-0 bottom-0 max-h-[88dvh] rounded-t-panel border-t sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-l', widthClass)}
+      popupClass={cn(SHEET_POPUP_CLS, widthClass)}
     >
       {children}
     </OverlayShell>
@@ -69,8 +105,8 @@ export function AlertDialog({ open, onOpenChange, title, description, confirmLab
   return (
     <BaseAlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseAlertDialog.Portal>
-        <BaseAlertDialog.Backdrop className="fixed inset-0 z-[var(--z-modal)] bg-backdrop" />
-        <BaseAlertDialog.Popup aria-modal="true" className="fixed left-1/2 top-1/2 z-[var(--z-modal)] w-[min(92vw,440px)] -translate-x-1/2 -translate-y-1/2 rounded-panel border border-border bg-panel p-5 text-content shadow-modal outline-none">
+        <BaseAlertDialog.Backdrop forceRender className={BACKDROP_CLS} />
+        <BaseAlertDialog.Popup aria-modal="true" className={cn(DIALOG_POPUP_CLS, 'w-[min(92vw,440px)] p-5')}>
           <BaseAlertDialog.Title className="m-0 text-dialog font-semibold text-content">{title}</BaseAlertDialog.Title>
           <BaseAlertDialog.Description className="mt-2 mb-0 text-ui text-content-secondary">{description}</BaseAlertDialog.Description>
           {error && <p role="alert" className={ERR_CLS}>{error}</p>}
@@ -93,7 +129,7 @@ export function Popover({ open, onOpenChange, trigger, align = 'start', side = '
       <BasePopover.Trigger render={trigger} />
       <BasePopover.Portal>
         <BasePopover.Positioner align={align} side={side} sideOffset={sideOffset} className="z-[var(--z-popover)]">
-          <BasePopover.Popup className={cn('rounded-panel border border-border bg-panel p-2 text-content shadow-popover outline-none max-h-[min(76dvh,560px)] max-w-[min(94vw,420px)] overflow-y-auto', className)}>
+          <BasePopover.Popup className={cn(POPOVER_POPUP_CLS, className)}>
             {children}
           </BasePopover.Popup>
         </BasePopover.Positioner>

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MonitorDown, Plus } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project } from '../contracts/api.ts'
 import { desktopBridge } from './desktop.ts'
 import { api, isImeEvent } from './lib/api.ts'
@@ -36,6 +36,22 @@ function WorkspaceApp() {
   const route = useRoute()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileSidebar, setMobileSidebar] = useState(false)
+  const [mobileClosing, setMobileClosing] = useState(false)
+  const mobileCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const openMobileSidebar = useCallback(() => {
+    if (mobileCloseTimer.current) { clearTimeout(mobileCloseTimer.current); mobileCloseTimer.current = null }
+    setMobileClosing(false)
+    setMobileSidebar(true)
+  }, [])
+  const closeMobileSidebar = useCallback(() => {
+    setMobileSidebar(false)
+    if (sidebarCollapsed) {
+      if (mobileCloseTimer.current) clearTimeout(mobileCloseTimer.current)
+      setMobileClosing(true)
+      mobileCloseTimer.current = setTimeout(() => { mobileCloseTimer.current = null; setMobileClosing(false) }, 180)
+    }
+  }, [sidebarCollapsed])
+  useEffect(() => () => { if (mobileCloseTimer.current) clearTimeout(mobileCloseTimer.current) }, [])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [welcomeOpen, setWelcomeOpen] = useState(false)
@@ -81,14 +97,14 @@ function WorkspaceApp() {
       if (chord === 'b' && isEditable(e.target)) return
       if (chord === 'k') { e.preventDefault(); setPaletteOpen(true) }
       else if (chord === '/') { e.preventDefault(); setShortcutsOpen(true) }
-      else if (chord === 'b') { e.preventDefault(); if (window.innerWidth < 768) setMobileSidebar((v) => !v); else setSidebarCollapsed((v) => !v) }
+      else if (chord === 'b') { e.preventDefault(); if (window.innerWidth < 768) { if (mobileSidebar) closeMobileSidebar(); else openMobileSidebar() } else setSidebarCollapsed((v) => !v) }
       else if (chord === 'o' && activeProject) { e.preventDefault(); navigateProject(activeProject.id, 'new', 'chat') }
       else if (chord === 'shift+f') { e.preventDefault(); window.dispatchEvent(new Event('tycho:focus-composer')) }
       else if (chord === 'shift+u') { e.preventDefault(); window.dispatchEvent(new Event('tycho:upload-composer')) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [session.status, activeProject?.id])
+  }, [session.status, activeProject?.id, mobileSidebar, openMobileSidebar, closeMobileSidebar])
 
   useEffect(() => {
     if (session.status === 'ready') document.title = `${route.kind === 'settings' ? tr('设置') : route.kind === 'project' && activeProject ? activeProject.name : tr('工作概览')} · tycho`
@@ -111,10 +127,10 @@ function WorkspaceApp() {
   return (
     <div id="shell" className="flex h-dvh w-full overflow-hidden bg-canvas text-content">
       <a href="#view" className="fixed -left-[9999px] top-2 z-[var(--z-toast)] inline-flex items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] rounded-control bg-accent px-3 py-2 text-ui font-medium text-on-accent focus-visible:left-3">{tr('跳到主内容')}</a>
-      {(!sidebarCollapsed || mobileSidebar) && <Sidebar route={route} activeProjectId={activeProject?.id} mobileOpen={mobileSidebar} onCloseMobile={() => setMobileSidebar(false)} onOpenCommand={() => setPaletteOpen(true)} />}
+      {(!sidebarCollapsed || mobileSidebar || mobileClosing) && <Sidebar route={route} activeProjectId={activeProject?.id} mobileOpen={mobileSidebar} desktopCollapsed={sidebarCollapsed} onCloseMobile={closeMobileSidebar} onOpenCommand={() => setPaletteOpen(true)} />}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar route={route} project={activeProject} topic={activeTopic} sidebarCollapsed={sidebarCollapsed} companionOpen={companionOpen}
-          onToggleMobileSidebar={() => setMobileSidebar(true)} onToggleDesktopSidebar={() => setSidebarCollapsed((v) => !v)} onToggleCompanion={toggleCompanion} />
+          onToggleMobileSidebar={openMobileSidebar} onToggleDesktopSidebar={() => setSidebarCollapsed((v) => !v)} onToggleCompanion={toggleCompanion} />
         <UpdateAvailableBanner />
         {session.desktopRevoked && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-status-danger-stroke bg-status-danger-bg px-4 py-2 text-caption text-status-danger-fg">

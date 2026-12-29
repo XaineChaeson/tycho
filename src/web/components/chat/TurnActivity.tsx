@@ -144,7 +144,7 @@ function CodeSection({ section }: { section: DetailSection }) {
               window.setTimeout(() => setCopied(false), 1500)
             }
           }}
-          className="inline-flex min-h-[22px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1 rounded-lozenge px-1.5 text-micro text-content-secondary hover:bg-hover hover:text-content transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+          className="inline-flex min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1 rounded-lozenge px-1.5 text-micro text-content-secondary hover:bg-hover hover:text-content transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
         >
           {copied ? (
             <Check className="h-3 w-3 text-status-success-fg" aria-hidden="true" />
@@ -173,7 +173,7 @@ function ActivityStepRow({ step }: { step: NormalizedStep }) {
       <span
         aria-hidden="true"
         className={cn(
-          'absolute -left-5 top-0.5 flex h-[17px] w-[17px] items-center justify-center rounded-pill border bg-canvas',
+          'absolute -left-5 top-0.5 flex h-4 w-4 items-center justify-center rounded-pill border bg-canvas',
           step.status === 'running'
             ? 'border-accent-stroke text-accent'
             : step.status === 'failed'
@@ -234,7 +234,7 @@ function ActivityStepRow({ step }: { step: NormalizedStep }) {
         {hasDetails && (
           <BaseCollapsible.Panel
             hiddenUntilFound
-            className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-ui h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0"
+            className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-enter h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit"
           >
             <div className="mt-1.5 flex flex-col gap-1.5">
               {sections.map((sec, idx) => (
@@ -311,7 +311,7 @@ export function TurnActivity({ turn }: { turn: TurnItem }) {
             <span className="inline-flex shrink-0 items-center gap-1 text-content-tertiary group-hover:text-content-secondary">
               {uniqueKinds.map((kind) => {
                 const Ico = STEP_ICON[kind]
-                return <Ico key={kind} className="h-[13px] w-[13px]" aria-hidden="true" />
+                return <Ico key={kind} className="h-3.5 w-3.5" aria-hidden="true" />
               })}
             </span>
           )}
@@ -326,7 +326,7 @@ export function TurnActivity({ turn }: { turn: TurnItem }) {
       {hasSteps && (
         <BaseCollapsible.Panel
           hiddenUntilFound
-          className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-ui h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0"
+          className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-enter h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit"
         >
           <div className="mt-1.5 rounded-card border border-border-subtle bg-rail/45 px-3 py-2.5">
             <div className="relative flex flex-col gap-2.5 pl-5 before:pointer-events-none before:absolute before:top-2.5 before:bottom-2.5 before:left-[8px] before:w-px before:bg-border-subtle">

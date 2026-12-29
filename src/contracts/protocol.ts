@@ -32,7 +32,7 @@ export type EncryptedWireAuth = {
 
 export type ToHost =
   | { type: 'profile'; machine: Machine }
-  | { type: 'result'; id: string; value?: unknown; error?: string }
+  | { type: 'result'; id: string; value?: unknown; error?: string; code?: string; status?: number }
   | {
       type: 'hello'
       machine: Machine
@@ -47,6 +47,8 @@ export type ToHost =
 
 export type InspectOp =
   | 'directories'
+  | 'browse_dirs'
+  | 'browse_mkdir'
   | 'create_dir'
   | 'rename_dir'
   | 'manage_folders'

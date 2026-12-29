@@ -1,5 +1,4 @@
-import { useQueryClient, type QueryKey } from '@tanstack/react-query'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from '../components/ui/Toast.tsx'
 import type { StatusTone } from '../components/ui/primitives.tsx'
 import { translator } from '../i18n.ts'
@@ -49,53 +48,6 @@ export async function copyText(text: string, successMsg?: string): Promise<boole
     toast({ title: tr('未能复制，请选中文字后复制。'), tone: 'danger' })
     return false
   }
-}
-
-export type UseActionOptions<TResult> = {
-  invalidate?: ReadonlyArray<QueryKey>
-  successMessage?: string | ((result: TResult) => string | null | undefined)
-  onSuccess?: (result: TResult) => void
-  onError?: (error: Error) => void
-  silentError?: boolean
-}
-
-/** Wraps an async mutation / api() call with consistent busy state, query invalidation, and toast reporting. */
-export function useAction<TArgs extends unknown[] = [], TResult = unknown>(
-  fn: (...args: TArgs) => Promise<TResult>,
-  opts?: UseActionOptions<TResult>,
-) {
-  const qc = useQueryClient()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const latest = useRef({ fn, opts })
-  latest.current = { fn, opts }
-
-  const run = useCallback(async (...args: TArgs): Promise<TResult | undefined> => {
-    setBusy(true)
-    setError(null)
-    try {
-      const res = await latest.current.fn(...args)
-      const o = latest.current.opts
-      if (o?.invalidate?.length) {
-        await Promise.all(o.invalidate.map((queryKey) => qc.invalidateQueries({ queryKey })))
-      }
-      const msg = typeof o?.successMessage === 'function' ? o.successMessage(res) : o?.successMessage
-      if (msg) toast({ title: msg, tone: 'success' })
-      o?.onSuccess?.(res)
-      return res
-    } catch (e) {
-      const err = e instanceof Error ? e : new Error(String(e))
-      setError(err.message)
-      if (!latest.current.opts?.silentError) toast(err)
-      latest.current.opts?.onError?.(err)
-      return undefined
-    } finally {
-      setBusy(false)
-    }
-  }, [qc])
-
-  const clearError = useCallback(() => setError(null), [])
-  return { run, busy, error, clearError }
 }
 
 /** Consistent busy + inline error controller for Dialog and Sheet forms. */

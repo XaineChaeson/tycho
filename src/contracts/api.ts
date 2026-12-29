@@ -173,6 +173,34 @@ export type ProjectGroupMutationRequest =
   | { action: 'rename'; name: string; nextName: string }
   | { action: 'dissolve'; name: string }
 
+export type BrowseDirAnchor = {
+  label: string
+  path: string
+  kind: 'home' | 'registered' | 'drive' | 'root'
+}
+
+export type BrowseDirEntry = {
+  name: string
+  path: string
+  hidden: boolean
+  registered: boolean
+}
+
+export type BrowseDirsResult = {
+  path: string
+  parent?: string
+  platform: string
+  registered: boolean
+  anchors: BrowseDirAnchor[]
+  dirs: BrowseDirEntry[]
+  truncated?: boolean
+}
+
+export type BrowseMkdirResult = {
+  path: string
+  name: string
+}
+
 export type State = {
   projects: Project[]
   projectGroupOrder?: string[]

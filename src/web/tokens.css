@@ -159,7 +159,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --duration-instant: 0.01ms; --duration-fast: 0.01ms; --duration-normal: 0.01ms; --duration-slow: 0.01ms; }
+  :root { --duration-instant: 0.01ms; --duration-fast: 80ms; --duration-normal: 100ms; --duration-slow: 120ms; }
 }
 
 @media (forced-colors: active) {

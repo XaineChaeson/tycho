@@ -525,7 +525,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                       onClick={() => void sendChannelTest('weixin')}
                     >
                       {testingChannel === 'weixin' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                       ) : (
                         <Send className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
@@ -574,6 +574,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                   {channelFeedback.weixin.ok ? (
                     <StatusDot
                       tone="ok"
+                      className="tabular"
                       label={tr('测试已送达 · {0}', fmtTime(channelFeedback.weixin.at, lang))}
                     />
                   ) : (
@@ -592,7 +593,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
           <SettingsGroup
             icon={<BellRing className="h-4 w-4" />}
             title={tr('报警与绑定')}
-            badge={visibleBindings.length > 0 ? <Lozenge tone="neutral">{visibleBindings.length}</Lozenge> : undefined}
+            badge={visibleBindings.length > 0 ? <Lozenge tone="neutral" className="tabular">{visibleBindings.length}</Lozenge> : undefined}
             actions={
               data.bot && activeTopics.length > 0 ? (
                 <Button size="sm" variant="primary" onClick={openBindDialog}>
@@ -628,7 +629,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                       <button
                         type="button"
                         onClick={() => navigateProject(topicObj.project, topicObj.id, 'chat')}
-                        className="cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-content hover:text-accent"
+                        className="inline-flex items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-content hover:text-accent"
                       >
                         {topicName(b.topic)}
                       </button>
@@ -659,7 +660,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                       </span>
                       {fb && (
                         fb.ok ? (
-                          <StatusDot tone="ok" label={tr('测试已送达 · {0}', fmtTime(fb.at, lang))} />
+                          <StatusDot tone="ok" className="tabular" label={tr('测试已送达 · {0}', fmtTime(fb.at, lang))} />
                         ) : (
                           <span role="alert" className="block text-caption text-status-danger-fg">
                             {fb.detail}
@@ -679,7 +680,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                         onClick={() => void sendTestNotify(b)}
                       >
                         {testingRow ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                         ) : (
                           <Send className="h-3.5 w-3.5" aria-hidden="true" />
                         )}

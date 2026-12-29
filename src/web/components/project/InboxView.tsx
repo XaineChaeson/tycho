@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import type { Entry } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
@@ -7,7 +7,7 @@ import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject, navigateSettings, type SettingsSection } from '../../lib/router.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
 import { QuestionCard } from '../chat/QuestionCard.tsx'
-import { Button, Dialog, ErrorState, IdChip, LoadingState, Lozenge, PageHeader, SettingsGroup, toast, type StatusTone } from '../ui/index.ts'
+import { Button, Collapsible, Dialog, ErrorState, IdChip, LoadingState, Lozenge, PageHeader, SettingsGroup, toast, type StatusTone } from '../ui/index.ts'
 import { CODE_BLOCK_CLS, Callout, DiffView, Field, INPUT_CLS, TEXTAREA_CLS, useConfirm, type DiffEntry } from '../settings/shared.tsx'
 
 type Proposal = { id: string; project: string; actor: string; at: number; state: string; action: string; title: string; reason: string; params: Record<string, unknown>; page?: string; diff?: DiffEntry[]; reversible?: boolean }
@@ -139,54 +139,67 @@ export function InboxView() {
           const update = op.action.update, progress = op.result?.update_state
           const label = progress ? { waiting_idle: tr('等待空闲'), updating: tr('升级中'), succeeded: tr('已升级'), failed: tr('升级失败') }[progress] : opLabel(op.state, exp)
           const from = op.origin.topic ? (state.topics.find((t) => t.id === op.origin.topic)?.name ?? tr('已关闭话题')) : tr('项目 MCP 客户端')
+          const title = [pName(op.project), target, update && tr('升级 {0}', update.driver)].filter(Boolean).join(' · ')
           return (
-            <details key={op.id} open={op.state === 'pending'} className="group/operation px-4 py-3 [overflow-wrap:anywhere]">
-              <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-ui font-medium text-content"><span className="inline-flex items-center gap-1.5"><ChevronRight className="h-4 w-4 shrink-0 text-content-secondary transition-transform duration-[var(--duration-fast)] ease-ui group-open/operation:rotate-90" aria-hidden="true" /><span>{[pName(op.project), target, update && tr('升级 {0}', update.driver)].filter(Boolean).join(' · ')}</span></span><Lozenge tone={opTone(op.state, exp)}>{label}</Lozenge></summary>
-              <div className="mt-3 hidden flex-col gap-2.5 group-open/operation:flex">
-                <div className="flex flex-wrap items-center gap-2 text-caption text-content-secondary tabular"><span>{`${pName(op.project)} · ${from}`}</span><IdChip id={op.action.machine_id} prefix={tr('机器标识')} />{op.action.cwd && <code className="font-code text-content">{op.action.cwd}</code>}<IdChip id={op.id} prefix={tr('操作编号')} /><span>{fmtDate(op.at)}</span></div>
-                {update ? (
-                  <div className="flex flex-col gap-1.5 rounded-control border border-border-subtle bg-panel p-3 text-ui">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-code">
-                        {update.driver === update.adapter ? update.driver : `${update.driver} (${update.adapter})`} · {update.before} → {op.result?.after_version ?? tr('最新版本')}
-                      </span>
-                      <Lozenge tone="neutral">{update.method}</Lozenge>
-                      {update.target && <span className="text-caption text-content-secondary">{tr('上游参考 {0}', update.target)}</span>}
-                      {op.action.automatic && <Lozenge tone="info">{tr('空闲窗口自动升级')}</Lozenge>}
-                      {op.result?.after_version && progress === 'succeeded' && (
-                        <Lozenge tone="success">{tr('当前版本 {0}', op.result.after_version)}</Lozenge>
+            <div key={op.id} className="px-2 py-1.5 [overflow-wrap:anywhere]">
+              <Collapsible
+                variant="inline"
+                defaultOpen={op.state === 'pending'}
+                title={<span className="text-ui font-medium text-content">{title}</span>}
+                badge={<Lozenge tone={opTone(op.state, exp)}>{label}</Lozenge>}
+              >
+                <div className="flex flex-col gap-2.5 pr-2 pb-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-caption text-content-secondary tabular">
+                    <span>{`${pName(op.project)} · ${from}`}</span>
+                    <IdChip id={op.action.machine_id} prefix={tr('机器标识')} />
+                    {op.action.cwd && <code className="font-code text-content">{op.action.cwd}</code>}
+                    <IdChip id={op.id} prefix={tr('操作编号')} />
+                    <span>{fmtDate(op.at)}</span>
+                  </div>
+                  {update ? (
+                    <div className="flex flex-col gap-1.5 rounded-control border border-border-subtle bg-panel p-3 text-ui">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-code">
+                          {update.driver === update.adapter ? update.driver : `${update.driver} (${update.adapter})`} · {update.before} → {op.result?.after_version ?? tr('最新版本')}
+                        </span>
+                        <Lozenge tone="neutral">{update.method}</Lozenge>
+                        {update.target && <span className="text-caption text-content-secondary">{tr('上游参考 {0}', update.target)}</span>}
+                        {op.action.automatic && <Lozenge tone="info">{tr('空闲窗口自动升级')}</Lozenge>}
+                        {op.result?.after_version && progress === 'succeeded' && (
+                          <Lozenge tone="success">{tr('当前版本 {0}', op.result.after_version)}</Lozenge>
+                        )}
+                      </div>
+                      {op.state === 'pending' && (
+                        <p className="m-0 text-caption text-content-secondary">
+                          {update.method === 'npm'
+                            ? tr('本次授权包括安装和版本复检。权限不足时会尝试安装到用户目录。')
+                            : tr('本次授权仅包括该工具的升级和版本复检。')}
+                        </p>
+                      )}
+                      {(progress === 'failed' || op.state === 'failed') && (
+                        <Callout tone="danger" className="text-caption">
+                          <span>{op.result?.error || tr('升级未完成，请前往机器设置查看详细日志。')}</span>
+                          <Button size="sm" onClick={() => navigateSettings('nodes')}>{tr('前往设置')}</Button>
+                        </Callout>
                       )}
                     </div>
-                    {op.state === 'pending' && (
-                      <p className="m-0 text-caption text-content-secondary">
-                        {update.method === 'npm'
-                          ? tr('本次授权包括安装和版本复检。权限不足时会尝试安装到用户目录。')
-                          : tr('本次授权仅包括该工具的升级和版本复检。')}
-                      </p>
-                    )}
-                    {(progress === 'failed' || op.state === 'failed') && (
-                      <Callout tone="danger" className="text-caption">
-                        <span>{op.result?.error || tr('升级未完成，请前往机器设置查看详细日志。')}</span>
-                        <Button size="sm" onClick={() => navigateSettings('nodes')}>{tr('前往设置')}</Button>
-                      </Callout>
-                    )}
+                  ) : (
+                    <pre className={CODE_BLOCK_CLS}>{op.action.argv ? JSON.stringify(op.action.argv, null, 2) : (op.action.command ?? '')}</pre>
+                  )}
+                  {op.action.stdin !== undefined && <pre className={CODE_BLOCK_CLS}>{JSON.stringify(op.action.stdin)}</pre>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {op.state === 'pending' && <><Button size="sm" variant="danger" onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'reject' }))}>{tr('拒绝')}</Button>
+                      {update ? <Button size="sm" variant="primary" disabled={exp} onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'approve' }))}>{tr('允许本次升级')}</Button>
+                        : <Button size="sm" variant="primary" disabled={exp} onClick={() => { setErr(null); setModal({ kind: 'op', op }) }}>{tr('核对并执行')}</Button>}</>}
+                    {!update && op.state === 'running' && <Button size="sm" variant="danger" onClick={() => void run(() => api('/api/operation/control', { id: op.id, action: 'cancel' }))}>{tr('停止执行')}</Button>}
+                    {!update && (op.state === 'unknown' || (op.state === 'running' && Date.now() - (op.decided ?? 0) > 45_000)) && <Button size="sm" onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'refresh' }))}>{tr('查询原回执')}</Button>}
                   </div>
-                ) : (
-                  <pre className={CODE_BLOCK_CLS}>{op.action.argv ? JSON.stringify(op.action.argv, null, 2) : (op.action.command ?? '')}</pre>
-                )}
-                {op.action.stdin !== undefined && <pre className={CODE_BLOCK_CLS}>{JSON.stringify(op.action.stdin)}</pre>}
-                <div className="flex flex-wrap items-center gap-2">
-                  {op.state === 'pending' && <><Button size="sm" variant="danger" onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'reject' }))}>{tr('拒绝')}</Button>
-                    {update ? <Button size="sm" variant="primary" disabled={exp} onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'approve' }))}>{tr('允许本次升级')}</Button>
-                      : <Button size="sm" variant="primary" disabled={exp} onClick={() => { setErr(null); setModal({ kind: 'op', op }) }}>{tr('核对并执行')}</Button>}</>}
-                  {!update && op.state === 'running' && <Button size="sm" variant="danger" onClick={() => void run(() => api('/api/operation/control', { id: op.id, action: 'cancel' }))}>{tr('停止执行')}</Button>}
-                  {!update && (op.state === 'unknown' || (op.state === 'running' && Date.now() - (op.decided ?? 0) > 45_000)) && <Button size="sm" onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'refresh' }))}>{tr('查询原回执')}</Button>}
+                  {op.result?.exit_code != null && <div><Lozenge tone={op.result.exit_code === 0 ? 'success' : 'danger'}>{tr('退出码 {0}', op.result.exit_code)}</Lozenge></div>}
+                  {op.result?.stdout && <Field label={tr('标准输出')}><pre className={CODE_BLOCK_CLS}>{op.result.stdout}</pre></Field>}
+                  {op.result?.stderr && <Field label={tr('标准错误')}><pre className={CODE_BLOCK_CLS + ' border-status-danger-stroke text-status-danger-fg'}>{op.result.stderr}</pre></Field>}
                 </div>
-                {op.result?.exit_code != null && <div><Lozenge tone={op.result.exit_code === 0 ? 'success' : 'danger'}>{tr('退出码 {0}', op.result.exit_code)}</Lozenge></div>}
-                {op.result?.stdout && <Field label={tr('标准输出')}><pre className={CODE_BLOCK_CLS}>{op.result.stdout}</pre></Field>}
-                {op.result?.stderr && <Field label={tr('标准错误')}><pre className={CODE_BLOCK_CLS + ' border-status-danger-stroke text-status-danger-fg'}>{op.result.stderr}</pre></Field>}
-              </div>
-            </details>
+              </Collapsible>
+            </div>
           )
         })}</SettingsGroup>}
       </>}

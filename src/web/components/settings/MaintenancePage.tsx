@@ -195,11 +195,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
     <div className="flex flex-col gap-5">
       <PageHeader
         title={tr('系统维护')}
-        subtitle={
-          d
-            ? `Tycho ${d.admin.version}${tr(' · 已运行 ')}${Math.floor(d.admin.uptime / 60)}${tr(' 分钟 · ')}${d.admin.connectionCount}${tr(' 台机器在线')}`
-            : undefined
-        }
+        subtitle={d ? <span className="tabular">{`Tycho ${d.admin.version}${tr(' · 已运行 ')}${Math.floor(d.admin.uptime / 60)}${tr(' 分钟 · ')}${d.admin.connectionCount}${tr(' 台机器在线')}`}</span> : undefined}
         actions={
           <Button size="sm" onClick={() => void q.refetch()}>
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -216,7 +212,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
           {
             value: 'receipts',
             label: tr('投递日志'),
-            badge: d ? <Lozenge tone="neutral">{d.admin.receipts.length}</Lozenge> : undefined,
+            badge: d ? <Lozenge tone="neutral" className="tabular">{d.admin.receipts.length}</Lozenge> : undefined,
           },
         ]}
       />
@@ -306,14 +302,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
               >
                 <SettingRow
                   label={tr('维护与排空')}
-                  description={tr(
-                    '在途 {0} · 队列 {1} · 跨机操作 {2} · 移交 {3} · IM {4}',
-                    d.maint.active,
-                    d.maint.outbox,
-                    d.maint.operations,
-                    d.maint.transfers,
-                    d.maint.imOutbox ?? 0,
-                  )}
+                  description={<span className="tabular">{tr('在途 {0} · 队列 {1} · 跨机操作 {2} · 移交 {3} · IM {4}', d.maint.active, d.maint.outbox, d.maint.operations, d.maint.transfers, d.maint.imOutbox ?? 0)}</span>}
                 >
                   {d.maint.state === 'running' ? (
                     <>
@@ -348,9 +337,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
             <SettingsGroup
               icon={<Stethoscope className="h-4 w-4" />}
               title={tr('系统巡检')}
-              description={
-                activeDoctor?.checkedAt ? tr('更新于 {0}', fmtDate(activeDoctor.checkedAt)) : undefined
-              }
+              description={activeDoctor?.checkedAt ? <span className="tabular">{tr('更新于 {0}', fmtDate(activeDoctor.checkedAt))}</span> : undefined}
               badge={
                 activeDoctor ? (
                   <Lozenge tone={doctorOk ? 'success' : 'warning'}>
@@ -360,7 +347,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
               }
               actions={
                 <Button size="sm" disabled={doctorBusy} onClick={() => void runDoctor()}>
-                  <RefreshCw className={cn('h-3.5 w-3.5', doctorBusy && 'animate-spin')} aria-hidden="true" />
+                  <RefreshCw className={cn('h-3.5 w-3.5', doctorBusy && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
                   <span>{tr('运行巡检')}</span>
                 </Button>
               }

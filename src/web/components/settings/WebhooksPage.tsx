@@ -520,8 +520,8 @@ export function WebhooksPage() {
       <Tabs
         value={tab} onValueChange={(v) => setTab(v as typeof tab)}
         items={[
-          { value: 'sources', label: tr('事件来源'), badge: <Lozenge tone="neutral">{sources.length}</Lozenge> },
-          { value: 'deliveries', label: tr('投递日志'), badge: <Lozenge tone="neutral">{deliveries.length}</Lozenge> },
+          { value: 'sources', label: tr('事件来源'), badge: <Lozenge tone="neutral" className="tabular">{sources.length}</Lozenge> },
+          { value: 'deliveries', label: tr('投递日志'), badge: <Lozenge tone="neutral" className="tabular">{deliveries.length}</Lozenge> },
           { value: 'queue', label: tr('外部队列') },
         ]}
       />
@@ -812,7 +812,7 @@ export function WebhooksPage() {
               <Callout tone="warning" className="flex-col items-stretch gap-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">{tr('签名密钥')}</span>
-                  {activeSecretBanner.retiresAt && <Lozenge tone="warning">{tr('旧密钥将于 {0} 失效', fmtDate(activeSecretBanner.retiresAt))}</Lozenge>}
+                  {activeSecretBanner.retiresAt && <Lozenge tone="warning" className="tabular">{tr('旧密钥将于 {0} 失效', fmtDate(activeSecretBanner.retiresAt))}</Lozenge>}
                 </div>
                 <div className="flex items-center gap-2">
                   <input
@@ -837,7 +837,7 @@ export function WebhooksPage() {
               </Callout>
             )}
             {!inspectedSource.needsSecret && inspectedSource.retiresAt && inspectedSource.retiresAt > Date.now() && (
-              <Callout tone="warning"><span>{tr('旧密钥将于 {0} 失效', fmtDate(inspectedSource.retiresAt))}</span></Callout>
+              <Callout tone="warning"><span className="tabular">{tr('旧密钥将于 {0} 失效', fmtDate(inspectedSource.retiresAt))}</span></Callout>
             )}
 
             <CodeSnippet title={tr('回调地址')} code={fullUrlOf(inspectedSource)} maxHeightClass="max-h-24" />

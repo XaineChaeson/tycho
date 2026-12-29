@@ -294,6 +294,14 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
       const drivers = await hub.query(node, 'reprobe_drivers', typeof body.driver === 'string' ? body.driver : '')
       return { node, drivers }
     }
+    if (pathname === '/api/machines/browse/mkdir') {
+      const node = required(body.node, '机器')
+      store.needMachine(node)
+      ensure(hub.live.has(node), '目标机器离线', 409, 'NODE_OFFLINE')
+      const parent = required(body.parent, '父目录', 4000).trim()
+      const name = required(body.name, '目录名称', 180)
+      return hub.query(node, 'browse_mkdir', JSON.stringify({ parent, name }))
+    }
     if (pathname === '/api/machines/dir/create') {
       const node = required(body.node, '机器')
       store.needMachine(node)
@@ -349,6 +357,23 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
       topic: topicId,
       prior: store.getMeta<Record<string, unknown>>('priorThread', topicId) ?? null,
     }
+  }
+
+  if (pathname === '/api/machines/browse') {
+    const node = required(searchParams.get('node'), '机器')
+    store.needMachine(node)
+    ensure(hub.live.has(node), '目标机器离线', 409, 'NODE_OFFLINE')
+    const rawPath = searchParams.get('path')?.trim() || undefined
+    const showHiddenRaw = searchParams.get('showHidden')
+    const showHidden = showHiddenRaw === '1' || showHiddenRaw === 'true'
+    return hub.query(
+      node,
+      'browse_dirs',
+      JSON.stringify({
+        ...(rawPath ? { path: rawPath } : {}),
+        ...(showHidden ? { showHidden: true } : {}),
+      }),
+    )
   }
 
   if (pathname === '/api/directories') {

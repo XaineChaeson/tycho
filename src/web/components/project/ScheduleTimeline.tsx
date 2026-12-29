@@ -10,7 +10,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ScheduleProjection } from '../../../contracts/api.ts'
 import { prefersReducedMotion, resolveChartTokens } from '../../lib/chart-theme.ts'
 import { useLocale, useTheme } from '../../lib/i18n-react.ts'
-import { Button } from '../ui/index.ts'
+import { Button, SegmentedControl } from '../ui/index.ts'
 
 echarts.use([
   ScatterChart, GridComponent, TooltipComponent, DataZoomInsideComponent,
@@ -186,7 +186,7 @@ export function ScheduleTimeline(props: {
       if (!projectScoped) put(projectName(head.projectId), 'mt-0.5 text-content-secondary')
       if (cluster.items.length > 1) put(tr('共 {0} 项触发', cluster.items.length), 'mt-1 font-medium text-accent')
       for (const it of cluster.items.slice(0, 5)) {
-        put(`${cluster.items.length > 1 ? '• ' : ''}${fmtDate(it.at)} · ${detailOf(it)}`, 'mt-0.5 text-content-secondary')
+        put(`${cluster.items.length > 1 ? '• ' : ''}${fmtDate(it.at)} · ${detailOf(it)}`, 'mt-0.5 text-content-secondary tabular')
       }
       if (cluster.items.length === 1 && head.result) {
         put(head.result.length > 96 ? `${head.result.slice(0, 95)}…` : head.result, 'mt-1 whitespace-normal break-words text-content')
@@ -304,15 +304,6 @@ export function ScheduleTimeline(props: {
   useEffect(() => { renderRef.current() }, [view, themeMode, lang, projectScoped])
 
   const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  const seg = <T extends string>(ariaLabel: string, items: ReadonlyArray<readonly [T, string]>, current: T, onPick: (v: T) => void) => (
-    <div role="group" aria-label={ariaLabel} className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-control border border-border-subtle bg-subtle p-0.5">
-      {items.map(([k, lbl]) => (
-        <Button key={k} size="sm" variant="ghost" active={current === k} aria-pressed={current === k} onClick={() => onPick(k)}>
-          {lbl}
-        </Button>
-      ))}
-    </div>
-  )
 
   return (
     <section aria-labelledby={headingId} className="rounded-card border border-border bg-card">
@@ -324,13 +315,26 @@ export function ScheduleTimeline(props: {
           </div>
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
-          {seg(tr('状态'), [['all', tr('全部')], ['enabled', tr('仅启用')], ['failed', tr('有失败')]], statusFilter, onStatusFilterChange)}
-          {seg(
-            tr('定时时间轴'),
-            HORIZONS.map((h) => [h, h === 'auto' ? tr('自动') : h] as const),
-            horizon,
-            (h) => { setHorizon(h); setAnchorAt(null); setZoomed(false) },
-          )}
+          <SegmentedControl<StatusFilter>
+            size="sm"
+            ariaLabel={tr('状态')}
+            value={statusFilter}
+            onValueChange={onStatusFilterChange}
+            className="overflow-x-auto"
+            options={[
+              { value: 'all', label: tr('全部') },
+              { value: 'enabled', label: tr('仅启用') },
+              { value: 'failed', label: tr('有失败') },
+            ]}
+          />
+          <SegmentedControl<Horizon>
+            size="sm"
+            ariaLabel={tr('定时时间轴')}
+            value={horizon}
+            onValueChange={(h) => { setHorizon(h); setAnchorAt(null); setZoomed(false) }}
+            className="overflow-x-auto"
+            options={HORIZONS.map((h) => ({ value: h, label: h === 'auto' ? tr('自动') : h }))}
+          />
         </div>
       </div>
       {totalCount === 0 ? (

@@ -52,7 +52,7 @@ export function QuoteBanner({
     <div
       data-testid="quote-banner"
       className={cn(
-        'flex items-start justify-between gap-2 rounded-control border border-border-subtle border-l-2 border-l-accent bg-subtle/70',
+        'flex items-start justify-between gap-2 rounded-control border border-accent-stroke bg-accent-soft/45',
         compact ? 'px-2.5 py-1.5 text-caption' : 'mx-1 px-2.5 py-1.5 text-caption',
       )}
     >
@@ -315,7 +315,7 @@ export function SideQuestionPanel({
           sideQ.close()
         }
       }}
-      className="absolute inset-x-3 bottom-3 z-[40] flex max-h-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-panel border border-border bg-panel text-content shadow-popover sm:inset-x-auto sm:right-6 sm:w-[min(calc(100%-3rem),440px)] sm:max-h-[min(calc(100%-1.5rem),540px)]"
+      className="absolute inset-x-3 bottom-3 z-[var(--z-popover)] flex max-h-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-panel border border-border bg-panel text-content shadow-popover transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter starting:translate-y-2 starting:opacity-0 motion-reduce:starting:translate-y-0 sm:inset-x-auto sm:right-6 sm:w-[min(calc(100%-3rem),440px)] sm:max-h-[min(calc(100%-1.5rem),540px)]"
     >
       <header className="flex items-start justify-between gap-2 border-b border-border-subtle bg-rail px-3.5 py-2.5">
         <div className="min-w-0 flex-1">
@@ -357,7 +357,7 @@ export function SideQuestionPanel({
             turn.role === 'user' ? (
               <div
                 key={`sq-u-${idx}`}
-                className="ml-auto max-w-[88%] whitespace-pre-wrap break-words rounded-[12px_12px_4px_12px] bg-subtle px-3 py-2 text-ui text-content"
+                className="ml-auto max-w-[88%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-subtle px-3 py-2 text-ui text-content"
               >
                 {turn.text}
               </div>
@@ -423,7 +423,7 @@ export function SideQuestionPanel({
               if (sideQ.draft.trim() && !sideQ.busy) void sideQ.ask(sideQ.draft)
             }
           }}
-          className="max-h-24 min-h-[32px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] flex-1 resize-none rounded-control border border-border-strong bg-input px-2.5 py-1.5 text-ui text-content outline-none focus-visible:border-accent"
+          className="max-h-24 min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] flex-1 resize-none rounded-control border border-border-strong bg-input px-2.5 py-1.5 text-ui text-content outline-none focus-visible:border-accent focus-visible:shadow-ring"
         />
         <Button
           size="icon"

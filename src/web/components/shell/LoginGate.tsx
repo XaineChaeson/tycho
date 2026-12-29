@@ -3,7 +3,7 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { sessionStore } from '../../lib/store.ts'
 import { TychoLogo } from '../ui/BrandMark.tsx'
-import { Button, INPUT_CLS, cn } from '../ui/primitives.tsx'
+import { Button, Checkbox, INPUT_CLS, SegmentedControl } from '../ui/index.ts'
 
 export function LoginGate({ initialError }: { initialError: string }) {
   const { tr, lang, setLanguage, fmtDate } = useLocale()
@@ -58,27 +58,29 @@ export function LoginGate({ initialError }: { initialError: string }) {
           <Button variant="ghost" size="sm" aria-label={tr('切换到英文')} onClick={() => setLanguage(lang === 'en' ? 'zh-CN' : 'en')}>{lang === 'en' ? 'EN' : '中'}</Button>
         </div>
         <h1 className="m-0 text-dialog font-semibold text-content">{tr('连接工作台')}</h1>
-        <div className="grid grid-cols-2 gap-1 rounded-control bg-subtle p-1">
-          {(['key', 'code'] as const).map((m) => (
-            <button key={m} type="button" aria-pressed={mode === m} onClick={() => { stopPoll(); setMode(m); setError('') }}
-              className={cn('min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] rounded-control text-ui font-medium cursor-pointer', mode === m ? 'bg-card text-accent shadow-control font-semibold' : 'text-content-secondary hover:text-content')}>
-              {m === 'key' ? tr('密钥登录') : tr('6位设备码')}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl<'key' | 'code'>
+          fullWidth
+          ariaLabel={tr('连接工作台')}
+          value={mode}
+          onValueChange={(m) => { stopPoll(); setMode(m); setError('') }}
+          options={[
+            { value: 'key', label: tr('密钥登录') },
+            { value: 'code', label: tr('6位设备码') },
+          ]}
+        />
         {mode === 'key' ? (
           <div className="flex flex-col gap-3">
             <label className="flex flex-col gap-1"><span className="text-caption font-medium text-content-secondary">{tr('连接密钥')}</span>
               <input name="password" type="password" autoComplete="current-password" required autoFocus value={password} onChange={(e) => setPassword(e.target.value)} className={INPUT_CLS} />
             </label>
-            <label className="flex items-center gap-2 text-ui text-content"><input type="checkbox" checked={usePassphrase} onChange={(e) => setUsePassphrase(e.target.checked)} /><span>{tr('使用登录口令')}</span></label>
-            <label className="flex items-center gap-2 text-ui text-content"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>{tr('保持登录 30 天')}</span></label>
+            <Checkbox checked={usePassphrase} onCheckedChange={setUsePassphrase} label={tr('使用登录口令')} />
+            <Checkbox checked={remember} onCheckedChange={setRemember} label={tr('保持登录 30 天')} />
             <Button type="submit" variant="primary" size="lg" disabled={busy}>{tr('连接')}</Button>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
             <input name="device" autoComplete="off" value={device} aria-label={tr('设备名称')} placeholder={tr('设备名称（可选）')} onChange={(e) => setDevice(e.target.value)} className={INPUT_CLS} />
-            <label className="flex items-center gap-2 text-ui text-content"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>{tr('保持登录 30 天')}</span></label>
+            <Checkbox checked={remember} onCheckedChange={setRemember} label={tr('保持登录 30 天')} />
             {admission && (
               <div className="flex flex-col items-center gap-1 rounded-card border border-border-subtle bg-subtle p-4 text-center">
                 <div className="admission-code font-code text-page font-semibold tracking-[var(--tracking-pin)] text-content tabular">{formattedCode}</div>

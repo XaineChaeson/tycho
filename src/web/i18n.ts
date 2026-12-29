@@ -126,6 +126,7 @@ export const english = {
   "下载": "Download",
   "正在读取…": "Loading…",
   "无法读取此文件": "Unable to read this file",
+  "无法读取此目录": "Cannot read this folder",
   "在浏览器中预览 PDF": "Open PDF in browser",
   "请下载后使用本地应用查看。": "Download this file to view it in a local app.",
   "仅显示前 512 KB，可下载完整文件。": "Showing the first 512 KB. Download for the full file.",
@@ -1523,6 +1524,37 @@ export const english = {
   // Phase 18 Track B: Driver Freshness
   "探测路径": "Probed path",
   "上次检查 {0}": "Last checked {0}",
+
+  // Phase 19 Track D: Remote Folder Browser & Picker
+  "选择工作目录": "Choose working folder",
+  "浏览并登记工作目录": "Browse & register working folder",
+  "浏览「{0}」上的目录，选择或登记为工作目录": "Browse folders on {0} to pick or register a working directory.",
+  "主目录 ~": "Home ~",
+  "已登记目录": "Registered folders",
+  "当前路径": "Current path",
+  "手动输入路径": "Enter path manually",
+  "输入绝对路径后按回车跳转": "Enter an absolute path and press Enter",
+  "跳转": "Go",
+  "筛选当前目录…": "Filter current folder…",
+  "显示隐藏目录": "Show hidden folders",
+  "新建文件夹": "New folder",
+  "输入新文件夹名称": "Enter new folder name",
+  "已创建文件夹「{0}」": "Created folder “{0}”",
+  "子目录列表": "Subdirectories",
+  "已登记": "Registered",
+  "进入目录 {0}": "Open folder {0}",
+  "此目录下没有子目录": "No subdirectories in this folder",
+  "没有匹配的子目录": "No matching subdirectories",
+  "目录项过多，仅显示前 500 个子目录，可手动输入路径进入": "Showing the first 500 subdirectories. Enter a path directly to jump.",
+  "选择并登记此目录": "Select & register folder",
+  "选择此目录": "Select this folder",
+  "已登记工作目录「{0}」": "Registered working folder “{0}”",
+  "浏览远程目录": "Browse remote folders",
+  "请先选择执行机器": "Select a machine first",
+  "执行机上线后可浏览远程目录": "Machine must be online to browse remote folders",
+  "浏览或登记远程目录": "Browse or register a remote folder",
+  "浏览并添加": "Browse & add",
+  "+ 浏览并添加新目录…": "+ Browse & add folder…",
 } as const
 
 export const errorMessages: Record<string, string> = {
@@ -1612,6 +1644,11 @@ export const errorMessages: Record<string, string> = {
   GROUP_NOT_FOUND: 'Category not found.',
   INVALID_GROUP_ACTION: 'Unsupported category action.',
   INVALID_REORDER: 'Invalid project order payload.',
+  DIR_NOT_FOUND: 'Target folder does not exist or cannot be accessed.',
+  NOT_A_DIRECTORY: 'Target path is not a directory.',
+  DIR_FORBIDDEN: 'Permission denied while accessing the target folder.',
+  DIR_UNREADABLE: 'Unable to read directory entries (permission denied or protected folder).',
+  DIR_EXISTS: 'A file or folder with that name already exists.',
 }
 
 export type Language = 'zh-CN' | 'en'

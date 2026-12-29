@@ -20,7 +20,7 @@
         --leading-tight: 1.25; --leading-caption: 1.333; --leading-subtitle: 1.375; --leading-ui: 1.4286;
         --weight-regular: 400; --weight-medium: 500; --weight-semibold: 600; --tracking-tight: -0.015em;
         --control-sm: 28px; --control-md: 32px; --control-touch: 44px;
-        --duration-fast: 140ms; --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+        --duration-fast: 140ms; --duration-normal: 200ms; --ease-standard: cubic-bezier(0.2, 0, 0, 1); --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.4, 0, 1, 1);
 
         --surface-rail: #f5f7fa; --surface-subtle: #eef1f6; --surface-card: #ffffff;
         --surface-overlay: #ffffff; --surface-input: #ffffff; --surface-hover: #eaedf3; --surface-active: #dfe5ef;
@@ -94,7 +94,7 @@
         --shadow-lg: 0 0 4px rgba(0, 0, 0, 0.65), 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 var(--stroke-top-highlight);
       }
 
-      @media (prefers-reduced-motion: reduce) { :root { --duration-fast: 0.01ms; } }
+      @media (prefers-reduced-motion: reduce) { :root { --duration-fast: 80ms; --duration-normal: 100ms; } }
       @media (forced-colors: active) {
         :root {
           --surface-rail: Canvas; --surface-subtle: Canvas; --surface-card: Canvas;

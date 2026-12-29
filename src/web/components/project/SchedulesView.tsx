@@ -120,7 +120,7 @@ export function SchedulesView({ project }: { project?: Project }) {
 
   const scheduleBadge = (r: Rule) => r.kind === 'interval' || r.everyMs
     ? (
-      <Lozenge tone="info">
+      <Lozenge tone="info" className="tabular">
         {(() => {
           const iv = decompose(r.everyMs)
           return iv.unit === 'd' ? tr('每 {0} 天', iv.val) : iv.unit === 'h' ? tr('每 {0} 小时', iv.val) : tr('每 {0} 分钟', iv.val)
@@ -134,7 +134,7 @@ export function SchedulesView({ project }: { project?: Project }) {
   const statusBadge = (r: Rule, withNext: boolean) => {
     const err = Boolean(r.lastError || r.error)
     return (
-      <Lozenge tone={err ? 'danger' : !r.enabled ? 'warning' : 'success'}>
+      <Lozenge tone={err ? 'danger' : !r.enabled ? 'warning' : 'success'} className="tabular">
         {err ? tr('失败') : !r.enabled ? (r.next ? tr('已暂停') : tr('已结束')) : withNext ? tr('下次执行 {0}', fmtDate(r.next!)) : tr('已启用')}
       </Lozenge>
     )

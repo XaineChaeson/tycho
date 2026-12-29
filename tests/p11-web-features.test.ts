@@ -227,7 +227,7 @@ test(
     await click('项目设置')
     await click('危险操作')
     await click('永久删除项目')
-    const delModal = page.getByRole('dialog', { name: '永久删除项目' })
+    const delModal = page.getByRole('dialog', { name: '永久删除项目', exact: true })
     await delModal.getByText('不会删除本地代码目录', { exact: false }).waitFor()
     const confirmDelBtn = delModal.getByRole('button', { name: '永久删除项目', exact: true })
     assert.equal(await confirmDelBtn.isDisabled(), true)

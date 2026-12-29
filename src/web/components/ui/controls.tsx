@@ -5,7 +5,6 @@ import {
   Radio as BaseRadio,
   RadioGroup as BaseRadioGroup,
   ScrollArea as BaseScrollArea,
-  Separator as BaseSeparator,
   Toggle as BaseToggle,
   ToggleGroup as BaseToggleGroup,
 } from '@base-ui/react'
@@ -87,7 +86,7 @@ export function SegmentedControl<T extends string = string>({
           className={cn(
             'inline-flex items-center justify-center gap-1.5 rounded-lozenge border border-transparent font-medium text-content-secondary whitespace-nowrap cursor-pointer transition-[background-color,color,border-color,box-shadow] duration-[var(--duration-fast)] ease-ui hover:text-content disabled:cursor-not-allowed disabled:opacity-45',
             'data-[pressed]:border-accent-stroke data-[pressed]:bg-accent-soft data-[pressed]:text-accent data-[pressed]:font-semibold data-[pressed]:shadow-control',
-            size === 'sm' ? 'min-h-[26px] px-2 text-caption' : 'min-h-[28px] px-2.5 text-caption',
+            size === 'sm' ? 'min-h-[24px] px-2 text-caption' : 'min-h-[var(--control-sm)] px-2.5 text-caption',
             '[@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)]',
             fullWidth && 'flex-1',
           )}
@@ -286,7 +285,7 @@ export function Collapsible({
       {/* Per Modern Web Guidance: keep border/padding on nested inner wrapper so hidden="until-found" leaves zero visual artifact */}
       <BaseCollapsible.Panel
         hiddenUntilFound
-        className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-ui h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0"
+        className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-enter h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit"
       >
         <div className={cn(isCard ? 'border-t border-border-subtle px-4 py-3.5' : 'pt-2 pl-6')}>
           {children}
@@ -344,15 +343,6 @@ export function MeterBar({
         />
       </BaseMeter.Track>
     </BaseMeter.Root>
-  )
-}
-
-export function Separator({ orientation = 'horizontal', className }: { orientation?: 'horizontal' | 'vertical'; className?: string }) {
-  return (
-    <BaseSeparator
-      orientation={orientation}
-      className={cn(orientation === 'horizontal' ? 'h-px w-full bg-border-subtle' : 'w-px self-stretch bg-border-subtle', className)}
-    />
   )
 }
 

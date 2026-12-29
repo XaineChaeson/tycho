@@ -1,6 +1,6 @@
 import type { Control, Driver, Machine, Option, Project, Topic } from '../../contracts/api.ts'
 
-export const EFFORT_RANK = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
+const EFFORT_RANK = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
 export const isModelControl = (c: Control) => c.category === 'model' || c.id === 'model'
 export const isEffortControl = (c: Control) =>
   c.category === 'effort' || ['effort', 'reasoning_effort', 'thinking_level'].includes(c.id)
@@ -8,7 +8,7 @@ export const isPermissionControl = (c: Control) =>
   c.category === 'permission' || c.category === 'mode' || ['mode', 'permissions', 'permission', 'approvalPolicy'].includes(c.id)
 export const actualId = (c: Control) => c.actual ?? c.current
 
-export function sortEfforts(list: Option[]): Option[] {
+function sortEfforts(list: Option[]): Option[] {
   return [...list].sort((a, b) => {
     const ia = EFFORT_RANK.indexOf(a.id.toLowerCase() as (typeof EFFORT_RANK)[number])
     const ib = EFFORT_RANK.indexOf(b.id.toLowerCase() as (typeof EFFORT_RANK)[number])

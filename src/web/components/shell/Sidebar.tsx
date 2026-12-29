@@ -2,7 +2,6 @@ import {
   Activity,
   ArchiveRestore,
   CalendarClock,
-  ChevronDown,
   ChevronRight,
   FolderPlus,
   Inbox,
@@ -16,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale, useTheme } from '../../lib/i18n-react.ts'
@@ -47,12 +46,14 @@ export function Sidebar({
   route,
   activeProjectId,
   mobileOpen,
+  desktopCollapsed = false,
   onCloseMobile,
   onOpenCommand,
 }: {
   route: Route
   activeProjectId?: string
   mobileOpen: boolean
+  desktopCollapsed?: boolean
   onCloseMobile: () => void
   onOpenCommand: () => void
 }) {
@@ -67,6 +68,76 @@ export function Sidebar({
   const [dissolveTarget, setDissolveTarget] = useState<string | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<Project | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
+  const drawerRef = useRef<HTMLDivElement | null>(null)
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null)
+  const prevFocusRef = useRef<HTMLElement | null>(null)
+  const wasMobileOpenRef = useRef(false)
+
+  useEffect(() => {
+    if (mobileOpen) {
+      wasMobileOpenRef.current = true
+      prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      const focusIntoDrawer = () => {
+        const focusTarget =
+          (closeBtnRef.current && closeBtnRef.current.offsetParent !== null ? closeBtnRef.current : null) ??
+          drawerRef.current?.querySelector<HTMLElement>('button:not([disabled]),[href],input:not([disabled])') ??
+          drawerRef.current
+        focusTarget?.focus({ preventScroll: true })
+      }
+      focusIntoDrawer()
+      const raf = requestAnimationFrame(() => {
+        if (!drawerRef.current?.contains(document.activeElement)) focusIntoDrawer()
+      })
+      return () => cancelAnimationFrame(raf)
+    }
+    if (wasMobileOpenRef.current) {
+      wasMobileOpenRef.current = false
+      const prev = prevFocusRef.current
+      prevFocusRef.current = null
+      const active = document.activeElement
+      const activeInDrawer = !active || active === document.body || Boolean(drawerRef.current?.contains(active))
+      const hasModal = Boolean(
+        document.querySelector('[role="dialog"][aria-modal="true"]:not([data-closed]),[role="alertdialog"]:not([data-closed])'),
+      )
+      if (activeInDrawer && !hasModal && prev?.isConnected) {
+        prev.focus({ preventScroll: true })
+      }
+    }
+  }, [mobileOpen])
+
+  useEffect(() => {
+    if (!mobileOpen) return
+    const overlayGuard =
+      '[role="dialog"][aria-modal="true"]:not([data-closed]),[role="alertdialog"]:not([data-closed]),[role="menu"]:not([data-closed]),[role="listbox"]:not([data-closed]),[data-testid="quota-dial-popover"]'
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      if (e.key === 'Escape') {
+        if (document.querySelector(overlayGuard)) return
+        e.preventDefault()
+        onCloseMobile()
+        return
+      }
+      if (e.key === 'Tab' && drawerRef.current && !document.querySelector(overlayGuard)) {
+        const focusables = [
+          ...drawerRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((el) => el.offsetParent !== null)
+        if (!focusables.length) return
+        const first = focusables[0]!
+        const last = focusables[focusables.length - 1]!
+        if (e.shiftKey && (document.activeElement === first || !drawerRef.current.contains(document.activeElement))) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && (document.activeElement === last || !drawerRef.current.contains(document.activeElement))) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mobileOpen, onCloseMobile])
 
   const visible = useMemo(
     () =>
@@ -147,17 +218,16 @@ export function Sidebar({
       <div className="flex h-[var(--topbar-height)] items-center gap-2.5 border-b border-border-subtle px-3">
         <TychoLogo size={22} />
         <b className="flex-1 text-subtitle font-semibold tracking-[var(--tracking-tight)] text-content">tycho</b>
-        {mobileOpen && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={tr('关闭导航')}
-            onClick={onCloseMobile}
-            className="md:hidden"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </Button>
-        )}
+        <Button
+          ref={closeBtnRef}
+          variant="ghost"
+          size="icon"
+          aria-label={tr('关闭导航')}
+          onClick={onCloseMobile}
+          className="md:hidden"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </Button>
       </div>
 
       <nav aria-label={tr('工作台')} className="flex flex-col gap-0.5 p-2">
@@ -207,13 +277,15 @@ export function Sidebar({
                 type="button"
                 aria-expanded={archivedOpen}
                 onClick={() => setArchivedOpen((v) => !v)}
-                className="flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center gap-1.5 rounded-control px-2 py-1 text-caption font-medium text-content-secondary hover:bg-hover cursor-pointer"
+                className="flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center gap-1.5 rounded-control px-2 py-1 text-caption font-medium text-content-secondary hover:bg-hover cursor-pointer"
               >
-                {archivedOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
+                <ChevronRight
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 transition-transform duration-[var(--duration-fast)] ease-ui',
+                    archivedOpen && 'rotate-90',
+                  )}
+                  aria-hidden="true"
+                />
                 <span className="truncate">{tr('已归档项目')}</span>
                 <small className="ml-auto tabular">{archived.length}</small>
               </button>
@@ -359,14 +431,29 @@ export function Sidebar({
 
   return (
     <>
-      {mobileOpen && (
-        <div
-          aria-hidden="true"
-          onClick={onCloseMobile}
-          className="fixed inset-0 z-[var(--z-drawer-backdrop)] bg-backdrop md:hidden"
-        />
-      )}
-      <div className={cn(mobileOpen ? 'fixed inset-y-0 left-0 z-[var(--z-drawer)] md:static' : 'hidden md:block')}>
+      <div
+        aria-hidden="true"
+        onClick={onCloseMobile}
+        className={cn(
+          'fixed inset-0 z-[var(--z-drawer-backdrop)] bg-backdrop transition-opacity md:hidden',
+          mobileOpen
+            ? 'opacity-100 duration-[var(--duration-normal)] ease-enter starting:opacity-0'
+            : 'pointer-events-none opacity-0 duration-[var(--duration-fast)] ease-exit',
+        )}
+      />
+      <div
+        ref={drawerRef}
+        tabIndex={-1}
+        className={cn(
+          'fixed inset-y-0 left-0 z-[var(--z-drawer)] motion-reduce:translate-x-0',
+          desktopCollapsed
+            ? 'md:hidden'
+            : 'md:static md:visible md:opacity-100 md:translate-x-0 md:pointer-events-auto md:transition-none',
+          mobileOpen
+            ? 'visible translate-x-0 opacity-100 transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter starting:-translate-x-full starting:opacity-0 motion-reduce:starting:translate-x-0'
+            : 'invisible -translate-x-full opacity-0 pointer-events-none transition-[opacity,translate,visibility] duration-[var(--duration-fast)] ease-exit',
+        )}
+      >
         {rail}
       </div>
 

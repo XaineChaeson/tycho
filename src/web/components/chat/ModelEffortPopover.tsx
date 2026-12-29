@@ -261,7 +261,13 @@ export function ModelEffortPopover({
             </span>
           )}
           <span className="truncate">{triggerText}</span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+          <ChevronDown
+            className={cn(
+              'h-3.5 w-3.5 shrink-0 text-content-secondary transition-transform duration-[var(--duration-fast)] ease-ui',
+              open && 'rotate-180',
+            )}
+            aria-hidden="true"
+          />
         </Button>
       }
     >
@@ -309,7 +315,7 @@ export function ModelEffortPopover({
                   aria-selected={d.id === driver?.id}
                   onClick={() => onSelectDriver(d.id)}
                   className={cn(
-                    'inline-flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center gap-1 rounded-control border px-2 py-0.5 text-caption font-medium cursor-pointer',
+                    'inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center gap-1 rounded-control border px-2 py-0.5 text-caption font-medium cursor-pointer',
                     d.id === driver?.id
                       ? 'border-accent-stroke bg-selected text-accent font-semibold'
                       : 'border-border-subtle bg-card text-content-secondary hover:bg-hover hover:text-content',
@@ -333,7 +339,7 @@ export function ModelEffortPopover({
                 aria-checked={!isManaged}
                 onClick={() => selectAccountSource(null)}
                 className={cn(
-                  'inline-flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-center gap-1 rounded-control border px-2 py-0.5 text-caption font-medium cursor-pointer',
+                  'inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-center gap-1 rounded-control border px-2 py-0.5 text-caption font-medium cursor-pointer',
                   !isManaged
                     ? 'border-accent-stroke bg-selected text-accent font-semibold'
                     : 'border-border-subtle bg-card text-content-secondary hover:bg-hover hover:text-content',
@@ -351,7 +357,7 @@ export function ModelEffortPopover({
                     aria-checked={picked}
                     onClick={() => selectAccountSource(m.id)}
                     className={cn(
-                      'inline-flex max-w-[180px] min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-center gap-1 rounded-control border px-2 py-0.5 text-caption font-medium cursor-pointer',
+                      'inline-flex max-w-[180px] min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-center gap-1 rounded-control border px-2 py-0.5 text-caption font-medium cursor-pointer',
                       picked
                         ? 'border-accent-stroke bg-selected text-accent font-semibold'
                         : 'border-border-subtle bg-card text-content-secondary hover:bg-hover hover:text-content',
@@ -389,7 +395,7 @@ export function ModelEffortPopover({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={tr('搜索模型…')}
                   aria-label={tr('搜索模型…')}
-                  className="min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full rounded-control border border-border-strong bg-input pl-8 pr-2.5 text-caption text-content"
+                  className="min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full rounded-control border border-border-strong bg-input pl-8 pr-2.5 text-caption text-content"
                 />
               </div>
             )}
@@ -403,7 +409,7 @@ export function ModelEffortPopover({
                   setOpen(false)
                 }}
                 className={cn(
-                  'flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui cursor-pointer hover:bg-hover',
+                  'flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui cursor-pointer hover:bg-hover',
                   selectedModelId === undefined && 'bg-selected text-accent font-medium',
                 )}
               >
@@ -432,7 +438,7 @@ export function ModelEffortPopover({
                           setOpen(false)
                         }}
                         className={cn(
-                          'flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui cursor-pointer hover:bg-hover',
+                          'flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui cursor-pointer hover:bg-hover',
                           isPicked && 'bg-selected text-accent font-medium',
                         )}
                       >
@@ -474,7 +480,7 @@ export function ModelEffortPopover({
                 aria-pressed={selectedEffortId === undefined}
                 onClick={() => onSelectEffort(effortCtrl, undefined)}
                 className={cn(
-                  'inline-flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-control border px-2 py-0.5 text-caption cursor-pointer',
+                  'inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-control border px-2 py-0.5 text-caption cursor-pointer',
                   selectedEffortId === undefined
                     ? 'border-accent-stroke bg-selected text-accent font-semibold'
                     : 'border-border-subtle bg-card text-content-secondary hover:bg-hover hover:text-content',
@@ -489,7 +495,7 @@ export function ModelEffortPopover({
                   aria-pressed={selectedEffortId === opt.id}
                   onClick={() => onSelectEffort(effortCtrl, opt.id)}
                   className={cn(
-                    'inline-flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-control border px-2.5 py-0.5 text-caption cursor-pointer',
+                    'inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-control border px-2.5 py-0.5 text-caption cursor-pointer',
                     selectedEffortId === opt.id
                       ? 'border-accent-stroke bg-selected text-accent font-semibold'
                       : 'border-border-subtle bg-card text-content hover:bg-hover',

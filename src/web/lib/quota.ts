@@ -236,7 +236,7 @@ export function extractQuotaMeters(
   return { meters, notes: [...new Set(notes)] }
 }
 
-export function countQuotaMeters(usage: unknown): number {
+function countQuotaMeters(usage: unknown): number {
   return extractQuotaMeters(usage).meters.length
 }
 

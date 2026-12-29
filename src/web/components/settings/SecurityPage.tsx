@@ -138,7 +138,7 @@ export function SecurityPage() {
             title={tr('新设备准入（6位码）')}
             badge={
               q.data.admissions.length > 0 ? (
-                <Lozenge tone="warning">{q.data.admissions.length}</Lozenge>
+                <Lozenge tone="warning" className="tabular">{q.data.admissions.length}</Lozenge>
               ) : undefined
             }
             className={cn(q.data.admissions.length > 0 && 'border-status-warning-stroke')}
@@ -231,7 +231,7 @@ export function SecurityPage() {
                 }
                 description={
                   q.data.pass.configured && q.data.pass.updatedAt
-                    ? tr('更新于 {0}', fmtDate(q.data.pass.updatedAt))
+                    ? <span className="tabular">{tr('更新于 {0}', fmtDate(q.data.pass.updatedAt))}</span>
                     : tr('可与连接密钥并行使用，仅保存 scrypt 哈希文件，不写入数据库。')
                 }
               >

@@ -222,7 +222,7 @@ export function FolderTree({
             }}
             style={{ paddingInlineStart: `${level * 14 + 8}px` }}
             className={cn(
-              'group flex min-h-[30px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control pr-2 py-1 text-ui cursor-pointer select-none transition-[background-color,color] duration-[var(--duration-fast)] ease-ui',
+              'group flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control pr-2 py-1 text-ui cursor-pointer select-none transition-[background-color,color] duration-[var(--duration-fast)] ease-ui',
               isActive
                 ? 'bg-selected text-accent font-medium'
                 : 'text-content hover:bg-hover',

@@ -57,8 +57,9 @@ const PICKER_CLS =
   'rounded-control border border-border bg-rail px-3 py-1.5 text-left text-ui text-content cursor-pointer hover:bg-hover ' +
   'transition-[background-color] duration-[var(--duration-fast)] ease-ui'
 const CLEAR_BTN_CLS =
-  'absolute right-1.5 inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-chip ' +
-  'text-content-tertiary hover:bg-hover hover:text-content cursor-pointer'
+  'absolute right-1.5 [@media(pointer:coarse)]:right-0 inline-flex min-h-[24px] min-w-[24px] ' +
+  '[@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] ' +
+  'items-center justify-center rounded-chip text-content-tertiary hover:bg-hover hover:text-content cursor-pointer'
 const TOC_RAIL_CLS =
   'hidden @[1100px]:flex flex-col gap-3 sticky top-4 max-h-[calc(100dvh-140px)] overflow-y-auto ' +
   'rounded-card border border-border-subtle bg-rail/50 p-3.5'
@@ -643,7 +644,7 @@ export function WikiView({ project, compact }: { project: Project; compact?: boo
       const text = (el.textContent || '').trim()
       const slug = text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 48)
       const id = `wiki-toc-${idx}-${slug || 'sec'}`
-      el.id = id; el.tabIndex = -1
+      el.id = id; el.tabIndex = -1; el.classList.add('scroll-mt-4')
       return { id, text, level: Number(el.tagName[1]) as 1 | 2 | 3 }
     })
     setTocItems(items); setActiveHeadingId(items[0]?.id ?? '')
@@ -781,7 +782,7 @@ export function WikiView({ project, compact }: { project: Project; compact?: boo
             type="search" value={search} aria-label={tr('搜索知识库')} placeholder={tr('搜索标题和正文')}
             onChange={(e) => { setSearch(e.target.value); if (!e.target.value) setQueryText('') }}
             onKeyDown={(e) => { if (e.key === 'Enter' && !isImeEvent(e)) setQueryText(search.trim()) }}
-            className={cn(INPUT_CLS, 'w-full pl-8 pr-7')}
+            className={cn(INPUT_CLS, 'w-full pl-8 pr-7 [@media(pointer:coarse)]:pr-11')}
           />
           {search && (
             <button type="button" aria-label={tr('清空')} onClick={() => { setSearch(''); setQueryText('') }} className={CLEAR_BTN_CLS}>

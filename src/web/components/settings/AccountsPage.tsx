@@ -320,7 +320,7 @@ export function AccountsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="m-0 text-subtitle font-semibold text-content">{tr('自定义 API Key / 网关账号')}</h2>
-                <Lozenge tone="neutral">{managed.length}</Lozenge>
+                <Lozenge tone="neutral" className="tabular">{managed.length}</Lozenge>
               </div>
               <Button size="sm" variant="ghost" onClick={() => openAddSheet('managed')}>
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -361,7 +361,7 @@ export function AccountsPage() {
                           {isPref && <Lozenge tone="info">{tr('默认账号')}</Lozenge>}
                           {!item.hasSecret && <Lozenge tone="danger">{tr('缺少密钥')}</Lozenge>}
                           {cardTest ? (
-                            <Lozenge tone={cardTest.ok ? 'success' : 'danger'}>
+                            <Lozenge tone={cardTest.ok ? 'success' : 'danger'} className="tabular">
                               {cardTest.ok ? tr('连通正常 · {0}ms', cardTest.latencyMs) : tr('连通失败')}
                             </Lozenge>
                           ) : item.lastTestOk !== undefined ? (
@@ -377,7 +377,7 @@ export function AccountsPage() {
                           <span>·</span>
                           <span>{item.providerUrl || tr('官方默认端点')}</span>
                           <span>·</span>
-                          <span>{tr('更新于 {0}', fmtDate(item.updatedAt))}</span>
+                          <span className="tabular">{tr('更新于 {0}', fmtDate(item.updatedAt))}</span>
                         </span>
                       }
                       actions={
@@ -391,7 +391,7 @@ export function AccountsPage() {
                       footer={
                         <div className="flex w-full flex-wrap items-center gap-2">
                           <Button size="sm" disabled={testingId === item.id || !item.hasSecret} onClick={() => void testManaged(item)}>
-                            {testingId === item.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
+                            {testingId === item.id ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
                             <span>{tr('测试连通')}</span>
                           </Button>
                           <Button size="sm" onClick={() => openEditManaged(item)}>
@@ -425,7 +425,7 @@ export function AccountsPage() {
                                   type="button"
                                   className="inline-flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-lozenge focus-visible:outline-2 focus-visible:outline-focus cursor-pointer"
                                 >
-                                  <Lozenge tone="neutral">+{extraModels.length}</Lozenge>
+                                  <Lozenge tone="neutral" className="tabular">+{extraModels.length}</Lozenge>
                                 </button>
                               </Tooltip>
                             )}
@@ -446,7 +446,7 @@ export function AccountsPage() {
                             <Lozenge tone="neutral">{tr('全部已接入机器')}</Lozenge>
                           )}
                           {boundProjects.length > 0 && (
-                            <Lozenge tone="info">{tr('已绑定 {0} 个项目', boundProjects.length)}</Lozenge>
+                            <Lozenge tone="info" className="tabular">{tr('已绑定 {0} 个项目', boundProjects.length)}</Lozenge>
                           )}
                         </div>
                       </SettingRow>
@@ -487,7 +487,7 @@ export function AccountsPage() {
           {orphanSaved.length > 0 && (
             <Collapsible
               defaultOpen title={tr('失效偏好与历史迁移')} description={tr('当前没有机器报告此登录')}
-              badge={<Lozenge tone="warning">{tr('{0} 项', orphanSaved.length)}</Lozenge>}
+              badge={<Lozenge tone="warning" className="tabular">{tr('{0} 项', orphanSaved.length)}</Lozenge>}
             >
               <div className="-mx-4 -my-3.5 divide-y divide-border-subtle">
                 {orphanSaved.map((item) => {
@@ -507,7 +507,7 @@ export function AccountsPage() {
           {imported.length > 0 && (
             <Collapsible
               title={tr('已迁移的旧版账号')} description={tr('来自 2.9.44 的只读账号元数据，不含明文密钥。')}
-              badge={<Lozenge tone="neutral">{tr('{0} 项', imported.length)}</Lozenge>}
+              badge={<Lozenge tone="neutral" className="tabular">{tr('{0} 项', imported.length)}</Lozenge>}
             >
               <div className="-mx-4 -my-3.5">
                 <SimpleTable

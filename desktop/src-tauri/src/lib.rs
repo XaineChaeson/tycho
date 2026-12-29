@@ -415,6 +415,10 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         font-family: var(--font-sans, "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif);
         font-size: var(--text-sm, 0.875rem); line-height: var(--leading-ui, 1.4286);
         font-variant-numeric: tabular-nums; box-shadow: var(--shadow-md, var(--tdu-shadow));
+        transition: opacity var(--duration-normal, 200ms) var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)), transform var(--duration-normal, 200ms) var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+      }
+      @starting-style {
+        #tycho-desktop-update-bar { opacity: 0; transform: translateY(-6px); }
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) #tycho-desktop-update-bar {
@@ -463,6 +467,13 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
       #tycho-desktop-update-bar .tdu-btn-secondary { border: 1px solid var(--stroke-default, var(--tdu-border)); background-color: var(--surface-card, var(--tdu-btn-bg)); color: var(--ink-primary, var(--tdu-fg)); }
       #tycho-desktop-update-bar .tdu-btn-secondary:hover { background-color: var(--surface-hover, var(--tdu-btn-hover)); }
       #tycho-desktop-update-bar[inert], #tycho-desktop-update-bar[data-modal-inert="true"] { pointer-events: none; }
+      @media (pointer: coarse) {
+        #tycho-desktop-update-bar .tdu-btn { min-height: var(--control-touch, 44px); min-width: var(--control-touch, 44px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #tycho-desktop-update-bar { transition: opacity var(--duration-normal, 100ms) linear; }
+        #tycho-desktop-update-bar .tdu-btn { transition-duration: var(--duration-fast, 80ms); }
+      }
       @media (forced-colors: active) { #tycho-desktop-update-bar { background-color: Canvas; color: CanvasText; border-color: ButtonBorder; box-shadow: none; } }
     `;
     (document.head || document.documentElement).appendChild(style);

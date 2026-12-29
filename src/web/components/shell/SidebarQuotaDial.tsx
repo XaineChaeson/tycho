@@ -228,7 +228,7 @@ export function SidebarQuotaDial({ onNavigate }: { onNavigate?: () => void }) {
         >
           <BasePopover.Popup
             data-testid="quota-dial-popover"
-            className="w-[min(276px,calc(100vw-16px))] max-h-[min(76dvh,520px)] overflow-y-auto rounded-panel border border-border bg-panel p-3 text-caption text-content shadow-popover outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0"
+            className="w-[min(272px,calc(100vw-16px))] max-h-[min(76dvh,520px)] overflow-y-auto rounded-panel border border-border bg-panel p-3 text-caption text-content shadow-popover outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:ease-exit motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100"
           >
             <div className="mb-2 flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
               <BasePopover.Title className="m-0 text-ui font-semibold text-content">
@@ -369,7 +369,7 @@ export function SidebarQuotaDial({ onNavigate }: { onNavigate?: () => void }) {
               <button
                 type="button"
                 onClick={openUsage}
-                className="mt-2 flex min-h-[26px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center justify-center rounded-control border-t border-border-subtle pt-2 text-micro font-medium text-content-secondary tabular transition-[background-color,color] duration-[var(--duration-fast)] ease-ui hover:bg-hover hover:text-content cursor-pointer"
+                className="mt-2 flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center justify-center rounded-control border-t border-border-subtle pt-2 text-micro font-medium text-content-secondary tabular transition-[background-color,color] duration-[var(--duration-fast)] ease-ui hover:bg-hover hover:text-content cursor-pointer"
               >
                 +{hiddenCount} {tr('更多账号')}
               </button>

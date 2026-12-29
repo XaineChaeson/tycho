@@ -3,8 +3,7 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
-import { Button, ErrorState, LoadingState, Lozenge, PageHeader, SettingRow, SettingsGroup, type StatusTone } from '../ui/index.ts'
-import { KpiStrip } from '../settings/shared.tsx'
+import { Button, ErrorState, KpiStrip, LoadingState, Lozenge, PageHeader, SettingRow, SettingsGroup, type StatusTone } from '../ui/index.ts'
 
 type WorkSummary = { id: string; name: string; project: string; topic?: string; state: string }
 const workTone = (s: string): StatusTone => s === 'active' ? 'info' : s === 'paused' ? 'warning' : 'neutral'
@@ -22,7 +21,7 @@ export function OverviewView() {
 
   return (
     <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-5 px-4 py-6 sm:px-6">
-      <PageHeader title={tr('工作概览')} subtitle={tr('{0} 项未完成 · {1} 台在线 · {2} 个项目', activeWorks.length, onlineCount, activeIds.size)} />
+      <PageHeader title={tr('工作概览')} subtitle={<span className="tabular">{tr('{0} 项未完成 · {1} 台在线 · {2} 个项目', activeWorks.length, onlineCount, activeIds.size)}</span>} />
       {isLoading ? <LoadingState /> : error ? <ErrorState message={(error as Error).message} onRetry={() => void refetch()} /> : (
         <>
           <KpiStrip items={[{ label: tr('未完成工作'), value: activeWorks.length }, { label: tr('在线机器'), value: `${onlineCount} / ${state.nodes.length}` }, { label: tr('活跃项目'), value: activeIds.size }, { label: tr('最近对话'), value: activeTopics.length }]} />
@@ -36,7 +35,7 @@ export function OverviewView() {
           </SettingsGroup>
           <SettingsGroup title={tr('最近对话')} actions={activeTopics.length > shownTopics.length && <span className="text-caption text-content-secondary tabular">{`${shownTopics.length} / ${activeTopics.length}`}</span>}>
             {shownTopics.length === 0 ? <div className="px-4 py-4 text-caption text-content-secondary">{tr('暂无对话')}</div> : shownTopics.map((t) => (
-              <SettingRow key={t.id} label={t.name} description={`${projectName(t.project)} · ${fmtDate(t.updated)}`}>
+              <SettingRow key={t.id} label={t.name} description={<span className="tabular">{`${projectName(t.project)} · ${fmtDate(t.updated)}`}</span>}>
                 <Button size="sm" onClick={() => navigateProject(t.project, t.id, 'chat')}>{tr('继续')}</Button>
               </SettingRow>
             ))}

@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { WebSocket } from 'ws'
 import type { Driver, FileRef, Machine } from '../contracts/api.ts'
-import { ensure, uid } from '../contracts/errors.ts'
+import { Fault, ensure, uid } from '../contracts/errors.ts'
 import type { ManagedAuthRuntime, NativeEvent, Open } from '../contracts/native.ts'
 import {
   TYCHO_PROTOCOL_VERSION,
@@ -373,15 +373,11 @@ export class AgentNode {
               }, 350)
             }
           },
-          (error) =>
-            this.send({
-              id: msg.id,
-              type: 'result',
-              error: scrubSecrets(
-                error instanceof Error ? error.message : '操作失败',
-                inspectAuth ? [inspectAuth.secret] : undefined,
-              ),
-            }),
+          (error) => {
+            const scrubbed = scrubSecrets(error instanceof Error ? error.message : '操作失败', inspectAuth ? [inspectAuth.secret] : undefined)
+            const fault = error instanceof Fault ? { status: error.status, ...(error.code ? { code: error.code } : {}) } : {}
+            this.send({ id: msg.id, type: 'result', error: scrubbed, ...fault })
+          },
         )
       }
       if (msg.type === 'job') {

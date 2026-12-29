@@ -241,7 +241,7 @@ export function UsagePage() {
         subtitle={tr('仅统计原生工具报告的数据。未报告用量的回合不计入令牌总数。')}
         actions={
           <Button size="sm" disabled={busy} onClick={() => void refreshQuota()}>
-            <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} aria-hidden="true" />
+            <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
             <span>{tr('刷新额度')}</span>
           </Button>
         }
@@ -298,7 +298,7 @@ export function UsagePage() {
                               <span className="text-content-tertiary">+{extraMembers}</span>
                             )}
                             {q.updatedAt && (
-                              <span className="whitespace-nowrap text-content-tertiary">
+                              <span className="whitespace-nowrap text-content-tertiary tabular">
                                 {tr('更新于 {0}', fmtDate(q.updatedAt))}
                               </span>
                             )}
@@ -307,7 +307,7 @@ export function UsagePage() {
                           <>
                             <StatusDot tone={q.online ? 'online' : 'offline'} label={q.nodeName} />
                             {q.updatedAt && (
-                              <span className="whitespace-nowrap text-content-tertiary">
+                              <span className="whitespace-nowrap text-content-tertiary tabular">
                                 {tr('更新于 {0}', fmtDate(q.updatedAt))}
                               </span>
                             )}
@@ -327,7 +327,7 @@ export function UsagePage() {
                               <div key={m.node} className="flex items-center justify-between gap-3 tabular">
                                 <StatusDot tone={m.online ? 'online' : 'offline'} label={m.nodeName} />
                                 {m.updatedAt && (
-                                  <span className="text-content-tertiary">{fmtDate(m.updatedAt)}</span>
+                                  <span className="text-content-tertiary tabular">{fmtDate(m.updatedAt)}</span>
                                 )}
                               </div>
                             ))}
@@ -338,7 +338,7 @@ export function UsagePage() {
                           type="button"
                           className="inline-flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center rounded-lozenge focus-visible:outline-2 focus-visible:outline-focus cursor-pointer"
                         >
-                          <Lozenge tone="neutral">
+                          <Lozenge tone="neutral" className="tabular">
                             <Monitor className="h-3 w-3" aria-hidden="true" />
                             <span>{tr('{0} 台机器共享', card.members.length)}</span>
                           </Lozenge>
