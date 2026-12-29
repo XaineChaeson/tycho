@@ -16,13 +16,6 @@ export function sortEfforts(list: Option[]): Option[] {
   })
 }
 
-/** Strip ONLY ephemeral single-turn Turbo flags; preserve explicit `""` (3-state reset). */
-export function cleanSettings(settings?: Record<string, string>): Record<string, string> {
-  const next: Record<string, string> = {}
-  for (const [k, v] of Object.entries(settings || {})) if (k !== 'confirmTurbo' && !(k === 'mode' && v === 'turbo')) next[k] = v
-  return next
-}
-
 /** 3-state setting update: `undefined` = inherit (delete), `""` = explicit reset, non-empty = override. */
 export function setThreeState(prev: Record<string, string>, key: string, value: string | undefined): Record<string, string> {
   const next = { ...prev }

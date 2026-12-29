@@ -57,6 +57,7 @@ export type Rule = {
   zone?: string
   missed: 'skip' | 'once'
   broadcastGroups?: string[]
+  readOnly?: boolean
   enabled: boolean
   error?: string
   lastError?: string
@@ -100,7 +101,7 @@ export type IncomingHandoff = {
 }
 
 type WorkMeta = Pick<Work, 'claimId' | 'clientInstance' | 'scope' | 'acceptance' | 'verdict'>
-type RuleMeta = Pick<Rule, 'kind' | 'everyMs' | 'runAt' | 'expiresAt' | 'broadcastGroups' | 'lastError' | 'errorCount' | 'source'>
+type RuleMeta = Pick<Rule, 'kind' | 'everyMs' | 'runAt' | 'expiresAt' | 'broadcastGroups' | 'readOnly' | 'lastError' | 'errorCount' | 'source'>
 type WorkReqReceipt = { workId: string; digest: string }
 
 const MIN_INTERVAL_MS = 1_000
@@ -108,9 +109,6 @@ const MAX_INTERVAL_MS = 366 * 24 * 60 * 60 * 1_000
 export const MAX_PROJECTION_WINDOW_MS = 14 * 24 * 60 * 60 * 1_000
 export const MAX_PROJECTIONS_PER_RULE = 48
 export const MAX_PROJECTIONS_TOTAL = 480
-const FORBIDDEN_SCHEDULE_KEYS = new Set([
-  'mode', 'permissions', 'permission', 'approvalPolicy', 'confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm',
-])
 const TRANSIENT_CODES = new Set(['MAINTENANCE_PAUSED', 'NODE_OFFLINE', 'NODE_TIMEOUT', 'SQLITE_BUSY', 'DATABASE_BUSY'])
 
 const resolveStore = (hubOrStore: Hub | Store): Store => ('store' in hubOrStore ? hubOrStore.store : hubOrStore)
@@ -431,6 +429,7 @@ function hydrateRule(store: Store, raw: Rule): Rule {
     runAt: meta?.runAt ?? (kind === 'once' ? (raw.next ?? undefined) : undefined),
     expiresAt: meta?.expiresAt,
     broadcastGroups: meta?.broadcastGroups,
+    readOnly: meta?.readOnly,
     lastError: meta?.lastError ?? raw.error,
     errorCount: meta?.errorCount,
     source: meta?.source,
@@ -442,7 +441,7 @@ function saveRuleRecord(store: Store, rule: Rule): Rule {
   store.putRule(rule)
   const meta: RuleMeta = compact({
     kind: rule.kind, everyMs: rule.everyMs, runAt: rule.runAt, expiresAt: rule.expiresAt,
-    broadcastGroups: rule.broadcastGroups, lastError: rule.lastError, errorCount: rule.errorCount, source: rule.source,
+    broadcastGroups: rule.broadcastGroups, readOnly: rule.readOnly, lastError: rule.lastError, errorCount: rule.errorCount, source: rule.source,
   })
   store.putMeta('rule-meta', rule.id, meta, rule.project)
   return rule
@@ -570,15 +569,10 @@ function computeNextAfter(rule: Rule, after: number): number | null {
   return next !== null && rule.expiresAt !== undefined && next > rule.expiresAt ? null : next
 }
 
-function safeScheduledSettings(base: Record<string, string> | undefined, readOnly: boolean): Record<string, string> {
-  const filtered: Record<string, string> = {}
-  if (base) {
-    for (const [k, v] of Object.entries(base)) if (!FORBIDDEN_SCHEDULE_KEYS.has(k)) filtered[k] = v
-  }
-  filtered.schedule = 'true'
-  if (readOnly) filtered.readOnly = 'true'
-  else delete filtered.readOnly
-  return filtered
+function scheduledSettings(base: Record<string, string> | undefined, explicitReadOnly: boolean): Record<string, string> {
+  const next: Record<string, string> = { ...(base ?? {}), schedule: 'true' }
+  if (explicitReadOnly) next.readOnly = 'true'
+  return next
 }
 
 function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'mode'>) {
@@ -671,6 +665,7 @@ export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSo
     id, project, work, mode, kind, topic: dest.topic?.id, binding: dest.binding, next, nextRunAt: next,
     cron, everyMs, runAt, expiresAt, tz, enabled: body.enabled !== false, missed: body.missed === 'skip' ? 'skip' : 'once',
     broadcastGroups: body.broadcastGroups !== undefined ? normalizeBroadcastGroups(body.broadcastGroups) : before?.broadcastGroups,
+    readOnly: body.readOnly !== undefined ? (body.readOnly === true ? true : undefined) : before?.readOnly,
     text: required(body.text ?? before?.text, '定时内容', 50_000),
     title: required(body.title ?? before?.title, '定时名称', 140),
     source,
@@ -729,12 +724,15 @@ export function fire(hub: Hub, id: string, manual = false, now = Date.now()): Fi
       ensure(hub.live.has(dest.node), '目标机器离线', 409, 'NODE_OFFLINE')
 
       const { project, work, topic, node, driver, cwd } = dest
-      const independent = rule.mode === 'independent'
-      const safeSettings = safeScheduledSettings(project.settings, independent)
+      const explicitReadOnly = rule.readOnly === true
+      const inheritedSettings = scheduledSettings(
+        rule.mode === 'conversation' ? topic!.settings : project.settings,
+        explicitReadOnly,
+      )
       const session =
         rule.mode === 'conversation'
           ? topic!
-          : hub.topic({ project: project.id, node, driver, cwd, name: `定时 · ${rule.title}`, settings: safeSettings })
+          : hub.topic({ project: project.id, node, driver, cwd, name: `定时 · ${rule.title}`, settings: inheritedSettings })
       const trimmedRuleText = rule.text.trimStart()
       const text =
         rule.mode === 'work'
@@ -745,7 +743,8 @@ export function fire(hub: Hub, id: string, manual = false, now = Date.now()): Fi
             ? trimmedRuleText
             : rule.text
       run.topic = session.id
-      hub.send({ id: key, topic: session.id, text, settings: independent ? safeSettings : {} })
+      const turnOverrides: Record<string, string> = { schedule: 'true', ...(explicitReadOnly ? { readOnly: 'true' } : {}) }
+      hub.send({ id: key, topic: session.id, text, settings: turnOverrides })
     }
 
     rule.error = rule.lastError = undefined

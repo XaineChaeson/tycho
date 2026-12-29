@@ -201,12 +201,22 @@ export const route: Route = async ({ method, url, body, hub, store, login, data,
       ? topic.thread
       : undefined
 
-  // Never forward permissions, mode, approvalPolicy, confirmTurbo, or mcp!
-  const model = bodyModel ?? (topic?.settings?.model || project.settings?.model || undefined)
-  const effort = bodyEffort ?? (topic?.settings?.effort || project.settings?.effort || undefined)
+  const explicitReadOnly = body?.mode === 'read_only' || body?.readOnly === true
+  const inheritedSettings: Record<string, string> = {
+    ...(project.settings ?? {}),
+    ...(topic?.settings ?? {}),
+  }
+  const model = bodyModel ?? (inheritedSettings.model || undefined)
+  const effort = bodyEffort ?? (inheritedSettings.effort || undefined)
+  const settings: Record<string, string> = {
+    ...inheritedSettings,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(explicitReadOnly ? { readOnly: 'true' } : {}),
+  }
   const excerptData = topic ? buildReadOnlyExcerpt(store, topic.id) : { turns: [], truncated: false }
 
-  const payload: SideQuestionNodePayload = {
+  const payload: SideQuestionNodePayload & { settings?: Record<string, string>; readOnly?: boolean } = {
     cancelId,
     driver,
     cwd,
@@ -218,6 +228,8 @@ export const route: Route = async ({ method, url, body, hub, store, login, data,
     ...(excerptData.truncated ? { excerptTruncated: true } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(Object.keys(settings).length ? { settings } : {}),
+    ...(explicitReadOnly ? { readOnly: true } : {}),
   }
 
   let finished = false

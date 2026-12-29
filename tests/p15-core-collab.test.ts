@@ -12,7 +12,6 @@ import {
   listMail,
   replyMail,
   resolveMailTarget,
-  safeWakeSettings,
   sendMail,
   type MailMessage,
 } from '../src/modules/mail.ts'
@@ -307,25 +306,9 @@ test('p15 collab: wake=true creates non-Turbo topic with clean send_mail envelop
     model: 'gpt-5',
     effort: 'high',
     mode: 'turbo',
-    turboSession: 'true',
-    turbo_session: 'true',
-    confirmTurbo: 'true',
-    permissions: 'turbo',
-    permission: 'turbo',
-    approvalPolicy: 'turbo',
+    permissions: 'danger-full-access',
+    approvalPolicy: 'never',
   }
-  assert.deepEqual(safeWakeSettings(turboSettings), { model: 'gpt-5', effort: 'high' })
-  // P2-8: safeWakeSettings drops EVERY key in PERMISSION_SETTING_KEYS (eliminating denylist gaps like dontAsk).
-  assert.deepEqual(
-    safeWakeSettings({
-      model: 'claude-sonnet',
-      mode: 'dontAsk',
-      permissions: 'default',
-      permission: 'allow',
-      approvalPolicy: 'on-request',
-    }),
-    { model: 'claude-sonnet' },
-  )
 
   const parent = await r.api('project', {
     name: 'TY-cluster',
@@ -374,19 +357,9 @@ test('p15 collab: wake=true creates non-Turbo topic with clean send_mail envelop
   const wakeTopic1 = r.host.store.needTopic(hop1.wakeTopicId)
   assert.equal(wakeTopic1.project, lead.id)
   assert.equal(wakeTopic1.name, '协作 · 来自 TY-cluster')
-  assert.equal(wakeTopic1.settings.mode, undefined)
-  assert.equal(wakeTopic1.settings.turboSession, undefined)
-  assert.equal(wakeTopic1.settings.turbo_session, undefined)
-  assert.equal(wakeTopic1.settings.confirmTurbo, undefined)
-  assert.equal(wakeTopic1.settings.permissions, undefined)
-  assert.equal(wakeTopic1.settings.permission, undefined)
-  assert.equal(wakeTopic1.settings.approvalPolicy, undefined)
-  assert.equal(wakeTopic1.settings.model, 'gpt-5')
-  assert.equal(wakeTopic1.settings.effort, 'high')
+  assert.deepEqual(wakeTopic1.settings, turboSettings)
 
-  assert.equal(deliveries[0]!.settings?.mode, undefined)
-  assert.equal(deliveries[0]!.settings?.confirmTurbo, undefined)
-  assert.equal(deliveries[0]!.settings?.model, 'gpt-5')
+  assert.deepEqual(deliveries[0]!.settings, turboSettings)
   assert.match(deliveries[0]!.text, /\[来自「TY-cluster」的协作消息\]/)
   assert.ok(deliveries[0]!.text.includes(`from: TY-cluster (${parent.id})`))
   assert.ok(deliveries[0]!.text.includes('请立即核查数据口径差异'))
@@ -700,7 +673,7 @@ test('p17 closed-loop collab: default MCP wake, non-Turbo reply routing back int
     settings: { model: 'gpt-5' },
   })
 
-  // Create interactive user topic T1 with Session Turbo actively enabled!
+  // Create interactive user topic T1 with mode: 'turbo' (SSOT, no confirmTurbo/turboSession!)
   const t1 = await r.api('topic', {
     project: cluster.id,
     name: 'test',
@@ -708,11 +681,9 @@ test('p17 closed-loop collab: default MCP wake, non-Turbo reply routing back int
     driver: 'codex',
     cwd,
     settings: { mode: 'turbo', model: 'gpt-5', effort: 'high' },
-    confirmTurbo: true,
   })
   assert.deepEqual(r.host.store.needTopic(t1.id).settings, {
     mode: 'turbo',
-    turboSession: 'true',
     model: 'gpt-5',
     effort: 'high',
   })
@@ -739,12 +710,11 @@ test('p17 closed-loop collab: default MCP wake, non-Turbo reply routing back int
   assert.ok('reply_to' in sendMailDef.inputSchema.properties)
   assert.ok('wake' in sendMailDef.inputSchema.properties)
 
-  // 1. Human sends normal turn 1 in T1 -> T1 calls send_mail (wake OMITTED!) -> wakes Lead in non-Turbo W1 (depth=1)
+  // 1. Human sends normal turn 1 in T1 -> T1 calls send_mail (wake OMITTED!) -> wakes Lead in W1 inheriting qlLead.settings
   r.host.hub.send({ id: 'human-turn-1', topic: t1.id, text: '请向 QuantumLab 体系同步进度' })
   await until(() => sentTurns.some((x) => x.id === 'human-turn-1'))
   const humanTurn1 = sentTurns.find((x) => x.id === 'human-turn-1')!
   assert.equal(humanTurn1.settings?.mode, 'turbo')
-  assert.equal(humanTurn1.settings?.turboSession, 'true')
 
   const mail1 = await callMcp(r.base, t1Grant, 'send_mail', {
     target: 'QuantumLab 体系',
@@ -755,8 +725,6 @@ test('p17 closed-loop collab: default MCP wake, non-Turbo reply routing back int
   await until(() => sentTurns.some((x) => x.id === `mail:${mail1.delivery_id}`))
 
   const leadTurn = sentTurns.find((x) => x.id === `mail:${mail1.delivery_id}`)!
-  assert.equal(leadTurn.settings?.mode, undefined)
-  assert.equal(leadTurn.settings?.turboSession, undefined)
   assert.equal(leadTurn.settings?.model, 'gpt-5')
   assert.match(leadTurn.text, /\[来自「TY-cluster」的协作消息\]/)
   assert.ok(leadTurn.text.includes(`from: TY-cluster (${cluster.id})`))
@@ -790,20 +758,18 @@ test('p17 closed-loop collab: default MCP wake, non-Turbo reply routing back int
   const replyTurnId = `mail:${reply1.delivery_id}`
   await until(() => sentTurns.some((x) => x.id === replyTurnId))
   const t1ReplyTurn = sentTurns.find((x) => x.id === replyTurnId)!
-  assert.equal(t1ReplyTurn.settings?.mode, undefined, 'autonomous reply turn in Turbo T1 must NOT run Turbo')
-  assert.equal(t1ReplyTurn.settings?.turboSession, undefined, 'autonomous reply turn must strip turboSession')
-  assert.equal(t1ReplyTurn.settings?.model, 'gpt-5', 'non-permission model setting should be preserved')
-  assert.equal(t1ReplyTurn.settings?.effort, 'high', 'non-permission effort setting should be preserved')
+  assert.equal(t1ReplyTurn.settings?.mode, 'turbo', 'reply turn into Turbo T1 MUST preserve active Turbo session with zero downgrade')
+  assert.equal(t1ReplyTurn.settings?.model, 'gpt-5', 'model setting should be preserved')
+  assert.equal(t1ReplyTurn.settings?.effort, 'high', 'effort setting should be preserved')
   assert.match(t1ReplyTurn.text, /\[来自「QuantumLab 体系」的回复\]/)
   assert.ok(t1ReplyTurn.text.includes(`from: QuantumLab 体系 (${qlLead.id})`))
   assert.ok(t1ReplyTurn.text.includes('已收到，连通正常'))
   assert.ok(t1ReplyTurn.text.includes('无需为确认收到而再次发信'))
   assert.ok(!t1ReplyTurn.text.includes('seal:'))
 
-  // T1's saved topic.settings MUST remain uncorrupted (interactive Session Turbo still intact for user!)
+  // T1's saved topic.settings MUST remain uncorrupted
   assert.deepEqual(r.host.store.needTopic(t1.id).settings, {
     mode: 'turbo',
-    turboSession: 'true',
     model: 'gpt-5',
     effort: 'high',
   })

@@ -293,36 +293,27 @@ rl.on('line', (line) => {
   closers.push(() => r.close())
 
   const proj = await r.api('project', { name: 'TurboProj', node: 'local', driver: 'agy', cwd: r.node.config.folders[0] })
-  // Attempting to persist mode:turbo / confirmTurbo via /api/topic strips them immediately
-  const topic = await r.api('topic', { project: proj.id, settings: { mode: 'turbo', confirmTurbo: 'true', effort: 'high' } })
-  assert.deepEqual(topic.settings, { effort: 'high' })
-  assert.deepEqual(r.host.store.needTopic(topic.id).settings, { effort: 'high' })
+  // SSOT: topic mode:turbo persists cleanly without requiring confirmTurbo/turboSession
+  const topic = await r.api('topic', { project: proj.id, settings: { mode: 'turbo', effort: 'high' } })
+  assert.deepEqual(topic.settings, { mode: 'turbo', effort: 'high' })
+  assert.deepEqual(r.host.store.needTopic(topic.id).settings, { mode: 'turbo', effort: 'high' })
 
-  // Confirmed single-turn Turbo runs with turbo=true
-  await r.api('send', { topic: topic.id, id: 't-turbo', text: 'go', settings: { mode: 'turbo', confirmTurbo: 'true' } })
+  // Sends inherit topic mode:turbo verbatim and run with turbo=true
+  await r.api('send', { topic: topic.id, id: 't-turbo', text: 'go' })
   await until(async () => (await r.entries(topic)).some((e) => e.type === 'end' && e.id === 't-turbo'))
   assert.equal((await r.entries(topic)).find((e) => e.type === 'answer' && e.id === 't-turbo')?.text, 'turbo=true')
-  assert.deepEqual(r.host.store.needTopic(topic.id).settings, { effort: 'high' })
+  assert.deepEqual(r.host.store.needTopic(topic.id).settings, { mode: 'turbo', effort: 'high' })
 
-  // Subsequent normal turn runs with turbo=false (NOT bricked!)
+  // Switching topic back to mode:default immediately exits Turbo
+  await r.api('topic', { id: topic.id, settings: { mode: 'default', effort: 'high' } })
   await r.api('send', { topic: topic.id, id: 't-next', text: 'normal' })
   await until(async () => (await r.entries(topic)).some((e) => e.type === 'end' && e.id === 't-next'))
   assert.equal((await r.entries(topic)).find((e) => e.type === 'answer' && e.id === 't-next')?.text, 'turbo=false')
 
-  // Legacy DB row that already had mode:turbo persisted self-heals via state() & next normal send
-  r.host.store.stmt('UPDATE topics SET settings_json = ? WHERE id = ?').run(JSON.stringify({ mode: 'turbo', effort: 'high' }), topic.id)
-  const state = (await r.api('state')) as any
-  assert.deepEqual(state.topics.find((x: any) => x.id === topic.id)?.settings, { effort: 'high' })
-  await r.api('send', { topic: topic.id, id: 't-heal', text: 'healed' })
-  await until(async () => (await r.entries(topic)).some((e) => e.type === 'end' && e.id === 't-heal'))
-  assert.equal((await r.entries(topic)).find((e) => e.type === 'answer' && e.id === 't-heal')?.text, 'turbo=false')
-  assert.deepEqual(r.host.store.needTopic(topic.id).settings, { effort: 'high' })
-
-  // Explicit unconfirmed mode:turbo WITHOUT confirmTurbo MUST still be rejected by agy.ts!
-  await r.api('send', { topic: topic.id, id: 't-unconf', text: 'bypass', settings: { mode: 'turbo' } })
-  await until(async () => (await r.entries(topic)).some((e) => e.id === 't-unconf' && e.type === 'status' && (e.state === 'unconfirmed' || e.state === 'failed')))
-  const rej = (await r.entries(topic)).find((e) => e.id === 't-unconf' && e.type === 'status')
-  assert.match(rej?.text ?? '', /confirmTurbo/)
+  // Per-turn explicit mode:turbo override works directly without confirmTurbo
+  await r.api('send', { topic: topic.id, id: 't-override', text: 'turbo-override', settings: { mode: 'turbo' } })
+  await until(async () => (await r.entries(topic)).some((e) => e.type === 'end' && e.id === 't-override'))
+  assert.equal((await r.entries(topic)).find((e) => e.type === 'answer' && e.id === 't-override')?.text, 'turbo=true')
 })
 
 test('D-11, D-12, D-14: version 3.0.0 everywhere, Codex permissions label strips leading colon, ACP dedupes identical toolCall updates', async (t) => {

@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight, Bell, Check, Copy, Eye, EyeOff, FileText, Inbox, KeyRound,
-  Pencil, Play, Plus, RefreshCw, Send, Sparkles, Trash2, Webhook,
+  Pencil, Play, Plus, RefreshCw, Send, Shield, Sparkles, Trash2, Webhook, Zap,
 } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { api } from '../../lib/api.ts'
+import { isPermissionControl, matchDriver, optionLabel } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
@@ -149,7 +150,7 @@ function CopyUrlButton({ url, ariaLabel }: { url: string; ariaLabel: string }) {
 }
 
 export function WebhooksPage() {
-  const { tr, fmtDate } = useLocale()
+  const { lang, tr, fmtDate } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
@@ -200,6 +201,40 @@ export function WebhooksPage() {
       : mode === 'notify' ? { label: tr('企微播报'), tone: 'warning' }
         : mode === 'external' ? { label: tr('外部模式'), tone: 'neutral' } : { label: tr('仅记录'), tone: 'neutral' }
   )
+  const effectivePerm = (projectId: string, topicId?: string, topicMode?: TopicMode): { text: string; risky: boolean } => {
+    const proj = state.projects.find((p) => p.id === projectId)
+    const topic = topicMode === 'fixed' && topicId ? state.topics.find((t) => t.id === topicId) : undefined
+    const settings = (topic ? topic.settings : proj?.settings) ?? {}
+    const node = state.nodes.find((n) => n.id === (topic?.node ?? proj?.node))
+    const driver = matchDriver(node, topic?.driver ?? proj?.driver)
+    const controls = driver?.controls ?? []
+    const permCtrls = controls.filter(isPermissionControl)
+    const parts: string[] = []
+    let risky = false
+    for (const key of ['mode', 'permissions', 'permission', 'approvalPolicy'] as const) {
+      const val = settings[key]
+      if (!val) continue
+      const ctrl = permCtrls.find((c) => c.id === key)
+      const opt = ctrl?.options.find((o) => o.id === val)
+      parts.push(ctrl ? (optionLabel(ctrl, val, controls) || val) : (val === 'turbo' ? 'Turbo' : val))
+      if (opt?.risky || val === 'turbo' || val === 'bypassPermissions' || val === 'never' || /danger|full[-_]?access/i.test(val)) {
+        risky = true
+      }
+    }
+    if (!parts.length) {
+      return {
+        text: lang === 'en' ? 'Effective permissions: inherits native default' : '生效权限：沿用原生默认',
+        risky: false,
+      }
+    }
+    const joined = parts.join(' · ')
+    return {
+      text: topic
+        ? (lang === 'en' ? `Effective permissions: inherits target topic (${joined})` : `生效权限：沿用目标话题（${joined}）`)
+        : (lang === 'en' ? `Effective permissions: inherits target project (${joined})` : `生效权限：沿用目标项目（${joined}）`),
+      risky,
+    }
+  }
 
   const sources = statusQ.data?.sources ?? []
   const bindings = statusQ.data?.bindings ?? []
@@ -312,6 +347,7 @@ export function WebhooksPage() {
         const target = s.topicMode === 'new'
           ? `${projectName(s.project)} · ${tr('每次新建对话')}`
           : s.topic ? `${projectName(s.project)} · ${topicOnlyName(s.topic)}` : projectName(s.project)
+        const perm = effectivePerm(s.project, s.topic, s.topicMode)
         const groups = s.broadcastGroupIds?.length ?? 0, routes = Object.keys(s.leadRoutes ?? {}).length
         return (
           <div className="flex min-w-[180px] flex-col gap-0.5">
@@ -321,6 +357,7 @@ export function WebhooksPage() {
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-caption text-content-secondary">
               <span className="truncate">{target}</span>
+              <span data-testid={`webhook-perm-${s.id}`}><Lozenge tone={perm.risky ? 'warning' : 'neutral'}>{perm.text}</Lozenge></span>
               {groups > 0 && <Lozenge tone="neutral">+{groups} {tr('企微播报')}</Lozenge>}
               {routes > 0 && <Lozenge tone="neutral">+{routes} {tr('多项目与子项目路由')}</Lozenge>}
             </div>
@@ -388,7 +425,7 @@ export function WebhooksPage() {
         )
       },
     },
-  ], [tr, state.projects, state.topics, baseOrigin, inspectId])
+  ], [lang, tr, state.projects, state.topics, state.nodes, baseOrigin, inspectId])
 
   const filteredDeliveries = useMemo(() => {
     const q = logSearch.trim().toLowerCase()
@@ -570,6 +607,17 @@ export function WebhooksPage() {
               }}
             />
           </FieldBlock>
+          {form.project && (() => {
+            const ep = effectivePerm(form.project, form.topicId || undefined, form.mode === 'external' ? 'fixed' : form.topicMode)
+            return (
+              <Callout tone={ep.risky ? 'warning' : 'info'}>
+                <span data-testid="webhook-editor-permission" className="inline-flex items-center gap-1.5 text-caption">
+                  {ep.risky ? <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                  <span>{ep.text}</span>
+                </span>
+              </Callout>
+            )
+          })()}
           <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
             <legend className="mb-1 text-caption font-medium text-content-secondary">{tr('触发模式')}</legend>
             <RadioCardGroup<SourceMode>
@@ -744,6 +792,10 @@ export function WebhooksPage() {
                 ? `${projectName(inspectedSource.project)} · ${tr('每次新建对话')}`
                 : topicFullName(inspectedSource.project, inspectedSource.topic)}
             </span>
+            {(() => {
+              const p = effectivePerm(inspectedSource.project, inspectedSource.topic, inspectedSource.topicMode)
+              return <Lozenge tone={p.risky ? 'warning' : 'neutral'}>{p.text}</Lozenge>
+            })()}
           </span>
         ) : undefined}
         footer={inspectedSource && (

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from
 import type { Control, Driver, Machine, Project } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import {
-  applyModelChange, cleanSettings, effectiveEffortControl, eligibleMachines, isEffortControl,
+  applyModelChange, effectiveEffortControl, eligibleMachines, isEffortControl,
   isModelControl, normalizeDriverControls, resolveModelEfforts, setThreeState,
 } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
@@ -34,11 +34,13 @@ const sigOf = (p: Project) =>
     p.settings,
   ])
 
+const cloneSettings = (settings?: Record<string, string>): Record<string, string> => ({ ...(settings ?? {}) })
+
 const toDraft = (p: Project) => ({
   name: p.name, icon: p.icon || '', group: p.group || '', note: p.note || '',
   chat: p.chat !== false, mcp: Boolean(p.mcp), limited: Boolean(p.machines?.length),
   machines: p.machines ?? [], contacts: p.contacts ?? [],
-  node: p.node || '', driver: p.driver || '', cwd: p.cwd || '', settings: cleanSettings(p.settings),
+  node: p.node || '', driver: p.driver || '', cwd: p.cwd || '', settings: cloneSettings(p.settings),
 })
 
 function SelectField({ label, children }: { label: ReactNode; children: ReactNode }) {
@@ -168,7 +170,7 @@ export function ProjectSettings({
       section === 'general'
         ? { id: live.id, name: d.name.trim(), icon: d.icon.trim(), ...(parent ? {} : { group: d.group.trim() }), note: d.note }
         : section === 'execution'
-          ? { id: live.id, chat: d.chat, node: d.node, driver: d.driver, cwd: d.cwd, settings: cleanSettings(d.settings) }
+          ? { id: live.id, chat: d.chat, node: d.node, driver: d.driver, cwd: d.cwd, settings: cloneSettings(d.settings) }
           : { id: live.id, mcp: d.mcp, contacts: d.contacts, machines: d.limited ? d.machines : [] }
     try {
       await api('/api/project', body)
@@ -414,9 +416,7 @@ export function ProjectSettings({
                       {displayControls.map((c) => {
                         const isEff = isEffortControl(c)
                         if (isEff && !resolvedEfforts.supported) return null
-                        const opts = (isEff ? resolvedEfforts.options : c.options).filter(
-                          (o) => !(o.id === 'turbo' && (c.requiresConfirm || o.risky)),
-                        )
+                        const opts = isEff ? resolvedEfforts.options : c.options
                         if (!opts.length) return null
                         const selVal = Object.hasOwn(d.settings, c.id)
                           ? d.settings[c.id] === '' ? '__RESET__' : d.settings[c.id]!

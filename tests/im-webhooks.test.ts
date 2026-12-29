@@ -44,7 +44,7 @@ test('GitHub and standard signatures scope inbound data. Only matching, opted-in
     const job=jobs.at(-1)!
     if(job.command.op!=='send')assert.fail()
     const input=job.command.input
-    assert.deepEqual(input.settings,{})
+    assert.deepEqual(input.settings,{mode:'turbo'})
     assert.ok(input.text.includes('Summarize only')&&input.text.includes(receipt))
     const path=tycho.path+'/result/'+receipt
     const read=()=>fetch(url+path,{headers:{'x-tycho-timestamp':stamp,

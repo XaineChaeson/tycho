@@ -243,9 +243,9 @@ test(
       await waitTopicMode('default')
     }
     await armTurbo()
-    assert.equal(host.store.needTopic(topic.id).settings.mode, 'turbo', 'Session-persistent interactive Turbo persists on topic')
-    assert.equal(host.store.needTopic(topic.id).settings.turboSession, 'true')
-    assert.equal(await page.evaluate(() => Object.values(sessionStorage).some((v) => v.includes('turbo'))), false, 'Turbo consent must stay out of sessionStorage')
+    assert.equal(host.store.needTopic(topic.id).settings.mode, 'turbo', 'SSOT Turbo persists cleanly on topic')
+    assert.equal(host.store.needTopic(topic.id).settings.turboSession, undefined)
+    assert.equal(await page.evaluate(() => Object.values(sessionStorage).some((v) => v.includes('turbo'))), false, 'Turbo state stays out of sessionStorage')
     await disarmTurbo()
 
     await armTurbo()
@@ -258,7 +258,7 @@ test(
     await page.locator('.mermaid-card svg.mermaid-svg').waitFor({ state: 'visible' })
     await turboTrigger.waitFor()
     assert.equal(sent[0]?.settings?.mode, 'turbo')
-    assert.equal(sent[0]?.settings?.turboSession, 'true')
+    assert.equal(sent[0]?.settings?.turboSession, undefined)
     assert.equal(sent[0]?.settings?.confirmTurbo, undefined)
 
     const svgText = await page.locator('.mermaid-card svg.mermaid-svg').textContent()
@@ -430,15 +430,16 @@ test(
     assert.ok(infoRect && btnRect && (infoRect.x + infoRect.width <= btnRect.x + 2 || infoRect.y + infoRect.height <= btnRect.y + 2), `Wiki history title overlapped revert button: ${JSON.stringify({ infoRect, btnRect })}`)
     await histDialog.getByRole('button', { name: '关闭', exact: true }).first().click()
 
-    // === AGY offline Turbo auto-disarm ===
+    // === SSOT Turbo stays active when node goes offline (no hidden auto-disarm!) ===
     await page.goto(`${url}/#p=${proj.id}&v=chat&t=${topic.id}`)
     await page.locator('[data-testid="permission-trigger"][data-mode="default"]').waitFor()
     await armTurbo()
     await nodeA.close()
-    await turboTrigger.waitFor({ state: 'hidden' })
+    await page.getByText('执行机器已离线，新消息将排队。').waitFor()
+    await turboTrigger.waitFor({ state: 'visible' })
+    assert.equal(host.store.needTopic(topic.id).settings.mode, 'turbo')
     await permTrigger.click()
-    assert.equal(await page.getByRole('radio', { name: /Turbo/ }).isDisabled(), true)
-    await page.getByText('节点离线时禁止开启 Turbo 模式').waitFor()
+    assert.equal(await page.getByRole('radio', { name: /Turbo/ }).isDisabled(), false)
     await page.keyboard.press('Escape')
 
     assert.deepEqual(errors, [])

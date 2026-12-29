@@ -488,14 +488,14 @@ test(
     })
     assert.equal(triggerStyle.bg, 'rgba(0, 0, 0, 0)', 'Turbo trigger must have no alarm background fill')
 
-    // Turbo Turn 1 (wait for POST /api/topic confirmTurbo save to finish before sending)
+    // Turbo Turn 1 (wait for POST /api/topic save to finish before sending)
     await until(() => host.store.needTopic(p1Topic.id).settings.mode === 'turbo', 5_000)
     await editor.fill('Turbo 第一轮任务')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await wait('回合 3 完成（mode=turbo）')
     assert.equal(agySent[2]?.settings?.mode, 'turbo')
-    assert.equal(agySent[2]?.settings?.turboSession, 'true')
-    assert.equal(agySent[2]?.settings?.confirmTurbo, undefined, 'ordinary Turbo turn must NOT auto-inject confirmTurbo')
+    assert.equal(agySent[2]?.settings?.turboSession, undefined)
+    assert.equal(agySent[2]?.settings?.confirmTurbo, undefined)
     assert.equal(await permTrigger.getAttribute('data-mode'), 'turbo', 'Turbo trigger MUST stay active after Turn 1 completes')
 
     // Turbo Turn 2 (still receives Turbo without re-arming!)
@@ -503,7 +503,7 @@ test(
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await wait('回合 4 完成（mode=turbo）')
     assert.equal(agySent[3]?.settings?.mode, 'turbo')
-    assert.equal(agySent[3]?.settings?.turboSession, 'true')
+    assert.equal(agySent[3]?.settings?.turboSession, undefined)
     assert.equal(agySent[3]?.settings?.confirmTurbo, undefined)
     assert.equal(await permTrigger.getAttribute('data-mode'), 'turbo')
 
@@ -520,13 +520,13 @@ test(
     assert.equal(agySent[4]?.settings?.turboSession, undefined)
 
     // P1-3 regression: When ACP exposes ONLY [turbo] (no 'default' option) and actual='turbo',
-    // picking 沿用原生会话 MUST immediately clear turboActive and NEVER silently re-arm Turbo on the next turn!
+    // picking 沿用原生会话 MUST immediately clear Turbo trigger and NEVER silently re-arm Turbo on the next turn!
     await page.goto(`${url}/#p=${parentProj.id}&v=chat&t=${turboOnlyTopic.id}`)
     await editor.waitFor()
     await permTrigger.click()
     await page.getByRole('radio', { name: /Turbo/ }).click()
     await turboActiveTrigger.waitFor()
-    await until(() => host.store.needTopic(turboOnlyTopic.id).settings.turboSession === 'true', 5_000)
+    await until(() => host.store.needTopic(turboOnlyTopic.id).settings.mode === 'turbo', 5_000)
     await editor.fill('TurboOnly 开启回合')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await wait('回合 6 完成（mode=turbo）')
@@ -534,7 +534,7 @@ test(
     await permTrigger.click()
     await page.getByRole('radio', { name: '沿用原生会话', exact: true }).click()
     await turboActiveTrigger.waitFor({ state: 'hidden' })
-    await until(() => host.store.needTopic(turboOnlyTopic.id).settings.turboSession === undefined, 5_000)
+    await until(() => host.store.needTopic(turboOnlyTopic.id).settings.mode === undefined, 5_000)
     await editor.fill('TurboOnly 退出后回合')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await wait('回合 7 完成（mode=none）')

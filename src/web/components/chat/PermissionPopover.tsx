@@ -10,26 +10,20 @@ export type PermissionPopoverProps = {
   driver?: Driver
   controls: Control[]
   settings: Record<string, string>
-  turboActive: boolean
-  nodeOnline: boolean
   disabled?: boolean
   caption?: string | null
   onChangeControl: (control: Control, value: string | undefined) => void
-  onEnableTurbo: () => void
 }
 
 export function PermissionPopover({
   driver,
   controls,
   settings,
-  turboActive,
-  nodeOnline,
   disabled,
   caption,
   onChangeControl,
-  onEnableTurbo,
 }: PermissionPopoverProps) {
-  const { tr, trLabel } = useLocale()
+  const { lang, tr, trLabel } = useLocale()
   const [open, setOpen] = useState(false)
 
   const permControls = controls.filter(isPermissionControl)
@@ -38,14 +32,15 @@ export function PermissionPopover({
 
   const effectiveVal = (c: Control): string | undefined => {
     if (c.id === 'mode') {
-      if (turboActive) return 'turbo'
+      if (settings[c.id] === 'turbo') return 'turbo'
       const raw = settings[c.id] ?? actualId(c)
       return raw === 'turbo' ? undefined : raw
     }
     return settings[c.id] ?? actualId(c)
   }
 
-  const activeMode = turboActive ? 'turbo' : modeCtrl ? effectiveVal(modeCtrl) : undefined
+  const activeMode = modeCtrl ? effectiveVal(modeCtrl) : undefined
+  const isTurbo = activeMode === 'turbo'
   const summary =
     permControls
       .map((c) =>
@@ -55,7 +50,7 @@ export function PermissionPopover({
       )
       .filter(Boolean)
       .join(' · ') || tr('沿用原生会话')
-  const triggerLabel = turboActive ? 'Turbo' : summary
+  const triggerLabel = isTurbo ? 'Turbo' : summary
 
   const axisLabel = (c: Control) =>
     isCodex && c.id === 'permissions'
@@ -65,12 +60,6 @@ export function PermissionPopover({
         : trLabel(c.id, c.label)
 
   const pick = (c: Control, optId: string | undefined) => {
-    if (c.id === 'mode' && optId === 'turbo') {
-      if (!nodeOnline) return
-      setOpen(false)
-      if (!turboActive) onEnableTurbo()
-      return
-    }
     setOpen(false)
     onChangeControl(c, optId)
   }
@@ -93,12 +82,12 @@ export function PermissionPopover({
           title={tr('权限 · ') + triggerLabel}
           className={cn(
             'control permission max-w-[150px] xl:max-w-[200px] border border-transparent',
-            turboActive
+            isTurbo
               ? 'text-status-warning-fg hover:border-border hover:bg-hover hover:text-status-warning-fg'
               : 'text-content-secondary hover:border-border hover:text-content',
           )}
         >
-          {turboActive ? (
+          {isTurbo ? (
             <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           ) : (
             <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -120,14 +109,7 @@ export function PermissionPopover({
           </div>
         ) : (
           permControls.map((c) => {
-            const cur =
-              c.id === 'mode'
-                ? turboActive
-                  ? 'turbo'
-                  : settings[c.id] === 'turbo'
-                    ? undefined
-                    : settings[c.id]
-                : settings[c.id]
+            const cur = settings[c.id]
             const live = actualId(c)
             return (
               <div key={c.id} className="flex flex-col gap-1.5 p-2.5">
@@ -154,22 +136,22 @@ export function PermissionPopover({
                   {c.options.map((opt) => {
                     const isTurboOpt = c.id === 'mode' && opt.id === 'turbo'
                     const active = cur === opt.id
-                    const turboBlocked = isTurboOpt && !nodeOnline
-                    const optDesc = isTurboOpt
-                      ? tr(
-                          '跳过本会话中的大多数权限确认，切回 Default 或新建对话前持续生效（不会继承到定时任务或其他会话）。',
-                        )
-                      : opt.description
+                    const optDesc =
+                      opt.description ||
+                      (isTurboOpt
+                        ? lang === 'en'
+                          ? 'Skips most permission prompts; follows project or topic authorization and exits immediately when switched away.'
+                          : '跳过大多数权限确认，遵循项目或话题的授权配置，切回其他模式后立即退出。'
+                        : undefined)
                     return (
                       <button
                         key={opt.id || '__reset'}
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        disabled={turboBlocked}
                         onClick={() => pick(c, opt.id)}
                         className={cn(
-                          'flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50',
+                          'flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-start justify-between gap-2 rounded-control px-2.5 py-1.5 text-left text-ui transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer hover:bg-hover',
                           active &&
                             (opt.risky || isTurboOpt
                               ? 'bg-status-warning-bg text-status-warning-fg font-medium'
@@ -193,11 +175,6 @@ export function PermissionPopover({
                               {optDesc}
                             </span>
                           )}
-                          {turboBlocked && (
-                            <span className="mt-0.5 block text-caption text-status-danger-fg">
-                              {tr('节点离线时禁止开启 Turbo 模式')}
-                            </span>
-                          )}
                         </span>
                         {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                       </button>
@@ -205,7 +182,7 @@ export function PermissionPopover({
                   })}
                 </div>
 
-                {(c.sticky || (c.warning && !c.requiresConfirm)) && (
+                {(c.sticky || c.warning) && (
                   <p className="m-0 rounded-control bg-status-warning-bg px-2.5 py-1.5 text-caption text-status-warning-fg">
                     {c.warning || tr('此选项可能会被原生端持久化保存。')}
                   </p>

@@ -12,10 +12,8 @@ import { help, menuOrder, pipe, probeCwdOf, secretsFromConfig, type Row } from '
 
 export const AGY_TURBO_FLAG = '--dangerously-skip-permissions'
 export const AGY_TURBO_WARNING =
-  'Turbo 会跳过大多数权限确认；仅在本人显式确认的交互式会话中生效，绝不继承到项目默认、定时任务、重试或只读模式，切回 Default/Plan 后立即退出。'
+  'Antigravity 会跳过大多数权限确认，遵循项目或话题的授权配置，切回其他模式后立即退出。'
 
-const INTERNAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'turboSession', 'confirm', 'trigger', 'origin', 'source', 'retry', 'schedule'])
-const MAX_SEEN_TURN_IDS = 1000
 const AGY_BUILTIN_PROBE_TIMEOUT_MS = 4_000
 const AGY_BUILTIN_WAIT_MS = 3_000
 
@@ -53,34 +51,10 @@ export function buildAgyManagedLaunch(
   return { env, authenticateMethodId: 'gemini-api-key' }
 }
 
-function hasTurboSessionFlag(s: Record<string, string> | undefined): boolean {
-  if (!s) return false
-  return s.turboSession === 'true' || s.turboSession === '1'
-}
-
 function isAtLeast164(version: string | undefined): boolean {
   if (!version) return false
   const [major = 0, minor = 0, patch = 0] = version.split(/[.-]/).map(Number)
   return Number.isFinite(major) && (major > 1 || (major === 1 && (minor > 6 || (minor === 6 && patch >= 4))))
-}
-
-function stripTurboSettings(settings: Record<string, string> | undefined): Record<string, string> {
-  if (!settings) return {}
-  return Object.fromEntries(Object.entries(settings).filter(([k, v]) => !INTERNAL_TURBO_KEYS.has(k) && !(k === 'mode' && v === 'turbo')))
-}
-
-function hasExplicitTurboConfirm(s: Record<string, string> | undefined): boolean {
-  if (!s) return false
-  const flag = s.confirmTurbo ?? s.turboConfirm ?? s.turbo_confirm
-  return flag === 'true' || flag === '1' || flag === 'yes' || s.confirm === 'turbo'
-}
-
-function isAutomatedOrRetry(input: Input, seen: Set<string>): boolean {
-  if (seen.has(input.id) || /^(?:timer|schedule|cron|retry):/i.test(input.id)) return true
-  const s = input.settings
-  if (!s) return false
-  if (s.retry === 'true' || s.retry === '1' || s.schedule === 'true' || s.schedule === '1') return true
-  return ['schedule', 'timer', 'cron', 'retry', 'auto'].includes((s.trigger ?? s.origin ?? s.source ?? '').toLowerCase())
 }
 
 const resolveAcpArgs = (args: string[] | undefined): string[] => {
@@ -184,8 +158,8 @@ export function buildAgyCatalogControls(mainHelp: string, acpHelp: string, model
   const seen = new Set<string>(), options: Option[] = []
   if (supportsAcpDefault && (parsedModes.length > 0 || supportsTurbo)) { seen.add('default'); options.push({ id: 'default', label: 'Default' }) }
   for (const opt of parsedModes) { if (!seen.has(opt.id)) { seen.add(opt.id); options.push(opt) } }
-  if (supportsTurbo && !seen.has('turbo')) options.push({ id: 'turbo', label: 'Turbo', description: 'Antigravity 会跳过大多数权限确认，仅限单次显式确认开启，不会继承。', risky: true })
-  if (options.length) controls.push({ id: 'mode', label: '权限模式', category: 'mode', scope: options.some((o) => o.id !== 'turbo') ? 'session' : 'launch', source: 'catalog', ...(supportsTurbo ? { requiresConfirm: true, warning: AGY_TURBO_WARNING } : {}), options })
+  if (supportsTurbo && !seen.has('turbo')) options.push({ id: 'turbo', label: 'Turbo', description: AGY_TURBO_WARNING, risky: true })
+  if (options.length) controls.push({ id: 'mode', label: '权限模式', category: 'mode', scope: options.some((o) => o.id !== 'turbo') ? 'session' : 'launch', source: 'catalog', ...(supportsTurbo ? { warning: AGY_TURBO_WARNING } : {}), options })
   return controls
 }
 
@@ -430,29 +404,27 @@ export function parseAgyConversations(output: string, limit: number): ThreadSumm
 
 export const agy: Open = async (cfg, emit) => {
   const rawArgs = [...(cfg.args ?? [])]
-  if (rawArgs.includes(AGY_TURBO_FLAG)) throw Error('禁止在静态启动参数中使用 Turbo，请在单次会话回合中显式确认开启')
+  if (rawArgs.includes(AGY_TURBO_FLAG)) {
+    throw Error('请通过项目或话题权限模式启用 Turbo，不要在静态启动参数中固定 --dangerously-skip-permissions')
+  }
   const acpArgs = resolveAcpArgs(rawArgs)
   const usage = await help(cfg, [...acpArgs.slice(0, acpArgs.indexOf('acp')), 'acp', '--help'])
   const supportsTurbo = /^\s*--dangerously-skip-permissions(?:\s|$)/m.test(usage)
   const launchOptions: Option[] = supportsTurbo
-    ? [{ id: 'turbo', label: 'Turbo', description: 'Antigravity 会跳过大多数权限确认，仅限单次显式确认开启，不会继承。', risky: true }]
+    ? [{ id: 'turbo', label: 'Turbo', description: AGY_TURBO_WARNING, risky: true }]
     : []
 
-  const safeBaseSettings = stripTurboSettings(cfg.settings)
-  const baseRequestedTurbo = cfg.settings?.mode === 'turbo'
-  const baseTurboSession = baseRequestedTurbo && hasTurboSessionFlag(cfg.settings)
-  const seenTurnIds = new Set<string>()
   const managed = buildAgyManagedLaunch(cfg.env, cfg.auth)
   const redact = secretsFromConfig(cfg)
   const decorateControls = (controls: Control[]): Control[] =>
     controls.map((c) =>
       c.id === 'mode' && supportsTurbo
-        ? { ...c, requiresConfirm: true, warning: AGY_TURBO_WARNING, options: c.options.map((o) => (o.id === 'turbo' ? { ...o, risky: true } : o)) }
+        ? { ...c, warning: AGY_TURBO_WARNING, options: c.options.map((o) => (o.id === 'turbo' ? { ...o, risky: true } : o)) }
         : c,
     )
 
   const session = await openACP(
-    { ...cfg, env: managed.env, redactSecrets: redact, settings: safeBaseSettings },
+    { ...cfg, env: managed.env, redactSecrets: redact },
     emit,
     launchOptions,
     (mode) => ({ args: mode === 'turbo' ? [...acpArgs, AGY_TURBO_FLAG] : acpArgs, env: managed.env }),
@@ -461,56 +433,12 @@ export const agy: Open = async (cfg, emit) => {
 
   return {
     async send(input: Input) {
-      const rawSettings = input.settings ?? cfg.settings ?? safeBaseSettings
-      const isReadOnly =
-        rawSettings.readOnly === 'true' ||
-        rawSettings.readOnly === '1' ||
-        safeBaseSettings.readOnly === 'true' ||
-        safeBaseSettings.readOnly === '1'
-      const requestedTurbo = rawSettings.mode === 'turbo'
-      const isInteractiveSessionTurbo =
-        requestedTurbo &&
-        (hasTurboSessionFlag(input.settings) ||
-          (input.settings?.mode === undefined && baseTurboSession) ||
-          (input.settings?.mode === 'turbo' && hasTurboSessionFlag(cfg.settings) && hasTurboSessionFlag(rawSettings)))
-
-      let allowTurbo = false
-      let persistTurbo = false
-      if (requestedTurbo && !isReadOnly) {
-        if (!supportsTurbo) throw Error('当前 Antigravity CLI 不支持 Turbo 模式')
-        if (isAutomatedOrRetry(input, seenTurnIds)) {
-          allowTurbo = false
-        } else if (isInteractiveSessionTurbo) {
-          allowTurbo = true
-          persistTurbo = true
-        } else if (hasExplicitTurboConfirm(input.settings)) {
-          allowTurbo = true
-          persistTurbo = hasTurboSessionFlag(input.settings)
-        } else if (baseRequestedTurbo) {
-          allowTurbo = false
-        } else {
-          throw Error('开启 Turbo 必须由本人单次显式确认（confirmTurbo=true）')
-        }
+      const effective: Record<string, string> = { ...(input.settings ?? cfg.settings ?? {}) }
+      const isReadOnly = effective.readOnly === 'true' || effective.readOnly === '1'
+      if (!isReadOnly && effective.mode === 'turbo' && !supportsTurbo) {
+        throw Error('当前 Antigravity CLI 不支持 Turbo 模式')
       }
-      seenTurnIds.add(input.id)
-      while (seenTurnIds.size > MAX_SEEN_TURN_IDS) seenTurnIds.delete(seenTurnIds.values().next().value!)
-
-      const cleanSettings = stripTurboSettings(rawSettings)
-      if (isReadOnly) {
-        cleanSettings.readOnly = 'true'
-        delete cleanSettings.mode
-      } else if (allowTurbo) {
-        cleanSettings.mode = 'turbo'
-      }
-      try {
-        await session.send({ ...input, settings: cleanSettings })
-      } finally {
-        // Stay in Turbo launch mode across interactive turns when Session Turbo is active;
-        // reset immediately for 1-turn confirmTurbo (no turboSession) or when disabled.
-        if (allowTurbo && !persistTurbo) {
-          await session.resetLaunchMode().catch(() => {})
-        }
-      }
+      await session.send({ ...input, settings: effective })
     },
     respond: session.respond,
     cancel: session.cancel,

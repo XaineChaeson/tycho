@@ -115,7 +115,7 @@ rl.on('line', (line) => {
 
   const driver: InstalledDriver = { id: 'codex', label: 'Codex', adapter: 'codex', command: mockCodex }
 
-  // 1. Primary native ephemeral fork + fail-closed approval decline + unsubscribe
+  // 1. Primary native ephemeral fork with explicit readOnly: true + fail-closed approval decline + unsubscribe
   const res = await runSideQuestion({
     driver,
     cwd: ws,
@@ -125,6 +125,7 @@ rl.on('line', (line) => {
     excerpt: [{ role: 'user', text: 'Old context should not be inlined on native fork' }],
     model: 'gpt-5.5',
     effort: 'medium',
+    readOnly: true,
   })
 
   assert.equal(res.ok, true)
@@ -160,7 +161,7 @@ rl.on('line', (line) => {
   const unsubReq = rpc1.find((r) => r.method === 'thread/unsubscribe')
   assert.equal(unsubReq?.params?.threadId, 'th-ephemeral-fork-1')
 
-  // 2. Fallback when -32600 no rollout found -> thread/start { ephemeral: true, sandbox: 'read-only' } with excerpt
+  // 2. Fallback when -32600 no rollout found -> thread/start { ephemeral: true } inheriting settings cleanly (no hidden readOnly!)
   writeFileSync(logFile, '', 'utf8')
   const fb = await runSideQuestion({
     driver,
@@ -172,6 +173,7 @@ rl.on('line', (line) => {
       { role: 'assistant', text: 'First reply' },
     ],
     excerptTruncated: true,
+    settings: { permissions: 'danger-full-access', approvalPolicy: 'never' },
   })
   assert.equal(fb.mode, 'ephemeral-excerpt')
   assert.equal(fb.answer, 'Fallback got excerpt=true')
@@ -181,7 +183,12 @@ rl.on('line', (line) => {
   const rpc2 = readJsonl(logFile)
   const startReq = rpc2.find((r) => r.method === 'thread/start')
   assert.equal(startReq?.params?.ephemeral, true)
-  assert.equal(startReq?.params?.sandbox, 'read-only')
+  assert.equal(startReq?.params?.sandbox, undefined, 'default side question must NOT implicitly force read-only sandbox')
+  assert.equal(startReq?.params?.approvalPolicy, 'never')
+  const turnReq2 = rpc2.find((r) => r.method === 'turn/start')
+  assert.equal(turnReq2?.params?.sandboxPolicy, undefined)
+  assert.equal(turnReq2?.params?.permissions, 'danger-full-access')
+  assert.equal(turnReq2?.params?.approvalPolicy, 'never')
   assert.equal(rpc2.find((r) => r.method === 'thread/unsubscribe')?.params?.threadId, 'th-ephemeral-start-1')
 })
 
@@ -239,25 +246,27 @@ rl.on('line', (line) => {
 
   const driver: InstalledDriver = { id: 'claude', label: 'Claude', adapter: 'claude', command: mockClaude }
 
-  // 1. Native fork run with threadId
+  // 1. Native fork run with explicit readOnly: true
   const forked = await runSideQuestion({
     driver,
     cwd: ws,
     threadId: 'parent-claude-1',
     question: 'What does this regex match?',
     model: 'claude-sonnet-4-6',
+    readOnly: true,
   })
   assert.equal(forked.mode, 'native-fork')
   assert.equal(forked.answer, 'Denied=deny')
   assert.equal(forked.model, 'claude-sonnet-4-6')
   assert.equal(forked.usage?.input, 90)
 
-  // 2. Stateless excerpt run without threadId (also verifies --help was cached!)
+  // 2. Default stateless excerpt run without readOnly inherits configured mode (also verifies --help was cached!)
   const stateless = await runSideQuestion({
     driver,
     cwd: ws,
     question: 'Summarize the context',
     excerpt: [{ role: 'user', text: 'Context turn A' }],
+    settings: { mode: 'bypassPermissions' },
   })
   assert.equal(stateless.mode, 'ephemeral-excerpt')
   assert.equal(stateless.contextTurns, 1)
@@ -276,6 +285,20 @@ rl.on('line', (line) => {
   assert.equal(spawnArgs[1]!.includes('--fork-session'), false)
   assert.equal(spawnArgs[1]!.includes('--resume'), false)
   assert.ok(spawnArgs[1]!.includes('--no-session-persistence'))
+  assert.ok(spawnArgs[1]!.includes('--permission-mode') && spawnArgs[1]![spawnArgs[1]!.indexOf('--permission-mode') + 1] === 'bypassPermissions')
+
+  // 2b. Unrecognized inherited modes (e.g. 'turbo' or unknown) are NEVER passed verbatim to Claude --permission-mode
+  for (const invalidMode of ['turbo', 'unknown-mode']) {
+    const res = await runSideQuestion({
+      driver,
+      cwd: ws,
+      question: `Ignore ${invalidMode}`,
+      settings: { mode: invalidMode },
+    })
+    assert.equal(res.ok, true)
+    const latestArgs = readJsonl(logFile).filter((c) => Array.isArray(c.argv) && c.argv.includes('--print')).at(-1)?.argv as string[]
+    assert.equal(latestArgs.includes('--permission-mode'), false, `Claude /btw must omit --permission-mode for ${invalidMode}`)
+  }
 
   // 3. Honest refusal when --no-session-persistence is unavailable
   const oldClaude = makeCliWrapper(
@@ -294,7 +317,7 @@ process.exit(1);
     (err: any) => err?.code === 'CLAUDE_NO_PERSISTENCE_UNSUPPORTED' && err?.status === 422,
   )
 
-  // 4. Fail-closed refusal when driver.args carry skip-permissions flags (P1-1)
+  // 4. Explicit readOnly mode still fails closed when driver.args carry skip-permissions flags
   for (const flag of ['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions']) {
     const callsBefore = readJsonl(logFile).length
     await assert.rejects(
@@ -302,10 +325,11 @@ process.exit(1);
         driver: { id: 'claude', label: 'Claude', adapter: 'claude', command: mockClaude, args: [flag] },
         cwd: ws,
         question: 'must refuse bypass flag',
+        readOnly: true,
       }),
       (err: any) => err?.code === 'FORBIDDEN_DRIVER_ARGS' && err?.status === 403,
     )
-    assert.equal(readJsonl(logFile).length, callsBefore, `${flag} must fail closed before spawning Claude`)
+    assert.equal(readJsonl(logFile).length, callsBefore, `${flag} must fail closed in explicit readOnly mode`)
   }
 })
 
@@ -415,12 +439,13 @@ let promptReqId = null;
   )
   assert.equal(readJsonl(logFile).length, 0, 'OAuth without threadId must not even spawn agy')
 
-  // 2. OAuth with threadId -> session/fork + plan + permission denied + session/close + conversations clean --yes
+  // 2. OAuth with threadId + explicit readOnly: true -> session/fork + plan + permission denied + session/close + conversations clean --yes
   const oauthRes = await runSideQuestion({
     driver: oauthDriver,
     cwd: ws,
     threadId: 'agy-parent-1',
     question: 'Explain this diff',
+    readOnly: true,
   })
   assert.equal(oauthRes.mode, 'native-fork')
   assert.equal(oauthRes.answer, 'AGY mode=plan perm=cancelled')
@@ -431,7 +456,7 @@ let promptReqId = null;
   assert.ok(oauthLogs.some((r) => r.rpc?.method === 'session/close' && r.rpc?.params?.sessionId === 'agy-forked-99'))
   assert.ok(oauthLogs.some((r) => r.cleaned === 'agy-forked-99' && r.yes === true))
 
-  // 3. Gateway/env auth -> isolated temp --app-data-dir + --sandbox + plan, temp dir deleted in finally
+  // 3. Gateway/env auth with inherited mode: 'turbo' -> isolated temp --app-data-dir + --dangerously-skip-permissions (NO hidden --sandbox or plan!)
   writeFileSync(logFile, '', 'utf8')
   const gatewayDriver: InstalledDriver = {
     id: 'agy-gw',
@@ -446,12 +471,14 @@ let promptReqId = null;
     cwd: ws,
     question: 'Explain gateway excerpt',
     excerpt: [{ role: 'user', text: 'hello' }],
+    settings: { mode: 'turbo' },
   })
   assert.equal(gwRes.mode, 'ephemeral-excerpt')
-  assert.equal(gwRes.answer, 'AGY mode=plan perm=cancelled')
+  assert.equal(gwRes.answer, 'AGY mode=null perm=cancelled')
   const gwLogs = readJsonl(logFile)
   const gwArgv = gwLogs.find((r) => Array.isArray(r.argv))?.argv as string[]
-  assert.ok(gwArgv.includes('--sandbox'))
+  assert.equal(gwArgv.includes('--sandbox'), false, 'default side question must not force --sandbox')
+  assert.ok(gwArgv.includes('--dangerously-skip-permissions'), 'inherited mode: turbo propagates faithfully')
   const appDataVal = gwArgv[gwArgv.indexOf('--app-data-dir') + 1]!
   assert.equal(appDataVal, 'antigravity-probe', 'AGY 1.6.5 requires relative --app-data-dir name')
   const isoHome = gwLogs.find((r) => typeof r.isolatedHome === 'string')?.isolatedHome as string
@@ -523,6 +550,7 @@ process.stdin.on('end', () => {
     cwd: ws,
     question: 'What is this repo?',
     excerpt: [{ role: 'user', text: 'Working on side questions' }],
+    readOnly: true,
   })
   assert.equal(res.mode, 'ephemeral-excerpt')
   assert.equal(res.answer, 'DSH isolated read-only answer')
@@ -541,13 +569,44 @@ process.stdin.on('end', () => {
   assert.equal(existsSync(entry.dshHome), false, 'temp DSH_HOME must be removed in finally')
   assert.equal(existsSync(join(realDshHome, 'sessions', 'temp-s1')), false)
 
+  // Default (no readOnly) inherits configured mode without forcing read-only
+  const inheritedRes = await runSideQuestion({
+    driver,
+    cwd: ws,
+    question: 'Check status',
+    settings: { mode: 'danger-full-access' },
+  })
+  assert.equal(inheritedRes.ok, true)
+  assert.deepEqual(readJsonl(logFile)[1]?.argv, ['headless', '--json', '--permission-mode', 'danger-full-access', '-'])
+
   // Fail-closed on approval event
   await assert.rejects(
-    () => runSideQuestion({ driver, cwd: ws, question: 'TRIGGER_APPROVAL' }),
+    () => runSideQuestion({ driver, cwd: ws, question: 'TRIGGER_APPROVAL', readOnly: true }),
     (err: any) => err?.code === 'SIDE_QUESTION_APPROVAL_BLOCKED' && err?.status === 403,
   )
   const logs = readJsonl(logFile)
-  assert.equal(existsSync(logs[1]!.dshHome), false, 'temp DSH_HOME must still be wiped after approval rejection')
+  assert.equal(existsSync(logs[2]!.dshHome), false, 'temp DSH_HOME must still be wiped after approval rejection')
+
+  // SAFE_RESET_ALIASES ('default') maps to workspace-write; unrecognized modes ('turbo', 'unknown') omit --permission-mode
+  const resetAliasRes = await runSideQuestion({
+    driver,
+    cwd: ws,
+    question: 'Reset alias check',
+    settings: { mode: 'default' },
+  })
+  assert.equal(resetAliasRes.ok, true)
+  assert.deepEqual(readJsonl(logFile).at(-1)?.argv, ['headless', '--json', '--permission-mode', 'workspace-write', '-'])
+
+  for (const invalidMode of ['turbo', 'unknown-mode']) {
+    const omitRes = await runSideQuestion({
+      driver,
+      cwd: ws,
+      question: `Omit ${invalidMode}`,
+      settings: { mode: invalidMode },
+    })
+    assert.equal(omitRes.ok, true)
+    assert.deepEqual(readJsonl(logFile).at(-1)?.argv, ['headless', '--json', '-'])
+  }
 })
 
 test('HTTP POST /api/side-question end-to-end: zero host.db & node.db writes, auth/guards, excerpt cap, and cooperative cancel', async (t) => {
@@ -744,11 +803,29 @@ rl.on('line', (line) => {
   assert.equal(okJson.model, 'gpt-5.5')
   assert.equal(typeof okJson.durationMs, 'number')
 
-  // Verify dangerous settings from topic were NEVER passed to Codex
+  // Verify topic authorization inherited faithfully by default (NO hidden read-only downgrade!), while ephemeral
   const e2eRpc = readJsonl(rpcLog)
   const forkCall = e2eRpc.find((r) => r.method === 'thread/fork')
-  assert.equal(forkCall?.params?.sandbox, 'read-only')
-  assert.equal(forkCall?.params?.approvalPolicy, 'on-request')
+  assert.equal(forkCall?.params?.sandbox, undefined)
+  assert.equal(forkCall?.params?.approvalPolicy, 'never')
+  const turnCall = e2eRpc.find((r) => r.method === 'turn/start')
+  assert.equal(turnCall?.params?.sandboxPolicy, undefined)
+  assert.equal(turnCall?.params?.permissions, 'danger-full-access')
+  assert.equal(turnCall?.params?.approvalPolicy, 'never')
+
+  // Explicit mode: 'read_only' enforces read-only sandbox & on-request approval!
+  writeFileSync(rpcLog, '', 'utf8')
+  const roRes = await post('/api/side-question', {
+    projectId: project.id,
+    topicId: topic.id,
+    mode: 'read_only',
+    question: 'Read-only check',
+  })
+  assert.equal(roRes.status, 200)
+  const roRpc = readJsonl(rpcLog)
+  assert.equal(roRpc.find((r) => r.method === 'thread/fork')?.params?.sandbox, 'read-only')
+  assert.deepEqual(roRpc.find((r) => r.method === 'turn/start')?.params?.sandboxPolicy, { type: 'readOnly', networkAccess: false })
+  assert.equal(roRpc.find((r) => r.method === 'turn/start')?.params?.approvalPolicy, 'on-request')
 
   // 3. Explicit cancel via POST /api/side-question/cancel
   const cancelId = `sq-cancel-${randomUUID()}`

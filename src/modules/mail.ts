@@ -1,7 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Project } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import { PERMISSION_SETTING_KEYS } from '../host/commands.ts'
 import type { Hub } from '../host/hub.ts'
 import type { Route } from '../host/server.ts'
 import type { MailRecord, Store } from '../store/store.ts'
@@ -65,15 +64,6 @@ const RELATION_PRIORITY: Record<ContactRelation, number> = {
   sibling: 2,
   contact: 3,
 }
-
-const FORBIDDEN_WAKE_KEYS = new Set([
-  'turboSession',
-  'turbo_session',
-  'confirmTurbo',
-  'turboConfirm',
-  'turbo_confirm',
-  'confirm',
-])
 
 const resolveStore = (hubOrStore: Hub | Store): Store => ('store' in hubOrStore ? hubOrStore.store : hubOrStore)
 
@@ -274,17 +264,7 @@ export function listMail(hubOrStore: Hub | Store, toProjectId?: string): MailMes
   })
 }
 
-// --- Controlled Active Wakeup with Loop & Non-Turbo Safety ---
-
-export function safeWakeSettings(base: Record<string, string> | undefined): Record<string, string> {
-  const filtered: Record<string, string> = {}
-  if (!base) return filtered
-  for (const [k, v] of Object.entries(base)) {
-    if (FORBIDDEN_WAKE_KEYS.has(k) || PERMISSION_SETTING_KEYS.has(k)) continue
-    filtered[k] = v
-  }
-  return filtered
-}
+// --- Controlled Active Wakeup with Loop Safety ---
 
 function getRecentWakeTimes(store: Store, fromProjectId: string, now: number): number[] {
   const raw = store.getMeta<number[]>('mail-wake-rate', fromProjectId)
@@ -407,7 +387,6 @@ function tryWakeRecipient(
               id: `mail:${msg.deliveryId}`,
               topic: targetTopic.id,
               text: envelopeText,
-              settings: {},
             })
             hub.store.putMeta('mail-wake-rate', from.id, [...recentWakes, now], from.id)
             return targetTopic.id
@@ -430,7 +409,7 @@ function tryWakeRecipient(
     return { ...msg, woken: false, wakeReason }
   }
 
-  const safeSettings = safeWakeSettings(to.settings)
+  const wakeSettings = { ...(to.settings ?? {}) }
   const topicName = msg.replyTo ? `协作回信 · 来自 ${from.name}` : `协作 · 来自 ${from.name}`
 
   try {
@@ -441,7 +420,7 @@ function tryWakeRecipient(
         driver: to.driver,
         cwd: to.cwd,
         name: topicName,
-        settings: safeSettings,
+        settings: wakeSettings,
       })
       hub.store.putMeta<MailWakeMeta>(
         'mail-wake',
@@ -459,7 +438,6 @@ function tryWakeRecipient(
         id: `mail:${msg.deliveryId}`,
         topic: session.id,
         text: envelopeText,
-        settings: safeSettings,
       })
       hub.store.putMeta('mail-wake-rate', from.id, [...recentWakes, now], from.id)
       return session.id

@@ -39,8 +39,6 @@ type LoginTokenRecord = { actor: string; channel: ImChannel; expires: number; us
 export const MAX_DESK_PENDING = 10
 export const MAX_GROUP_CONTEXT = 200
 const DEFAULT_TOGGLES: ChannelToggles = { chat: true, notify: true, approveLogin: false }
-const BLOCKED_IM_SETTINGS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy', 'turboSession', 'confirmTurbo', 'turboConfirm', 'turbo_confirm'])
-const HUB_UNSTRIPPED_BLOCKED = new Set(['turboSession', 'confirmTurbo', 'turboConfirm', 'turbo_confirm'])
 
 const sessions = new WeakMap<Hub, Link>()
 const hubHooks = new WeakMap<Hub, ImHooks>()
@@ -75,27 +73,8 @@ export function safeReadSecret(file?: string): string | undefined {
   catch (err: any) { if (err?.code === 'ENOENT') return undefined; throw err }
 }
 
-export function sanitizeImSettings(settings: Record<string, string> | undefined): Record<string, string> {
-  if (!settings) return {}
-  const safe: Record<string, string> = {}
-  for (const [key, value] of Object.entries(settings)) if (!BLOCKED_IM_SETTINGS.has(key)) safe[key] = value
-  return safe
-}
-
 export function sendFromIm(hub: Hub, input: { topic: string; id: string; text: string; files?: FileRef[] }): { id: string } {
-  return hub.store.write(() => {
-    const topic = hub.store.needTopic(input.topic)
-    const safe = sanitizeImSettings(topic.settings)
-    const needsMask = Object.keys(safe).length === 0 && Object.keys(topic.settings ?? {}).some((k) => HUB_UNSTRIPPED_BLOCKED.has(k))
-    if (!needsMask) return hub.send({ ...input, settings: safe })
-    const original = topic.settings
-    hub.store.putTopic({ ...topic, settings: {} })
-    try { return hub.send({ ...input, settings: {} }) }
-    finally {
-      const updated = hub.store.getTopic(topic.id)
-      if (updated) hub.store.putTopic({ ...updated, settings: original })
-    }
-  })
+  return hub.send(input)
 }
 
 export function getChannelToggles(store: Store, channel: ImChannel): ChannelToggles {

@@ -25,6 +25,7 @@ type Cell = {
   adapter: string
   installed: boolean
   version?: string
+  resolvedPath?: string
   referenceVersion?: string
   behind: boolean
   canUpgrade: boolean
@@ -54,10 +55,18 @@ type MatrixRow = {
   drivers: Record<string, Cell>
 }
 type Snapshot = {
+  checkedAt?: number
   adapters: Adapter[]
   matrix: MatrixRow[]
   jobs: Job[]
   policy: Policy
+}
+
+function formatCheckedTime(ts: number | undefined): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 export function DriverUpdatesTab() {
@@ -195,6 +204,20 @@ export function DriverUpdatesTab() {
               : ''
           const highlightUpgrade = Boolean(!active && cell.behind && job?.state !== 'failed')
 
+          const versionCode = (
+            <code
+              translate="no"
+              tabIndex={cell.resolvedPath ? 0 : undefined}
+              className={cn(
+                'font-code text-caption text-content tabular',
+                cell.resolvedPath &&
+                  'cursor-help rounded-chip underline decoration-dotted decoration-border-strong underline-offset-4 focus-visible:outline-2 focus-visible:outline-focus',
+              )}
+            >
+              {cell.version || '—'}
+            </code>
+          )
+
           return (
             <div
               className={cn(
@@ -204,17 +227,30 @@ export function DriverUpdatesTab() {
               )}
             >
               <div className="flex flex-wrap items-center gap-1.5">
-                <code translate="no" className="font-code text-caption text-content tabular">
-                  {cell.version || '—'}
-                </code>
+                {cell.resolvedPath ? (
+                  <Tooltip
+                    content={
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-micro text-content-secondary">{tr('探测路径')}</span>
+                        <code translate="no" className="break-all font-code text-micro text-content">
+                          {cell.resolvedPath}
+                        </code>
+                      </div>
+                    }
+                  >
+                    {versionCode}
+                  </Tooltip>
+                ) : (
+                  versionCode
+                )}
                 {job?.state === 'waiting_idle' ? (
                   <Lozenge tone="warning">
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     <span>{tr('等待空闲')}</span>
                   </Lozenge>
                 ) : job?.state === 'updating' ? (
                   <Lozenge tone="info">
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     <span>{tr('升级中')}</span>
                   </Lozenge>
                 ) : job?.state === 'succeeded' ? (
@@ -304,6 +340,8 @@ export function DriverUpdatesTab() {
     }
   }
 
+  const checkedLabel = formatCheckedTime(snap.checkedAt)
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -314,8 +352,16 @@ export function DriverUpdatesTab() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {checkedLabel && snap.checkedAt !== undefined && (
+            <time
+              dateTime={new Date(snap.checkedAt).toISOString()}
+              className="text-caption text-content-tertiary tabular tabular-nums"
+            >
+              {tr('上次检查 {0}', checkedLabel)}
+            </time>
+          )}
           <Button size="sm" disabled={checking} onClick={() => void checkUpdates()}>
-            <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin')} aria-hidden="true" />
+            <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
             <span>{tr('检查更新')}</span>
           </Button>
           {allOutdatedTargets.length > 0 && (

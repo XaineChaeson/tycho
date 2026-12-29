@@ -229,7 +229,7 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
 
   // 5. Sidebar group collapse, pin, drag handle, and wide-desktop companion pane
   await page.getByRole('button', { name: 'Alpha 的操作', exact: true }).click({ force: true })
-  await page.getByRole('button', { name: '置顶', exact: true }).click()
+  await page.getByRole('menuitem', { name: '置顶', exact: true }).click()
   await page.locator('#sidebar').getByText('置顶', { exact: true }).first().waitFor()
 
   const coreToggle = page.locator('#sidebar').getByRole('button', { name: /Core/ })

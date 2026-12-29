@@ -191,6 +191,54 @@ export function validateLinkBaseUrl(rawUrl: string): URL {
   return url
 }
 
+export function toPublicDriver({
+  id,
+  label,
+  adapter,
+  usage,
+  account,
+  identity,
+  login,
+  version,
+  resolvedPath,
+  gateway,
+  plan,
+  note,
+  available,
+  controls,
+  commands,
+  canSignIn,
+  canSignOut,
+  updatePlan,
+  probeStatus,
+  probeError,
+}: Driver): Driver {
+  return {
+    id,
+    label,
+    adapter,
+    usage,
+    account,
+    identity,
+    login,
+    version,
+    resolvedPath,
+    gateway: gateway
+      ? { id: gateway.id ?? gateway.origin, origin: gateway.origin, api: gateway.api, model: gateway.model }
+      : undefined,
+    plan,
+    note,
+    available,
+    controls,
+    commands,
+    canSignIn,
+    canSignOut,
+    updatePlan,
+    probeStatus,
+    probeError,
+  }
+}
+
 export function buildMachineDescriptor(config: {
   id: string
   name: string
@@ -209,51 +257,7 @@ export function buildMachineDescriptor(config: {
     platform: process.platform,
     version: config.version ?? TYCHO_VERSION,
     protocolVersion: config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
-    drivers: drivers.map(
-      ({
-        id,
-        label,
-        adapter,
-        usage,
-        account,
-        identity,
-        login,
-        version,
-        gateway,
-        plan,
-        note,
-        available,
-        controls,
-        commands,
-        canSignIn,
-        canSignOut,
-        updatePlan,
-        probeStatus,
-        probeError,
-      }) => ({
-        id,
-        label,
-        adapter,
-        usage,
-        account,
-        identity,
-        login,
-        version,
-        gateway: gateway
-          ? { id: gateway.id ?? gateway.origin, origin: gateway.origin, api: gateway.api, model: gateway.model }
-          : undefined,
-        plan,
-        note,
-        available,
-        controls,
-        commands,
-        canSignIn,
-        canSignOut,
-        updatePlan,
-        probeStatus,
-        probeError,
-      }),
-    ),
+    drivers: drivers.map(toPublicDriver),
   }
 }
 

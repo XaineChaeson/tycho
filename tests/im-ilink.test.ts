@@ -82,7 +82,7 @@ test('iLink owner-only QR, verified messages, menus, exact notification reply, r
   assert.deepEqual(jobs.map(j=>j.topic.id),[a.id,b.id,a.id])
   for(const j of jobs){
     if(j.command.op!=='send')assert.fail()
-    assert.deepEqual(j.command.input.settings,{})
+    assert.deepEqual(j.command.input.settings,{mode:'turbo'})
     const id=j.command.input.id
     hub.record(j.topic.id,{type:'answer',id,text:'确认'+j.topic.name})
     hub.record(j.topic.id,{type:'end',id,state:'completed'})

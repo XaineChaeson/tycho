@@ -95,6 +95,7 @@ export type Driver = {
   account?: string
   identity?: string
   version?: string
+  resolvedPath?: string
   login?: boolean
   plan?: string
   note?: string
@@ -155,8 +156,26 @@ export type Entry = NativeEvent & {
   desktopOrigin?: DesktopOrigin
 }
 
+export type ProjectOrderUpdate = {
+  id: string
+  group?: string
+  order: number
+  pinned?: boolean
+}
+
+export type ProjectReorderRequest = {
+  groupOrder?: string[]
+  projects?: ProjectOrderUpdate[]
+}
+
+export type ProjectGroupMutationRequest =
+  | { action: 'create'; name: string }
+  | { action: 'rename'; name: string; nextName: string }
+  | { action: 'dissolve'; name: string }
+
 export type State = {
   projects: Project[]
+  projectGroupOrder?: string[]
   nodes: Machine[]
   topics: Topic[]
   seq: number

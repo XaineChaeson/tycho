@@ -73,10 +73,10 @@ test('P12 Host: State.activity, 3-state settings, offline Turbo block, idempoten
   assert.deepEqual(host.hub.topic({ id: t1Id, settings: { effort: '', model: undefined as any, mode: 'plan' } }).settings, { effort: '', mode: 'plan' })
   assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: t1Id, id: 'msg-1', text: 'reset', settings: { effort: '' } })).status, 200)
   const sent1 = delivered.find((c) => c.op === 'send' && c.input.id === 'msg-1')
-  assert.deepEqual(sent1?.op === 'send' ? sent1.input.settings : null, { effort: '' })
+  assert.deepEqual(sent1?.op === 'send' ? sent1.input.settings : null, { effort: '', mode: 'plan' })
   assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: t1Id, id: 'msg-2', text: 'timer', settings: {} })).status, 200)
   const sent2 = delivered.find((c) => c.op === 'send' && c.input.id === 'msg-2')
-  assert.deepEqual(sent2?.op === 'send' ? sent2.input.settings : null, { effort: '' })
+  assert.deepEqual(sent2?.op === 'send' ? sent2.input.settings : null, { effort: '', mode: 'plan' })
 
   // 3. Authoritative State.activity
   host.store.putPendingRequest({ topic: t1Id, request: 'req-a', choices: ['allow'] })
@@ -103,19 +103,19 @@ test('P12 Host: State.activity, 3-state settings, offline Turbo block, idempoten
   )
   assert.equal(merged?.length, 1); assert.deepEqual(merged?.[0]?.options, [{ id: 'm2', label: 'M2', meta: { efforts: [] } }])
 
-  // 5. Offline Turbo outbox block
+  // 5. SSOT: Turbo queues cleanly while offline and delivers verbatim on reconnect
   host.hub.disconnect('n1', link)
   const outboxBefore = host.store.countOutbox()
-  for (const body of [{ topic: t1Id, id: 'turbo-off-1', text: 'go', settings: { mode: 'turbo', confirmTurbo: 'true' } }, { topic: t1Id, id: 'turbo-off-2', text: 'go', settings: { mode: 'turbo' } }, { topic: t1Id, id: 'turbo-off-3', text: 'go', confirmTurbo: true, settings: { mode: 'default' } }]) {
-    const blocked = await reqJson('POST', `${base}/api/send`, cookie, body)
-    assert.equal(blocked.status, 409); assert.equal(blocked.data.code, 'TURBO_OFFLINE_BLOCKED'); assert.equal(host.store.getReceipt(body.id), undefined)
-  }
-  assert.equal(host.store.countOutbox(), outboxBefore)
+  const offRes = await reqJson('POST', `${base}/api/send`, cookie, { topic: t1Id, id: 'turbo-off-1', text: 'go', settings: { mode: 'turbo' } })
+  assert.equal(offRes.status, 200)
+  assert.equal(host.store.countOutbox(), outboxBefore + 1)
   host.hub.connect({ id: 'n1', name: 'Box1', online: true, platform: 'win32', folders: [workDir], drivers: [{ id: 'agy', label: 'AGY' }] }, link)
-  assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: t1Id, id: 'turbo-on-1', text: 'go', settings: { mode: 'turbo' }, confirmTurbo: true })).status, 200)
+  const flushedCmd = delivered.find((c) => c.op === 'send' && c.input.id === 'turbo-off-1')
+  assert.equal(flushedCmd?.op === 'send' ? flushedCmd.input.settings?.mode : null, 'turbo')
+  assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: t1Id, id: 'turbo-on-1', text: 'go', settings: { mode: 'turbo' } })).status, 200)
   const turboCmd = delivered.find((c) => c.op === 'send' && c.input.id === 'turbo-on-1')
-  assert.equal(turboCmd?.op === 'send' ? turboCmd.input.settings?.mode : null, 'turbo'); assert.equal(turboCmd?.op === 'send' ? turboCmd.input.settings?.confirmTurbo : null, 'true')
-  assert.equal(host.store.needTopic(t1Id).settings.mode, 'plan'); assert.equal(host.store.needTopic(t1Id).settings.confirmTurbo, undefined)
+  assert.equal(turboCmd?.op === 'send' ? turboCmd.input.settings?.mode : null, 'turbo')
+  assert.equal(host.store.needTopic(t1Id).settings.mode, 'plan')
 })
 
 test('P12 Host: true forward readPagedEntries catch-up across >2,000 events without skipping', async (t) => {

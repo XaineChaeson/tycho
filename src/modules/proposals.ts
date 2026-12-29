@@ -1,7 +1,7 @@
 import { CronExpressionParser } from 'cron-parser'
 import type { Project, Topic } from '../contracts/api.ts'
 import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
-import { normalizeSettings, sanitizeTopicSettings, stripEphemeralTurbo } from '../host/commands.ts'
+import { normalizeSettings } from '../host/commands.ts'
 import { canonicalDigest, canonicalJson, type Hub } from '../host/hub.ts'
 import { hasScopeHash } from '../host/scope.ts'
 import type { Route } from '../host/server.ts'
@@ -222,7 +222,7 @@ const topicAct = (
     }
     const c: Topic = { ...hub.store.needTopic(params.id) }
     for (const [k, v] of Object.entries(before)) {
-      if (k === 'settings') c.settings = sanitizeTopicSettings(normalizeSettings(v ?? {}), {})
+      if (k === 'settings') c.settings = normalizeSettings(v ?? {})
       else if (v === undefined || v === null) delete (c as any)[k]
       else (c as any)[k] = v
     }
@@ -262,7 +262,7 @@ const scheduleFields: Record<string, FieldSpec> = {
 const defaultsPatch = (hub: Hub, target: Project, params: Params) => {
   ensure(params.node !== undefined || params.driver !== undefined || params.cwd !== undefined || params.settings !== undefined, '缺少默认执行参数')
   checkDefaults(hub, params, target)
-  const cleanSettings = params.settings ? stripEphemeralTurbo(options(params.settings)) : undefined
+  const cleanSettings = params.settings ? normalizeSettings(params.settings) : undefined
   const before = { node: target.node ?? null, driver: target.driver ?? null, cwd: target.cwd ?? null, settings: target.settings ?? {} }
   const after = { node: params.node ?? target.node ?? null, driver: params.driver ?? target.driver ?? null, cwd: params.cwd ?? target.cwd ?? null, settings: cleanSettings ?? target.settings ?? {} }
   const { id: _id, ...patch } = params
@@ -394,7 +394,7 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
     return { slice: { archived: Boolean(t.archived) }, before: { archived: Boolean(t.archived) }, after: { archived }, patch: { archived }, revert: { archived: t.archived ?? null } }
   }),
   'topic.settings.set': topicAct('修改话题运行参数', { id: 'string!', settings: 'record!' }, (_h, _p, t, params) => {
-    const settings = sanitizeTopicSettings(options(params.settings), {})
+    const settings = normalizeSettings(params.settings)
     return { slice: { settings: t.settings, rev: t.revision ?? 0 }, before: { settings: t.settings }, after: { settings }, patch: { settings }, revert: { settings: t.settings } }
   }),
   'topic.rebind': topicAct('重新绑定话题执行位置', { id: 'string!', node: 'string', driver: 'string', cwd: 'string' }, (hub, p, t, params) => {

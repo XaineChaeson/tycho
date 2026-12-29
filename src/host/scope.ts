@@ -50,11 +50,15 @@ export function hasScopeHash(store: Store, tokenHash: string): boolean {
 }
 
 export function isTopicReadOnly(store: Store, topic: Topic | undefined, actor: string): boolean {
-  if (actor.startsWith('readonly:') || actor.startsWith('independent:')) return true
+  if (actor.startsWith('readonly:')) return true
   if (!topic) return false
-  if (topic.settings?.readOnly === 'true' || topic.settings?.mode === 'independent') return true
+  if (topic.settings?.readOnly === 'true') return true
   const fire = store.listFires<Fire>(topic.project).find((f) => f.topic === topic.id)
-  return fire ? store.getRule<Rule>(fire.rule)?.mode === 'independent' : false
+  if (!fire) return false
+  const rule = store.getRule<Rule>(fire.rule)
+  return Boolean(
+    rule && (rule.readOnly === true || store.getMeta<{ readOnly?: boolean }>('rule-meta', fire.rule)?.readOnly === true),
+  )
 }
 
 export function hasMatchingOriginScope(

@@ -1497,6 +1497,32 @@ export const english = {
   "日": "1d",
   "更多账号": "more",
   "{0} 已用 {1}%": "{0} {1}% used",
+
+  // Phase 18: Two-Tier Sidebar DnD & Category Management
+  "新建项目或分类": "New project or category",
+  "新建分类": "New category",
+  "分类名称": "Category name",
+  "例如：投研、工程": "e.g. Research, Engineering",
+  "新建项目到此分类": "New project in this category",
+  "重命名分类": "Rename category",
+  "解散分类": "Dissolve category",
+  "上移": "Move up",
+  "下移": "Move down",
+  "移动到分类": "Move to category",
+  "分类操作": "Category actions",
+  "拖动分类排序": "Drag category to reorder",
+  "拖入项目至此分类": "Drop projects here",
+  "拖入此处置顶": "Drop here to pin",
+  "+{0} 个分管": "+{0} leads",
+  "已新建分类「{0}」": "Created category “{0}”",
+  "已重命名分类为「{0}」": "Renamed category to “{0}”",
+  "已解散分类「{0}」": "Dissolved category “{0}”",
+  "确定解散分类「{0}」？该分类下的项目不会被删除，将全部移至「未分类」。": "Dissolve category “{0}”? Projects inside will not be deleted and will move to Ungrouped.",
+  "已移动「{0}」至「{1}」": "Moved “{0}” to “{1}”",
+
+  // Phase 18 Track B: Driver Freshness
+  "探测路径": "Probed path",
+  "上次检查 {0}": "Last checked {0}",
 } as const
 
 export const errorMessages: Record<string, string> = {
@@ -1581,6 +1607,11 @@ export const errorMessages: Record<string, string> = {
   NODE_SELF_UPDATE_UNSUPPORTED: 'This node does not support remote self-update. Update it manually once to enable one-click sync.',
   DEPS_CHANGED_MANUAL_UPDATE: 'Package dependencies changed in this release. Run npm install and restart the node manually.',
   SELF_UPDATE_DISABLED_IN_DEV: 'Remote self-update is disabled for development Git checkouts.',
+  INVALID_GROUP_NAME: 'Category name is invalid.',
+  GROUP_EXISTS: 'Category already exists.',
+  GROUP_NOT_FOUND: 'Category not found.',
+  INVALID_GROUP_ACTION: 'Unsupported category action.',
+  INVALID_REORDER: 'Invalid project order payload.',
 }
 
 export type Language = 'zh-CN' | 'en'

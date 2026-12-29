@@ -95,12 +95,12 @@ test('atomic unbind with missing secret file, DB rollback, bounded /api/im/statu
   assert.ok(store.listImOutbox('ready').some((j: any) => j.id === 'o-0'))
 })
 
-test('WeCom model/effort preservation (Turbo blocked), streaming, cards, group ring buffer (200), media+SSRF, 登录 & toggles', async (t) => {
+test('WeCom SSOT settings preservation, streaming, cards, group ring buffer (200), media+SSRF, 登录 & toggles', async (t) => {
   const { data, hub, store, jobs, frames, getSocket, api } = await setupWecomHost(t)
   const proj = hub.project({ name: 'Beta', node: 'n1', driver: 'native', cwd: data })
   const topic = hub.topic({
     project: proj.id, name: 'Dev',
-    settings: { mode: 'turbo', permissions: 'full', approvalPolicy: 'never', confirmTurbo: 'true', model: 'gpt-5', effort: 'high' },
+    settings: { mode: 'turbo', permissions: 'full', approvalPolicy: 'never', model: 'gpt-5', effort: 'high' },
   })
   const dmBind = (await api('im/bind', { project: proj.id, topic: topic.id, actor: 'u1', group: false })).body
   const grpBind = (await api('im/bind', { project: proj.id, topic: topic.id, actor: 'u1', group: true, chat: 'g1' })).body
@@ -140,7 +140,7 @@ test('WeCom model/effort preservation (Turbo blocked), streaming, cards, group r
   }))
   await waitFor(() => jobs.length === 1)
   const cmd = jobs[0]!.command; assert.equal(cmd.op, 'send')
-  assert.deepEqual(cmd.input.settings, { model: 'gpt-5', effort: 'high' })
+  assert.deepEqual(cmd.input.settings, { mode: 'turbo', permissions: 'full', approvalPolicy: 'never', model: 'gpt-5', effort: 'high' })
   assert.ok(cmd.input.text.includes('msg-209') && cmd.input.text.includes('[群聊近期上下文'))
   assert.equal(cmd.input.files?.length, 1); assert.equal(cmd.input.files![0]!.mime, 'image/png')
   assert.ok(existsSync(join(data, 'files', cmd.input.files![0]!.path)))
@@ -213,17 +213,17 @@ test('Weixin pending cap (10), switch/pin/unpin, 登录 hook, media download & h
     { deliver: (p) => { if (p.type === 'job') jobs.push(p.job) }, close() {} })
   const pA = hub.project({ name: 'AlphaProj', node: 'n', driver: 'native', cwd: data })
   const pB = hub.project({ name: 'BetaProj', node: 'n', driver: 'native', cwd: data })
-  hub.topic({ project: pA.id, name: 'TA', settings: { mode: 'turbo', confirmTurbo: '1', model: 'claude-4', effort: 'medium' } })
-  const tB = hub.topic({ project: pB.id, name: 'TB', settings: { mode: 'turbo', confirmTurbo: '1' } })
+  hub.topic({ project: pA.id, name: 'TA', settings: { mode: 'turbo', model: 'claude-4', effort: 'medium' } })
+  const tB = hub.topic({ project: pB.id, name: 'TB', settings: { mode: 'turbo' } })
 
   await call('weixin/start'); await call('weixin/poll')
   push(...Array.from({ length: 12 }, (_, i) => msg(String(100 + i), `pending-${i}`)))
   await waitFor(() => sent.filter((s) => s.includes('待提交消息已达上限（10 条）')).length === 2)
   push(msg('200', '切换项目 AlphaProj'))
   await waitFor(() => jobs.length === 10)
-  assert.deepEqual(jobs[0]!.command.op === 'send' ? jobs[0]!.command.input.settings : null, { model: 'claude-4', effort: 'medium' })
+  assert.deepEqual(jobs[0]!.command.op === 'send' ? jobs[0]!.command.input.settings : null, { mode: 'turbo', model: 'claude-4', effort: 'medium' })
 
-  // Pin, block switch, unpin, switch to BetaProj (confirmTurbo-only topic -> {}), + media download + 登录 hook
+  // Pin, block switch, unpin, switch to BetaProj (inherits mode: 'turbo'), + media download + 登录 hook
   await call('toggles', { channel: 'weixin', approveLogin: true })
   setImHooks(hub, { onLoginCommand: (c) => `WX-LOGIN:${c.channel}` })
   push(
@@ -234,7 +234,7 @@ test('Weixin pending cap (10), switch/pin/unpin, 登录 hook, media download & h
   await waitFor(() => jobs.length === 11 && sent.some((s) => s === 'WX-LOGIN:weixin'))
   assert.equal(jobs[10]!.topic.id, tB.id)
   const j10 = jobs[10]!.command; assert.equal(j10.op, 'send')
-  assert.deepEqual(j10.input.settings, {}); assert.equal(j10.input.files?.[0]?.mime, 'image/png')
+  assert.deepEqual(j10.input.settings, { mode: 'turbo' }); assert.equal(j10.input.files?.[0]?.mime, 'image/png')
 
   // Maintenance draining: ZERO im_seen / im_outbox writes while hub.paused
   const seen0 = (store.stmt('SELECT COUNT(*) AS n FROM im_seen').get() as { n: number }).n

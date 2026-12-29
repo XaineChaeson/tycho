@@ -22,9 +22,7 @@ import {
   DRIVER_CONTROLS_NS,
   driverCommandKey,
   hasAuthoritativeCatalog,
-  hasConfirmedSessionTurbo,
   isAuthoritativeCommands,
-  isTurboSend,
   matchLegacyTurn,
   mergeDriverCommands,
   mergeDriverControlCatalogs,
@@ -36,7 +34,6 @@ import {
   recordDriverEventCatalog,
   resolveSendSettings,
   sanitizeNativeCommands,
-  sanitizeTopicSettings,
   stripControlSessionState,
 } from './commands.ts'
 import { encryptPacketAuth, resolveHostDataDir, resolveTopicManagedAuth } from './node-link.ts'
@@ -470,9 +467,6 @@ export class Hub {
 
   command(topic: Topic, command: Command, id: string = uid()): string {
     ensure(!this.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
-    if (command.op === 'send' && isTurboSend(command.input.settings)) {
-      ensure(this.live.has(topic.node), '目标机器离线，禁止将 Turbo 模式消息排入离线队列', 409, 'TURBO_OFFLINE_BLOCKED')
-    }
     const job: Job = { id, topic, command }
     this.store.putOutbox(job)
     if (command.op === 'send') {
@@ -503,14 +497,10 @@ export class Hub {
         return { path: file.path, mime: file.mime, name: file.name }
       })
       const settings = input.settings !== undefined ? normalizeSettings(input.settings) : undefined
-      const digestSettings =
-        input.confirmTurbo === true && settings && !settings.confirmTurbo
-          ? { ...settings, confirmTurbo: 'true' }
-          : settings
       const hash =
         command !== undefined || skills !== undefined
-          ? canonicalDigest([topic.id, text, files, digestSettings, command ?? null, skills ?? null])
-          : canonicalDigest([topic.id, text, files, digestSettings])
+          ? canonicalDigest([topic.id, text, files, settings, command ?? null, skills ?? null])
+          : canonicalDigest([topic.id, text, files, settings])
       const prior = this.store.getReceipt(id)
       if (prior) {
         ensure(prior.digest === hash, '同一请求编号的内容不一致', 409, 'IDEMPOTENCY_CONFLICT')
@@ -529,19 +519,7 @@ export class Hub {
       this.allowed(project, topic.node)
       ensure(!topic.archived && !project.archived, '已归档，无法发送')
 
-      const baseEffective = resolveSendSettings(topic.settings, settings)
-      const effectiveSettings =
-        input.confirmTurbo === true && baseEffective.mode === 'turbo' && !baseEffective.confirmTurbo
-          ? { ...baseEffective, confirmTurbo: 'true' }
-          : baseEffective
-      if (isTurboSend(effectiveSettings, input.confirmTurbo)) {
-        ensure(
-          this.live.has(topic.node),
-          '目标机器离线，禁止将 Turbo 模式消息排入离线队列',
-          409,
-          'TURBO_OFFLINE_BLOCKED',
-        )
-      }
+      const effectiveSettings = resolveSendSettings(topic.settings, settings)
       const resolvedAuth = resolveTopicManagedAuth(this.store, this.dataDir, topic, project, effectiveSettings)
       if (resolvedAuth) {
         const liveConn = this.live.get(topic.node)
@@ -562,9 +540,6 @@ export class Hub {
         id,
         state: 'pending',
         detail: { files, ...(command ? { command } : {}), ...(skills ? { skills } : {}) },
-      })
-      topic.settings = sanitizeTopicSettings(topic.settings, {
-        preserveExistingTurbo: hasConfirmedSessionTurbo(topic.settings),
       })
       topic.updated = Date.now()
       if (topic.name === '新对话') {
@@ -657,31 +632,6 @@ export class Hub {
     if (this.live.get(nodeId) !== link) return
     for (const job of this.store.listOutbox(nodeId)) {
       if (this.live.get(nodeId) !== link) return
-      if (job.command.op === 'send' && isTurboSend(job.command.input.settings)) {
-        const inputId = job.command.input.id
-        this.store.write(() => {
-          this.store.removeOutbox(job.id)
-          this.store.removeInflight(inputId)
-          const current = this.store.getTopic(job.topic.id)
-          if (current && current.node === nodeId) {
-            this.receive(nodeId, {
-              topic: job.topic.id,
-              id: uid(),
-              event: {
-                type: 'status',
-                state: 'failed',
-                id: inputId,
-                text: '节点重连后禁止自动重放 Turbo 模式消息，请重新确认后发送',
-                detail: { code: 'TURBO_OFFLINE_BLOCKED' },
-              },
-            })
-          } else {
-            const receipt = this.store.getReceipt(inputId)
-            if (receipt) this.store.putReceipt({ ...receipt, state: 'failed' })
-          }
-        })
-        continue
-      }
       this.deliver(link, job)
     }
   }

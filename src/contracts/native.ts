@@ -2,7 +2,7 @@
 
 import type {
   Control,
-  DiscoverResult,
+  DiscoverResult as BrowserDiscoverResult,
   DriverUpdatePlan,
   GatewaySpec,
   Input,
@@ -19,7 +19,6 @@ import type {
 export type {
   CommandInvocation,
   Control,
-  DiscoverResult,
   DriverUpdatePlan,
   FileRef,
   GatewaySpec,
@@ -37,6 +36,10 @@ export type {
   ThreadSummary,
   Usage,
 } from './browser.ts'
+
+export type DiscoverResult = BrowserDiscoverResult & {
+  resolvedPath?: string
+}
 
 export type ManagedAuthRuntime = {
   id: string

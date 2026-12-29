@@ -245,7 +245,7 @@ test('dynamic tool filtering, read-only/independent enforcement, malformed JSON 
   const listAfter = (await rpc(r.base, alphaTok, { jsonrpc: '2.0', id: 3, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
   assert.ok(listAfter.includes('list_wiki') && listAfter.includes('write_wiki'))
 
-  // 3. Read-only mode AND independent-schedule topic strictly strip all write/mail/exec/mutating tools
+  // 3. Explicit read-only scopes/topics/rules strip all write/mail/exec/mutating tools; non-readOnly independent schedules inherit project permissions
   const roNames = (await rpc(r.base, readonlyTok, { jsonrpc: '2.0', id: 4, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
   for (const forbidden of ['create_work', 'send_mail', 'reply_message', 'list_mail', 'write_wiki', 'propose_config_change', 'handoff_to_tycho', 'exec_node']) {
     assert.ok(!roNames.includes(forbidden), `readonly must strip ${forbidden}`)
@@ -254,18 +254,28 @@ test('dynamic tool filtering, read-only/independent enforcement, malformed JSON 
   await assert.rejects(callTool(r.base, readonlyTok, 'create_work', { name: 'nope', text: 'blocked' }))
   await assert.rejects(callTool(r.base, readonlyTok, 'send_mail', { target: beta.id, text: 'blocked' }))
 
-  // Topic marked independent via settings AND via independent-mode schedule fire
-  const indTopic = await r.api('topic', { project: alpha.id, node: 'local', driver: 'echo', cwd: r.node.config.folders[0], settings: { mode: 'independent' } })
-  const indToken = ensureTopicGrant(r.host.store, new Map(), indTopic.id, alpha.id, 'local')
-  const indNames = (await rpc(r.base, indToken, { jsonrpc: '2.0', id: 5, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
-  assert.ok(!indNames.includes('send_mail') && !indNames.includes('exec_node') && !indNames.includes('create_work'))
+  // Topic explicitly marked readOnly via settings strips writable tools
+  const roTopic = await r.api('topic', { project: alpha.id, node: 'local', driver: 'echo', cwd: r.node.config.folders[0], settings: { readOnly: 'true' } })
+  const roTopicToken = ensureTopicGrant(r.host.store, new Map(), roTopic.id, alpha.id, 'local')
+  const roTopicNames = (await rpc(r.base, roTopicToken, { jsonrpc: '2.0', id: 5, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
+  assert.ok(!roTopicNames.includes('send_mail') && !roTopicNames.includes('exec_node') && !roTopicNames.includes('create_work'))
 
+  // Independent schedule fire WITHOUT explicit readOnly inherits writable tools
   const schedTopic = await r.api('topic', { project: alpha.id, node: 'local', driver: 'echo', cwd: r.node.config.folders[0] })
   r.host.store.putRule({ id: 'rule-ind', project: alpha.id, mode: 'independent', title: 't', text: 'x', binding: 'manual', next: null, tz: 'UTC', missed: 'skip', enabled: true })
   r.host.store.putFire({ id: 'fire-ind', project: alpha.id, rule: 'rule-ind', topic: schedTopic.id, at: Date.now(), status: 'done' })
   const schedTok = ensureTopicGrant(r.host.store, new Map(), schedTopic.id, alpha.id, 'local')
   const schedNames = (await rpc(r.base, schedTok, { jsonrpc: '2.0', id: 15, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
-  assert.ok(!schedNames.includes('send_mail') && !schedNames.includes('write_wiki') && !schedNames.includes('create_work'))
+  assert.ok(schedNames.includes('send_mail') && schedNames.includes('write_wiki') && schedNames.includes('create_work'))
+
+  // Independent schedule fire WITH explicit readOnly: true strips writable tools
+  const roSchedTopic = await r.api('topic', { project: alpha.id, node: 'local', driver: 'echo', cwd: r.node.config.folders[0] })
+  r.host.store.putRule({ id: 'rule-ind-ro', project: alpha.id, mode: 'independent', title: 'ro', text: 'x', binding: 'manual', next: null, tz: 'UTC', missed: 'skip', enabled: true })
+  r.host.store.putMeta('rule-meta', 'rule-ind-ro', { readOnly: true }, alpha.id)
+  r.host.store.putFire({ id: 'fire-ind-ro', project: alpha.id, rule: 'rule-ind-ro', topic: roSchedTopic.id, at: Date.now(), status: 'done' })
+  const roSchedTok = ensureTopicGrant(r.host.store, new Map(), roSchedTopic.id, alpha.id, 'local')
+  const roSchedNames = (await rpc(r.base, roSchedTok, { jsonrpc: '2.0', id: 16, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
+  assert.ok(!roSchedNames.includes('send_mail') && !roSchedNames.includes('write_wiki') && !roSchedNames.includes('create_work'))
 
   // Workspace status, list_skills, and list_resources tool
   const wsStatus = await callTool(r.base, alphaTok, 'workspace_status')

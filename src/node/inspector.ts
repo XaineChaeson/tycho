@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
+import type { Driver } from '../contracts/api.ts'
 import type { Control, DiscoverResult, InstalledDriver, ManagedAuthRuntime, NativeCommand } from '../contracts/native.ts'
 import type {
   DriverUpdateRunRequest,
@@ -20,6 +21,8 @@ import { discover, signInArgs, signOutArgs } from '../modules/identity/discover.
 import { configureGateway } from '../modules/identity/gateway.ts'
 import { provider } from '../modules/identity/groups.ts'
 import { inside } from '../util/path.ts'
+import { driverFreshnessSignature, healDshDriver, resolveDriverPath, type DshCandidateOptions } from './driver-paths.ts'
+import { toPublicDriver } from './link.ts'
 import {
   executeDriverUpdate,
   locateDriverExecutable,
@@ -45,6 +48,7 @@ export type InspectorHooks = {
   onDriverUpdateEnd?: (driverId: string) => void
   updateRunner?: CommandRunner
   updatePlanOpts?: PlanResolveOptions
+  dshCandidateOpts?: DshCandidateOptions
 }
 
 const CONTROLS_CACHE_TTL_MS = 60_000
@@ -156,6 +160,7 @@ export class Inspector {
   updatingDrivers = new Set<string>()
   updatingLockKeys = new Set<string>()
   activeUpdates = new Map<string, Promise<unknown>>()
+  private driverUpdateGen = new Map<string, number>()
   private selfUpdating = false
   private folderQueue: Promise<unknown> = Promise.resolve()
 
@@ -199,11 +204,44 @@ export class Inspector {
     }
   }
 
-  private async refreshDriver(driver: Installed, defaultCwd?: string): Promise<void> {
+  private async refreshDriver(
+    driver: Installed,
+    defaultCwd?: string,
+    saveDriverCommand?: NodeConfig['saveDriverCommand'],
+    opts: { allowWhileUpdating?: boolean } = {},
+  ): Promise<void> {
+    const startGen = this.driverUpdateGen.get(driver.id) ?? 0
+    const isSuperseded = (expectedCmd: string) =>
+      expectedCmd !== driver.command ||
+      (!opts.allowWhileUpdating && (this.updatingDrivers.has(driver.id) || (this.driverUpdateGen.get(driver.id) ?? 0) !== startGen))
+    if (isSuperseded(driver.command)) return
     if (driver.gateway) configureGateway(driver)
     const canonicalCwd = defaultCwd ? await realpath(defaultCwd).catch(() => defaultCwd) : undefined
-    const runtime = withProbeCwd(withRuntimeEnv(driver), canonicalCwd)
-    const discovered: DiscoverResult = await discover(runtime).catch((): DiscoverResult => ({ available: false }))
+    const runtimeEnv = driver.env ? { ...process.env, ...driver.env } : process.env
+    let runtime = withProbeCwd(withRuntimeEnv(driver), canonicalCwd)
+    let resolvedPath = resolveDriverPath(driver.command, runtimeEnv, this.hooks?.dshCandidateOpts)
+    let discovered: DiscoverResult = await discover(runtime).catch((): DiscoverResult => ({ available: false }))
+    if (isSuperseded(runtime.command)) return // A concurrent update already started or switched executables.
+    if (provider(driver) === 'dsh' && !this.updatingDrivers.has(driver.id)) {
+      const healed = await healDshDriver({
+        driver,
+        currentResolvedPath: resolvedPath,
+        currentDiscovered: discovered,
+        runtimeEnv,
+        discoverNext: (nextCommand) =>
+          discover(withProbeCwd(withRuntimeEnv({ ...driver, command: nextCommand }), canonicalCwd)),
+        saveDriverCommand,
+        isStale: () => isSuperseded(runtime.command),
+        opts: this.hooks?.dshCandidateOpts,
+      })
+      if (isSuperseded(runtime.command)) return
+      if (healed.healed) {
+        driver.command = healed.command
+        runtime = withProbeCwd(withRuntimeEnv(driver), canonicalCwd)
+        discovered = healed.discovered
+      }
+      resolvedPath = healed.resolvedPath
+    }
     const adapter = getAdapter(provider(driver))
     let probedControls = discovered.controls
     if (discovered.available && adapter?.probeControls && discovered.probeStatus === undefined && !hasModelCatalog(probedControls)) {
@@ -215,19 +253,32 @@ export class Inspector {
       const probed = await adapter.probeCommands(runtime, canonicalCwd).catch(() => undefined)
       if (probed?.length) probedCommands = probed
     }
-    if (runtime.command !== driver.command) return // A concurrent update already switched executables.
+    if (isSuperseded(runtime.command)) return // A concurrent update already started or switched executables.
     const controls = stripCatalogControls(probedControls)
     const canSignIn = discovered.canSignIn ?? Boolean(signInArgs(driver))
     const canSignOut = discovered.canSignOut ?? Boolean(signOutArgs(driver))
     const updatePlan = resolveDriverUpdatePlan(runtime, this.hooks?.updatePlanOpts)
+    const finalResolvedPath = resolvedPath ?? discovered.resolvedPath
     Object.assign(
       driver,
-      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, commands: undefined, canSignIn: undefined, canSignOut: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
+      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, resolvedPath: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, commands: undefined, canSignIn: undefined, canSignOut: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
       discovered,
-      { controls, ...(probedCommands?.length ? { commands: probedCommands } : {}), canSignIn, canSignOut, updatePlan },
+      { resolvedPath: finalResolvedPath, controls, ...(probedCommands?.length ? { commands: probedCommands } : {}), canSignIn, canSignOut, updatePlan },
     )
     this.clearControlsCache(driver.id)
     this.clearCommandsCache(driver.id)
+  }
+
+  async reprobeDrivers(cfg: NodeConfig, targetId = '', opts: { quietIfUnchanged?: boolean } = {}): Promise<Driver[]> {
+    const allTargets = targetId ? cfg.drivers.filter((d) => d.id === targetId) : cfg.drivers
+    ensure(allTargets.length > 0 || !targetId, '机器没有该工具', 404)
+    const targets = opts.quietIfUnchanged ? allTargets.filter((d) => !this.updatingDrivers.has(d.id)) : allTargets
+    const before = opts.quietIfUnchanged ? driverFreshnessSignature(cfg.drivers) : ''
+    await Promise.all(targets.map((driver) => this.refreshDriver(driver, cfg.folders[0], cfg.saveDriverCommand)))
+    if (!opts.quietIfUnchanged || driverFreshnessSignature(cfg.drivers) !== before) {
+      this.onChange()
+    }
+    return cfg.drivers.map(toPublicDriver)
   }
 
   async run(cfg: NodeConfig, op: string, arg: string, auth?: ManagedAuthRuntime): Promise<any> {
@@ -383,7 +434,7 @@ export class Inspector {
           },
         )
       })
-      await this.refreshDriver(targetDriver, cfg.folders[0])
+      await this.refreshDriver(targetDriver, cfg.folders[0], cfg.saveDriverCommand)
       this.onChange()
       return {
         ok: true,
@@ -619,6 +670,7 @@ export class Inspector {
       }
 
       this.updatingDrivers.add(driverId)
+      this.driverUpdateGen.set(driverId, (this.driverUpdateGen.get(driverId) ?? 0) + 1)
       this.updatingLockKeys.add(resolved.lockKey)
       this.hooks?.onDriverUpdateStart?.(driverId)
       try {
@@ -638,7 +690,7 @@ export class Inspector {
         runner: this.hooks?.updateRunner,
         activateFallback: saveDriverCommand && (async (command, version) => {
           const candidate = { ...installed, command }
-          await this.refreshDriver(candidate, cfg.folders[0])
+          await this.refreshDriver(candidate, cfg.folders[0], undefined, { allowWhileUpdating: true })
           ensure(candidate.available && candidate.version === version && candidate.probeStatus !== 'failed', '备用工具验证失败')
           ensure(!installed.login || candidate.login === true, '备用工具登录状态异常')
           await saveDriverCommand(driverId, installed.command, command)
@@ -646,7 +698,7 @@ export class Inspector {
           try { this.onChange() } catch { /* Already committed. Reconnect sends the updated descriptor. */ }
         }),
         onAfterSuccess: async () => {
-          await this.refreshDriver(installed, cfg.folders[0])
+          await this.refreshDriver(installed, cfg.folders[0], cfg.saveDriverCommand, { allowWhileUpdating: true })
           this.onChange()
           return installed.version
         },
@@ -670,14 +722,7 @@ export class Inspector {
     }
 
     if (op === 'reprobe_drivers') {
-      const targetId = arg.trim()
-      const targets = targetId ? cfg.drivers.filter((d) => d.id === targetId) : cfg.drivers
-      ensure(targets.length > 0 || !targetId, '机器没有该工具', 404)
-      await Promise.all(targets.map((driver) => this.refreshDriver(driver, cfg.folders[0])))
-      this.onChange()
-      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, canSignOut, updatePlan, probeStatus, probeError }) => ({
-        id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, canSignOut, updatePlan, probeStatus, probeError,
-      }))
+      return this.reprobeDrivers(cfg, arg.trim())
     }
 
     const now = Date.now()

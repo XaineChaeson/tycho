@@ -26,6 +26,7 @@ import { DriverUpdateManager } from './driver-updates.ts'
 import { hasAuthoritativeCatalog, Hub, overlayDriverControls } from './hub.ts'
 import { serveHostNodeBundle } from './node-bundle.ts'
 import { NodeLinkServer } from './node-link.ts'
+import { mutateProjectGroup, reorderProjects } from './project-order.ts'
 import {
   buildMachineJoinInfo,
   manageMachineFolders,
@@ -624,6 +625,16 @@ export class Host {
       if (isPost) {
         const body = (request.body = await this.parseJsonBody(req))
         if (path === '/api/project') return json(res, store.write(() => hub.project(body)))
+        if (path === '/api/projects/reorder') {
+          const result = reorderProjects(store, body)
+          hub.changed()
+          return json(res, result)
+        }
+        if (path === '/api/projects/group') {
+          const result = mutateProjectGroup(store, body)
+          hub.changed()
+          return json(res, result)
+        }
         if (path === '/api/project/delete') {
           return json(
             res,

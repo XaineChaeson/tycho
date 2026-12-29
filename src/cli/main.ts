@@ -37,6 +37,7 @@ import {
 import * as wiki from '../modules/wiki/index.ts'
 import { describe as describeWikiPage, markdown as validateWikiMd, summary as summarizeWikiPage } from '../modules/wiki/pages.ts'
 import * as work from '../modules/work.ts'
+import { healDshDriver, resolveDriverPath, type DshCandidateOptions } from '../node/driver-paths.ts'
 import { resolveDriverUpdatePlan } from '../node/driver-updater.ts'
 import { AgentNode, type Installed } from '../node/node.ts'
 import { Store } from '../store/store.ts'
@@ -116,16 +117,44 @@ export function createHost(config: Config): Host {
 const hasModelCatalog = (controls: Control[] | undefined): boolean =>
   Boolean(controls?.some((c) => (c.category === 'model' || c.id === 'model') && c.options.length > 0))
 
-export async function prepareNodeDrivers(profiles: Profile[], defaultCwd?: string): Promise<Installed[]> {
+export async function prepareNodeDrivers(
+  profiles: Profile[],
+  defaultCwd?: string,
+  opts?: {
+    saveDriverCommand?: (id: string, previous: string, command: string) => Promise<void>
+    dshCandidateOpts?: DshCandidateOptions
+  },
+): Promise<Installed[]> {
   const drivers: Installed[] = profiles.map((profile) => {
     const adapter = getAdapter(profile.adapter)
     ensure(adapter, '原生适配器不存在')
     return accounts.configureGateway({ ...profile, open: adapter.open })
   })
   await Promise.all(drivers.map(async (driver) => {
-    const runtimeDriver = withProbeCwd({ ...driver, env: driver.env ? { ...process.env, ...driver.env } : undefined }, defaultCwd)
-    const discovered: DiscoverResult = await accounts.discover(runtimeDriver).catch((): DiscoverResult => ({ available: false }))
-    Object.assign(driver, discovered)
+    const runtimeEnv = driver.env ? { ...process.env, ...driver.env } : process.env
+    const buildRuntime = (command = driver.command) =>
+      withProbeCwd({ ...driver, command, env: driver.env ? { ...process.env, ...driver.env } : undefined }, defaultCwd)
+    let runtimeDriver = buildRuntime()
+    let resolvedPath = resolveDriverPath(driver.command, runtimeEnv, opts?.dshCandidateOpts)
+    let discovered: DiscoverResult = await accounts.discover(runtimeDriver).catch((): DiscoverResult => ({ available: false }))
+    if (driver.adapter === 'dsh') {
+      const healed = await healDshDriver({
+        driver,
+        currentResolvedPath: resolvedPath,
+        currentDiscovered: discovered,
+        runtimeEnv,
+        discoverNext: (nextCommand) => accounts.discover(buildRuntime(nextCommand)),
+        saveDriverCommand: opts?.saveDriverCommand,
+        opts: opts?.dshCandidateOpts,
+      })
+      if (healed.healed) {
+        driver.command = healed.command
+        runtimeDriver = buildRuntime(healed.command)
+        discovered = healed.discovered
+      }
+      resolvedPath = healed.resolvedPath
+    }
+    Object.assign(driver, discovered, { resolvedPath: resolvedPath ?? discovered.resolvedPath })
     const adapter = getAdapter(driver.adapter)
     driver.canSignIn = discovered.canSignIn ?? Boolean(accounts.signInArgs(driver))
     driver.canSignOut = discovered.canSignOut ?? Boolean(accounts.signOutArgs(driver))
@@ -276,8 +305,10 @@ export async function startNode(
     )
     const folders = [...new Set(resolvedFolders.filter((p): p is string => p !== null))]
     ensure(folders.length, '请先登记目录')
-    const drivers = await prepareNodeDrivers(raw.drivers ?? [], folders[0])
     const configWriter = resolved && source !== undefined ? createNodeConfigWriter(resolved.configPath, source) : undefined
+    const drivers = await prepareNodeDrivers(raw.drivers ?? [], folders[0], {
+      saveDriverCommand: configWriter?.saveDriverCommand,
+    })
     node = new AgentNode({
       ...(raw as any),
       ...(opts.appRoot ? { appRoot: opts.appRoot } : {}),

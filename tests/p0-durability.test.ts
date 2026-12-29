@@ -287,10 +287,10 @@ test('canonical digest is key-order invariant, empty settings preserves model/ef
   await r.send(topic, 'hello', reqId, { model: 'gpt-5', effort: 'medium' })
   await r.done(topic, 1)
 
-  // Empty settings `{}` preserves model/effort while NOT inheriting `mode: 'turbo'`
+  // Empty settings `{}` preserves all topic settings (including `mode: 'turbo'`) verbatim
   await r.send(topic, 'from-timer', randomUUID(), {})
   await r.done(topic, 2)
-  assert.deepEqual(capturedSettings.at(-1), { model: 'gpt-5', effort: 'high' })
+  assert.deepEqual(capturedSettings.at(-1), { model: 'gpt-5', effort: 'high', mode: 'turbo' })
 
   // In-place topic rebind on an unbound legacy-like topic
   const unbound = {

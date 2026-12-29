@@ -21,12 +21,16 @@ import { normalizeClaudeUsage } from './claude.ts'
 import { connect as connectCodex, Rejected } from './codex-rpc.ts'
 import { normalizeCodexUsage } from './codex.ts'
 import { buildDshManagedEnv, createTempDshManagedPatch } from './dsh-headless.ts'
-import { copyMinimalDshConfig, dshCommand } from './dsh.ts'
+import { copyMinimalDshConfig, dshCommand, resolveDshSideQuestionMode } from './dsh.ts'
 import { pipe, resolveSpawn, scrubSecrets, type Row } from './stdio.ts'
 
 export { copyMinimalDshConfig }
 
 export const SIDE_QUESTION_INSTRUCTIONS =
+  'You are answering an ephemeral side question (/btw) about the ongoing conversation. ' +
+  'This Q&A does not persist to the main thread. Answer concisely and directly.'
+
+export const SIDE_QUESTION_READ_ONLY_INSTRUCTIONS =
   'You are answering an ephemeral, strictly read-only side question (/btw) about the ongoing conversation. ' +
   'Do NOT modify files, execute mutating commands, invoke state-changing tools, or assume this Q&A persists ' +
   'to the main thread. Answer concisely and directly.'
@@ -40,11 +44,23 @@ const DSH_APPROVAL_REASONS = new Set(['approval_required', 'permission_denied', 
 export type SideQuestionRunParams = {
   driver: InstalledDriver; cwd: string; question: string; threadId?: string
   quote?: SideQuestionQuote; history?: SideQuestionTurn[]; excerpt?: SideQuestionTurn[]; excerptTruncated?: boolean
-  model?: string; effort?: string; auth?: ManagedAuthRuntime
+  model?: string; effort?: string; settings?: Record<string, string>; readOnly?: boolean; auth?: ManagedAuthRuntime
+}
+
+type SideQuestionWirePayload = SideQuestionNodePayload & {
+  settings?: Record<string, string>
+  readOnly?: boolean
+}
+
+function isSideQuestionReadOnly(params: Pick<SideQuestionRunParams, 'readOnly' | 'settings'>): boolean {
+  if (params.readOnly === true) return true
+  const s = params.settings
+  if (!s) return false
+  return s.readOnly === 'true' || s.readOnly === '1' || s.mode === 'read_only' || s.mode === 'read-only'
 }
 
 type ClaudeHelpCaps = {
-  noSessionPersistence: boolean; forkSession: boolean; strictMcpConfig: boolean; readOnlyMode?: string; cachedAt: number
+  noSessionPersistence: boolean; forkSession: boolean; strictMcpConfig: boolean; readOnlyMode?: string; permissionModes: string[]; cachedAt: number
 }
 
 const activeControllers = new Map<string, AbortController>()
@@ -70,9 +86,13 @@ export function buildSideQuestionPrompt(opts: {
   excerpt?: SideQuestionTurn[]
   includeExcerpt: boolean
   includeInstructions: boolean
+  readOnly?: boolean
 }): string {
   const sections: string[] = []
-  if (opts.includeInstructions) sections.push(`<side_question_instructions>\n${SIDE_QUESTION_INSTRUCTIONS}\n</side_question_instructions>`)
+  if (opts.includeInstructions) {
+    const instructions = opts.readOnly ? SIDE_QUESTION_READ_ONLY_INSTRUCTIONS : SIDE_QUESTION_INSTRUCTIONS
+    sections.push(`<side_question_instructions>\n${instructions}\n</side_question_instructions>`)
+  }
   if (opts.includeExcerpt && opts.excerpt?.length) sections.push(`<recent_conversation_context>\n${formatTurns(opts.excerpt)}\n</recent_conversation_context>`)
   if (opts.quote?.text) {
     const roleAttr = opts.quote.role ? ` role="${opts.quote.role}"` : ''
@@ -223,9 +243,15 @@ async function runCodexSideQuestion(params: SideQuestionRunParams, signal: Abort
 
     let mode: SideQuestionMode = 'ephemeral-excerpt'
     let actualModel: string | undefined = model
-    const baseThreadParams = {
-      cwd, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'on-request',
-      developerInstructions: SIDE_QUESTION_INSTRUCTIONS, ...(model ? { model } : {}),
+    const readOnly = isSideQuestionReadOnly(params)
+    const inheritedPermissions = !readOnly ? params.settings?.permissions : undefined
+    const inheritedApproval = !readOnly ? params.settings?.approvalPolicy : undefined
+    const baseThreadParams: Row = {
+      cwd,
+      ephemeral: true,
+      developerInstructions: readOnly ? SIDE_QUESTION_READ_ONLY_INSTRUCTIONS : SIDE_QUESTION_INSTRUCTIONS,
+      ...(readOnly ? { sandbox: 'read-only', approvalPolicy: 'on-request' } : inheritedApproval ? { approvalPolicy: inheritedApproval } : {}),
+      ...(model ? { model } : {}),
     }
 
     if (threadId) {
@@ -252,12 +278,19 @@ async function runCodexSideQuestion(params: SideQuestionRunParams, signal: Abort
     }
 
     const prompt = buildSideQuestionPrompt({
-      question, quote, history, excerpt, includeExcerpt: mode === 'ephemeral-excerpt', includeInstructions: false,
+      question, quote, history, excerpt, includeExcerpt: mode === 'ephemeral-excerpt', includeInstructions: false, readOnly,
     })
     const startedTurn = await client.call('turn/start', {
-      threadId: sid, input: [{ type: 'text', text: prompt, text_elements: [] }],
-      sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'on-request',
-      ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+      threadId: sid,
+      input: [{ type: 'text', text: prompt, text_elements: [] }],
+      ...(readOnly
+        ? { sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'on-request' }
+        : {
+            ...(inheritedPermissions ? { permissions: inheritedPermissions } : {}),
+            ...(inheritedApproval ? { approvalPolicy: inheritedApproval } : {}),
+          }),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
     })
     if (typeof startedTurn.turn?.id === 'string' && startedTurn.turn.id) activeTurnId = startedTurn.turn.id
 
@@ -308,6 +341,7 @@ async function getClaudeHelpCaps(driver: InstalledDriver, cwd: string, signal: A
     forkSession: /(?:^|\s)--fork-session(?:\s|,|=|$)/m.test(text),
     strictMcpConfig: /(?:^|\s)--strict-mcp-config(?:\s|,|=|$)/m.test(text),
     readOnlyMode,
+    permissionModes: permChoices,
     cachedAt: Date.now(),
   }
   claudeHelpCache.set(cacheKey, caps)
@@ -318,23 +352,32 @@ async function invokeClaudeOnce(
   params: SideQuestionRunParams,
   caps: ClaudeHelpCaps,
   useFork: boolean,
+  readOnly: boolean,
   signal: AbortSignal,
 ): Promise<{ answer: string; model?: string; usage?: Usage; durationMs: number }> {
   const startedAt = Date.now()
   const { driver, cwd, threadId, question, quote, history, excerpt, model, effort } = params
   const baseArgs = [...(driver.args ?? [])]
   const hasFlag = (flag: string) => baseArgs.some((a) => a === flag || a.startsWith(`${flag}=`))
+  const rawMode = params.settings?.mode?.trim()
+  const inheritedMode = rawMode && rawMode !== 'turbo' && caps.permissionModes.includes(rawMode) ? rawMode : undefined
+  const desiredMode = readOnly ? caps.readOnlyMode : inheritedMode
   const args = [
     ...baseArgs, '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--permission-prompt-tool', 'stdio', '--permission-mode', caps.readOnlyMode!,
+    '--permission-prompt-tool', 'stdio',
   ]
+  if (desiredMode && !hasFlag('--permission-mode')) args.push('--permission-mode', desiredMode)
   if (!hasFlag('--no-session-persistence')) args.push('--no-session-persistence')
-  if (caps.strictMcpConfig && !hasFlag('--strict-mcp-config') && !hasFlag('--mcp-config')) args.push('--strict-mcp-config')
+  if (readOnly && caps.strictMcpConfig && !hasFlag('--strict-mcp-config') && !hasFlag('--mcp-config')) {
+    args.push('--strict-mcp-config')
+  }
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
   if (useFork && threadId) args.push('--resume', threadId, '--fork-session')
 
-  const prompt = buildSideQuestionPrompt({ question, quote, history, excerpt, includeExcerpt: !useFork, includeInstructions: true })
+  const prompt = buildSideQuestionPrompt({
+    question, quote, history, excerpt, includeExcerpt: !useFork, includeInstructions: true, readOnly,
+  })
   const initId = randomUUID(), initWait = Promise.withResolvers<Row>(), resultWait = Promise.withResolvers<Row>()
   initWait.promise.catch(() => {})
   resultWait.promise.catch(() => {})
@@ -422,19 +465,20 @@ async function invokeClaudeOnce(
 
 const FORBIDDEN_CLAUDE_RE = /^--(?:allow-)?dangerously-skip-permissions(?:=|$)/
 async function runClaudeSideQuestion(params: SideQuestionRunParams, signal: AbortSignal): Promise<SideQuestionResult> {
-  if ((params.driver.args ?? []).some((a) => FORBIDDEN_CLAUDE_RE.test(a))) {
+  const readOnly = isSideQuestionReadOnly(params)
+  if (readOnly && (params.driver.args ?? []).some((a) => FORBIDDEN_CLAUDE_RE.test(a))) {
     throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
   }
   const caps = await getClaudeHelpCaps(params.driver, params.cwd, signal)
   if (!caps.noSessionPersistence) {
     throw new Fault('当前 Claude CLI 不支持 --no-session-persistence，拒绝创建持久化会话文件', 422, 'CLAUDE_NO_PERSISTENCE_UNSUPPORTED')
   }
-  if (!caps.readOnlyMode) {
+  if (readOnly && !caps.readOnlyMode) {
     throw new Fault('当前 Claude CLI 不支持只读权限模式，拒绝降级为可写模式', 422, 'CLAUDE_READ_ONLY_UNSUPPORTED')
   }
   if (params.threadId && caps.forkSession) {
     try {
-      const res = await invokeClaudeOnce(params, caps, true, signal)
+      const res = await invokeClaudeOnce(params, caps, true, readOnly, signal)
       return makeResult({ ...res, mode: 'native-fork', driver: params.driver.id })
     } catch (err) {
       if (signal.aborted) throw isAbortError(signal)
@@ -442,7 +486,7 @@ async function runClaudeSideQuestion(params: SideQuestionRunParams, signal: Abor
       if (!/no conversation found|session .* not found|no session found|does not exist/i.test(msg)) throw err
     }
   }
-  const res = await invokeClaudeOnce(params, caps, false, signal)
+  const res = await invokeClaudeOnce(params, caps, false, readOnly, signal)
   return makeResult({
     ...res, mode: 'ephemeral-excerpt', driver: params.driver.id,
     excerpt: params.excerpt, excerptTruncated: params.excerptTruncated,
@@ -497,8 +541,11 @@ async function runAcpSideSession(opts: {
   const startedAt = Date.now()
   const { params, acpArgs, envOverride, authenticateMethodId, useFork, forbidSessionNew, normalizeUsage, onForkedCleanup, signal } = opts
   const { driver, cwd, threadId, question, quote, history, excerpt, excerptTruncated, model, effort } = params
+  const readOnly = isSideQuestionReadOnly(params)
   const redact = params.auth ? [params.auth.secret] : undefined
-  if (acpArgs.includes(AGY_TURBO_FLAG)) throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
+  if (readOnly && acpArgs.includes(AGY_TURBO_FLAG)) {
+    throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
+  }
 
   const pending = new Map<number, { resolve: (r: Row) => void; reject: (e: Error) => void }>()
   let seq = 0, answer = '', turnUsage: unknown, sessionId: string | undefined, actualModel: string | undefined = model
@@ -570,9 +617,16 @@ async function runAcpSideSession(opts: {
     }
     const modeField = fields.get('mode')
     if (modeField?.options.length) {
-      const targetMode = resolveStrictReadOnlyMode(modeField.options)
-      if (!targetMode) throw new Fault('当前原生会话不支持只读/规划模式，拒绝降级为可写模式', 422, 'READ_ONLY_MODE_UNAVAILABLE')
-      if (modeField.current !== targetMode) await setField(modeField, targetMode)
+      if (readOnly) {
+        const targetMode = resolveStrictReadOnlyMode(modeField.options)
+        if (!targetMode) throw new Fault('当前原生会话不支持只读/规划模式，拒绝降级为可写模式', 422, 'READ_ONLY_MODE_UNAVAILABLE')
+        if (modeField.current !== targetMode) await setField(modeField, targetMode)
+      } else {
+        const desiredMode = params.settings?.mode
+        if (desiredMode && desiredMode !== 'turbo' && modeField.current !== desiredMode && modeField.options.some((o) => o.id === desiredMode)) {
+          await setField(modeField, desiredMode)
+        }
+      }
     }
     for (const [id, desired] of [['model', model], ['effort', effort]] as const) {
       const field = desired ? fields.get(id) : undefined
@@ -584,7 +638,7 @@ async function runAcpSideSession(opts: {
     if (!actualModel && fields.get('model')?.current) actualModel = fields.get('model')?.current
 
     const prompt = buildSideQuestionPrompt({
-      question, quote, history, excerpt, includeExcerpt: mode === 'ephemeral-excerpt', includeInstructions: true,
+      question, quote, history, excerpt, includeExcerpt: mode === 'ephemeral-excerpt', includeInstructions: true, readOnly,
     })
     const res = await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] }, 0)
     if (signal.aborted) throw isAbortError(signal)
@@ -609,15 +663,19 @@ async function runAcpSideSession(opts: {
 
 async function runAgySideQuestion(params: SideQuestionRunParams, signal: AbortSignal): Promise<SideQuestionResult> {
   const { driver, cwd, threadId, auth } = params
-  if (driver.args?.includes(AGY_TURBO_FLAG)) throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
+  const readOnly = isSideQuestionReadOnly(params)
+  if (readOnly && driver.args?.includes(AGY_TURBO_FLAG)) {
+    throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
+  }
   const prefix = cliPrefix(driver.args)
+  const turboArgs = !readOnly && params.settings?.mode === 'turbo' ? [AGY_TURBO_FLAG] : []
 
   if (isAgyEnvOrGatewayAuth(driver, auth)) {
     const managed = buildAgyManagedLaunch(driver.env, auth)
     return withTempDir('tycho-agy-sideq-', (tempDir) =>
       runAcpSideSession({
         params,
-        acpArgs: [...prefix, 'acp', '--stdio', '--sandbox', '--app-data-dir', 'antigravity-probe'],
+        acpArgs: [...prefix, 'acp', '--stdio', ...(readOnly ? ['--sandbox'] : turboArgs), '--app-data-dir', 'antigravity-probe'],
         envOverride: {
           ...process.env,
           ...(managed.env ?? {}),
@@ -633,11 +691,11 @@ async function runAgySideQuestion(params: SideQuestionRunParams, signal: AbortSi
   }
 
   if (!threadId) {
-    throw new Fault('Antigravity OAuth 模式下需先在当前话题发送至少一条消息以绑定原生会话，方可进行只读侧边追问', 422, 'AGY_NO_THREAD_FOR_OAUTH')
+    throw new Fault('Antigravity OAuth 模式下需先在当前话题发送至少一条消息以绑定原生会话，方可进行侧边追问', 422, 'AGY_NO_THREAD_FOR_OAUTH')
   }
 
   return runAcpSideSession({
-    params, acpArgs: [...prefix, 'acp', '--stdio'], useFork: true, forbidSessionNew: true, normalizeUsage: normalizeAgyUsage,
+    params, acpArgs: [...prefix, 'acp', '--stdio', ...turboArgs], useFork: true, forbidSessionNew: true, normalizeUsage: normalizeAgyUsage,
     onForkedCleanup: async (forkedId) => {
       await probeCli(driver.command, [...prefix, 'conversations', 'clean', '--yes', forkedId], driver.env, AbortSignal.timeout(8_000), cwd)
     },
@@ -648,6 +706,7 @@ async function runAgySideQuestion(params: SideQuestionRunParams, signal: AbortSi
 async function runDshSideQuestion(params: SideQuestionRunParams, signal: AbortSignal): Promise<SideQuestionResult> {
   const startedAt = Date.now()
   const { driver, cwd, question, quote, history, excerpt, excerptTruncated, model, auth } = params
+  const readOnly = isSideQuestionReadOnly(params)
   const redact = auth ? [auth.secret] : undefined
   const realHome = driver.env?.DSH_HOME ||
     join(driver.env?.HOME ?? driver.env?.USERPROFILE ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir(), '.dsh')
@@ -667,7 +726,13 @@ async function runDshSideQuestion(params: SideQuestionRunParams, signal: AbortSi
         args.push('--patch', managedPatch.patchPath)
         childEnv = buildDshManagedEnv(childEnv, auth, managedPatch.secretEnv)
       }
-      args.push('--json', '--permission-mode', 'read-only', '--approval-policy', 'ask', '-')
+      if (readOnly) {
+        args.push('--json', '--permission-mode', 'read-only', '--approval-policy', 'ask', '-')
+      } else {
+        const dshMode = resolveDshSideQuestionMode(params.settings, driver.controls)
+        if (dshMode) args.push('--json', '--permission-mode', dshMode, '-')
+        else args.push('--json', '-')
+      }
       const target = resolveSpawn(resolved.command, args)
       child = spawn(target.file, target.args, { cwd, env: childEnv, stdio: 'pipe', windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments })
 
@@ -682,13 +747,13 @@ async function runDshSideQuestion(params: SideQuestionRunParams, signal: AbortSi
         if (e.type === 'error') problem = String(e.message ?? e.error?.message ?? 'DSH 返回错误')
         else if (DSH_APPROVAL_EVENTS.has(String(e.type ?? ''))) {
           approvalBlocked = true
-          problem = 'DSH 只读侧边追问触发了权限审批请求，已自动拒绝'
+          problem = 'DSH 侧边追问触发了权限审批请求，已自动拒绝'
           killChildTree(child)
         } else if (e.type === 'text' && typeof e.text === 'string') deltaText += e.text
         else if (e.type === 'final') finalEvent = e
       })
 
-      const prompt = buildSideQuestionPrompt({ question, quote, history, excerpt, includeExcerpt: true, includeInstructions: true })
+      const prompt = buildSideQuestionPrompt({ question, quote, history, excerpt, includeExcerpt: true, includeInstructions: true, readOnly })
       const closed = once(child, 'close')
       child.stdin!.end(prompt)
       const [code] = (await closed) as [number | null]
@@ -766,7 +831,7 @@ export async function runSideQuestionInspect(
       : { ok: false, status: 400, code: 'INVALID_ARGUMENT', error: '取消编号无效' }
   }
 
-  const payload = parsed as unknown as SideQuestionNodePayload
+  const payload = parsed as unknown as SideQuestionWirePayload
   let cancelId = ''
   let controller: AbortController | undefined
   const trimOpt = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -782,11 +847,20 @@ export async function runSideQuestionInspect(
     controller = new AbortController()
     activeControllers.set(cancelId, controller)
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(DEFAULT_TIMEOUT_MS)])
+    const settings =
+      payload.settings && typeof payload.settings === 'object' && !Array.isArray(payload.settings)
+        ? Object.fromEntries(
+            Object.entries(payload.settings).filter((pair): pair is [string, string] => typeof pair[1] === 'string'),
+          )
+        : undefined
     return await runSideQuestion({
       driver: { ...installed, env: runtimeEnvOf(installed) }, cwd: canonicalCwd, question,
       threadId: trimOpt(payload.threadId), quote: payload.quote, history: payload.history,
       excerpt: payload.excerpt, excerptTruncated: payload.excerptTruncated,
-      model: trimOpt(payload.model), effort: trimOpt(payload.effort), auth,
+      model: trimOpt(payload.model), effort: trimOpt(payload.effort),
+      ...(settings ? { settings } : {}),
+      ...(payload.readOnly === true ? { readOnly: true } : {}),
+      auth,
     }, signal)
   } catch (err) {
     if (controller?.signal.aborted) return { ok: false, status: 499, code: 'SIDE_QUESTION_CANCELLED', error: '侧边追问已取消' }

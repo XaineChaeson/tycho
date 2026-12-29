@@ -298,6 +298,20 @@ export function probeDshCommands(installed: InstalledDriver, cwd?: string): Nati
 const safeResetPreset = (presets: Option[]) =>
   presets.find((p) => p.id === 'workspace-write')?.id ?? presets.find((p) => p.id === 'read-only')?.id ?? presets.find((p) => !p.risky)?.id
 
+export function resolveDshSideQuestionMode(
+  settings: Record<string, string> | undefined,
+  controls?: readonly Control[],
+): string | undefined {
+  const modeOpts = controls?.find((c) => c.id === 'mode')?.options
+  const presets: Option[] = modeOpts?.length
+    ? [...modeOpts]
+    : Object.keys(PRESET_DESC).map((id) => ({ id, label: id, ...(isRiskyPreset(id) ? { risky: true } : {}) }))
+  const rawMode = settings?.mode?.trim()
+  const reset = settings?.resetPermission === 'true' || settings?.resetPermission === '1'
+  if (reset || (rawMode && SAFE_RESET_ALIASES.has(rawMode))) return safeResetPreset(presets)
+  return rawMode && presets.some((p) => p.id === rawMode) ? rawMode : undefined
+}
+
 // The desktop installation puts a cmd wrapper on PATH. Invoke its bundled
 // CLI directly, keeping all session content off the Windows command line.
 export function dshCommand(cfg: NativeConfig): NativeConfig {

@@ -951,7 +951,7 @@ rl.on('line', (line) => {
   }
 })
 
-test('Session-Persistent AGY Turbo: stays in Turbo across interactive turns, switches back cleanly, STILL blocked on automated/retry/readOnly', async (t) => {
+test('SSOT AGY Turbo: stays in Turbo across turns and schedules on same PID, respects explicit readOnly, and switches back cleanly', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-p15-agy-turbo-'))
 
   const mockAgyTurbo = mkScript(
@@ -991,34 +991,28 @@ rl.on('line', (line) => {
 
   const answerOf = (id: string) => [...events].reverse().find((e) => e.type === 'answer' && e.id === id)?.text ?? ''
 
-  // Turn 1: Enable Session Turbo explicitly -> spawns Turbo process.
-  await session.send({ id: 'st-t1', text: 'turn 1', settings: { mode: 'turbo', turboSession: 'true', confirmTurbo: 'true' } })
+  // Turn 1: Enable Turbo directly with mode: 'turbo' (no turboSession / confirmTurbo needed!) -> spawns Turbo process.
+  await session.send({ id: 'st-t1', text: 'turn 1', settings: { mode: 'turbo' } })
   const a1 = answerOf('st-t1')
   assert.ok(a1.includes('turbo=true;mode=default'), a1)
   const turboPid = /pid=(\d+)/.exec(a1)?.[1]
   assert.ok(turboPid)
 
-  // Turn 2: Subsequent interactive turn on same Session Turbo topic -> STAYS on the EXACT SAME Turbo process!
-  await session.send({ id: 'st-t2', text: 'turn 2', settings: { mode: 'turbo', turboSession: 'true' } })
+  // Turn 2: Subsequent turn -> STAYS on the EXACT SAME Turbo process!
+  await session.send({ id: 'st-t2', text: 'turn 2', settings: { mode: 'turbo' } })
   const a2 = answerOf('st-t2')
-  assert.equal(a2, `pid=${turboPid};turbo=true;mode=default`, 'Session Turbo must stay on same Turbo process across turns')
+  assert.equal(a2, `pid=${turboPid};turbo=true;mode=default`, 'Turbo must stay on same process across turns')
 
-  // Turn 3: Automated schedule turn EVEN with turboSession/confirmTurbo -> MUST drop out of Turbo!
-  await session.send({ id: 'timer:job1:1', text: 'auto turn', settings: { mode: 'turbo', turboSession: 'true', confirmTurbo: 'true' } })
-  assert.ok(answerOf('timer:job1:1').includes('turbo=false;mode=default'))
+  // Turn 3: Scheduled turn with mode: 'turbo' -> STAYS on same Turbo process (SSOT)!
+  await session.send({ id: 'timer:job1:1', text: 'auto turn', settings: { mode: 'turbo', schedule: 'true' } })
+  assert.equal(answerOf('timer:job1:1'), `pid=${turboPid};turbo=true;mode=default`)
 
-  // Turn 4: ReadOnly turn -> MUST stay non-turbo & plan!
-  await session.send({ id: 'st-ro', text: 'readonly turn', settings: { mode: 'turbo', turboSession: 'true', readOnly: 'true' } })
+  // Turn 4: Explicit ReadOnly turn -> cleanly exits Turbo & maps to plan!
+  await session.send({ id: 'st-ro', text: 'readonly turn', settings: { mode: 'turbo', readOnly: 'true' } })
   assert.ok(answerOf('st-ro').includes('turbo=false;mode=plan'))
 
-  // Turn 5: Re-enter Session Turbo, then retry same turn id -> retry MUST drop out of Turbo!
-  await session.send({ id: 'st-t5', text: 'turn 5', settings: { mode: 'turbo', turboSession: 'true' } })
-  assert.ok(answerOf('st-t5').includes('turbo=true;mode=default'))
-  await session.send({ id: 'st-t5', text: 'turn 5 retry', settings: { mode: 'turbo', turboSession: 'true', confirmTurbo: 'true' } })
-  assert.ok(answerOf('st-t5').includes('turbo=false;mode=default'))
-
-  // Turn 6: Enter Session Turbo again, then user manually switches back to Default -> cleanly drops to non-turbo!
-  await session.send({ id: 'st-t6', text: 'turn 6', settings: { mode: 'turbo', turboSession: 'true' } })
+  // Turn 5: Re-enter Turbo, then switch back to Default -> cleanly drops to non-turbo!
+  await session.send({ id: 'st-t6', text: 'turn 6', settings: { mode: 'turbo' } })
   assert.ok(answerOf('st-t6').includes('turbo=true;mode=default'))
   await session.send({ id: 'st-t7', text: 'turn 7', settings: { mode: 'default' } })
   assert.ok(answerOf('st-t7').includes('turbo=false;mode=default'))

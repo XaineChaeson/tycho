@@ -303,7 +303,6 @@ export type TopicMutation = {
   thread?: string | null
   from?: string
   settings?: Record<string, string>
-  confirmTurbo?: boolean
   managedAccountId?: string | null
   archived?: boolean
 }
@@ -315,7 +314,6 @@ export type SendRequest = {
   revision?: number
   files?: FileRef[]
   settings?: Record<string, string>
-  confirmTurbo?: boolean
   clientCreateId?: string
   command?: CommandInvocation
   skills?: SkillRef[]

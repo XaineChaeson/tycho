@@ -12,7 +12,6 @@ import {
   rememberDataDir,
   safeReadSecret,
   safeUnlink,
-  sanitizeImSettings,
   sendFromIm,
   type Binding,
   type BotConfig,
@@ -292,7 +291,7 @@ function createWebhookTopic(hub: Hub, store: Store, projectId: string, source: S
     driver,
     cwd,
     name: webhookTopicName(source.name, data, at),
-    settings: sanitizeImSettings(proj.settings),
+    settings: { ...(proj.settings ?? {}) },
   })
 }
 

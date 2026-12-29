@@ -17,9 +17,8 @@ import type { Store } from '../store/store.ts'
 import { resolveHostBuildInfo } from '../util/build-id.ts'
 import { formatManualNodeUpdateCommand } from './node-bundle.ts'
 import { applyManagedAccountSetting, resolveAdapterForDriver, type NodeVersionMeta } from './node-link.ts'
+import { ensureGroupInOrder, getProjectGroupOrder } from './project-order.ts'
 
-export const PERMISSION_SETTING_KEYS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy'])
-export const EPHEMERAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm'])
 export const TERMINAL_RECEIPT_STATES = new Set(['completed', 'end', 'failed', 'cancelled', 'unconfirmed'])
 export const DRIVER_CONTROLS_NS = 'driver-controls'
 export const DRIVER_COMMANDS_NS = 'driver-commands'
@@ -248,66 +247,11 @@ export function normalizeSettings(value: unknown): Record<string, string> {
   return options(defined)
 }
 
-export function isTurboSend(settings: Record<string, string> | undefined, confirmTurbo?: boolean): boolean {
-  if (confirmTurbo === true) return true
-  if (!settings) return false
-  if (settings.mode === 'turbo' || settings.turboSession === 'true') return true
-  for (const key of EPHEMERAL_TURBO_KEYS) {
-    const val = settings[key]
-    if (val !== undefined && val !== '' && val !== 'false' && val !== '0') return true
-  }
-  return false
-}
-
-export function stripEphemeralTurbo(settings: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [key, value] of Object.entries(settings)) {
-    if (EPHEMERAL_TURBO_KEYS.has(key) || key === 'turboSession' || key === 'turbo_session') continue
-    if (key === 'mode' && value === 'turbo') continue
-    out[key] = value
-  }
-  return out
-}
-
-export function hasConfirmedSessionTurbo(settings: Record<string, string> | undefined): boolean {
-  return Boolean(settings && settings.mode === 'turbo' && settings.turboSession === 'true')
-}
-
-export function sanitizeTopicSettings(
-  settings: Record<string, string>,
-  opts: { confirmTurbo?: boolean; preserveExistingTurbo?: boolean } = {},
-): Record<string, string> {
-  const cleaned = stripEphemeralTurbo(settings)
-  if (settings.mode === 'turbo' && (opts.confirmTurbo === true || opts.preserveExistingTurbo === true)) {
-    return { ...cleaned, mode: 'turbo', turboSession: 'true' }
-  }
-  return cleaned
-}
-
 export function resolveSendSettings(
   topicSettings: Record<string, string>,
   provided: Record<string, string> | undefined,
 ): Record<string, string> {
-  const sessionTurbo = hasConfirmedSessionTurbo(topicSettings)
-  const cleanTopic = stripEphemeralTurbo(topicSettings)
-  if (provided === undefined) {
-    return sessionTurbo ? { ...cleanTopic, mode: 'turbo', turboSession: 'true' } : cleanTopic
-  }
-  if (Object.keys(provided).length === 0) {
-    // Passing empty `{}` (e.g. timers/IM) never inherits dangerous permission bypasses or Turbo,
-    // while preserving saved non-permission settings like model/effort.
-    return Object.fromEntries(
-      Object.entries(cleanTopic).filter(([key]) => !PERMISSION_SETTING_KEYS.has(key)),
-    )
-  }
-  if (sessionTurbo && provided.mode === 'turbo' && provided.turboSession !== 'true') {
-    return { ...provided, turboSession: 'true' }
-  }
-  if (!sessionTurbo && provided.turboSession !== undefined) {
-    const { turboSession: _strip, ...rest } = provided
-    return rest
-  }
-  return provided
+  return { ...topicSettings, ...(provided ?? {}) }
 }
 
 export function canonicalJson(value: unknown): string {
@@ -371,6 +315,7 @@ export function buildHubState(
   const nodeVersions = readMetaMap<NodeVersionMeta>(store, 'node-version')
   return {
     hostBuild,
+    projectGroupOrder: getProjectGroupOrder(store),
     projects: store.listProjects().map((project) => {
       const managedAccountId = project.managedAccountId ?? scopeManaged.get(project.id)
       return {
@@ -379,16 +324,7 @@ export function buildHubState(
         ...(managedAccountId ? { managedAccountId } : {}),
       }
     }),
-    topics: store.listTopics().map((topic) => {
-      const s = topic.settings ?? {}
-      const keepTurbo = hasConfirmedSessionTurbo(s)
-      const needsSanitize =
-        (!keepTurbo && (s.mode === 'turbo' || s.turboSession !== undefined)) ||
-        Object.keys(s).some((key) => EPHEMERAL_TURBO_KEYS.has(key))
-      return needsSanitize
-        ? { ...topic, settings: sanitizeTopicSettings(s, { preserveExistingTurbo: keepTurbo }) }
-        : topic
-    }),
+    topics: store.listTopics(),
     nodes: store.listMachines().map((machine) => {
       const online = live.has(machine.id)
       const meta = nodeVersions.get(machine.id)
@@ -508,13 +444,8 @@ export function mutateTopic(
       if (bindingChanged) ctx.record(existing.id, { type: 'controls', controls: [] })
     }
 
-    const preserveExistingTurbo = hasConfirmedSessionTurbo(existing.settings) && !envChanged
     const rawSettings = patch.settings !== undefined ? normalizeSettings(patch.settings) : existing.settings
-    const turboSanitized = sanitizeTopicSettings(rawSettings, {
-      confirmTurbo: patch.confirmTurbo === true,
-      preserveExistingTurbo,
-    })
-    const bound = applyManagedAccountSetting(ctx.store, ctx.dataDir, turboSanitized, rawAccount, {
+    const bound = applyManagedAccountSetting(ctx.store, ctx.dataDir, rawSettings, rawAccount, {
       adapter: resolveAdapterForDriver(ctx.store, existing.node, existing.driver),
       nodeId: existing.node,
     })
@@ -541,9 +472,7 @@ export function mutateTopic(
   ensure(machine.drivers.some((d) => d.id === driver), '机器没有该工具')
 
   const createdName = required(patch.name || '新对话', '话题', 300)
-  const baseCreated = sanitizeTopicSettings(normalizeSettings(patch.settings ?? project.settings), {
-    confirmTurbo: patch.confirmTurbo === true,
-  })
+  const baseCreated = normalizeSettings(patch.settings ?? project.settings)
   const bound = applyManagedAccountSetting(ctx.store, ctx.dataDir, baseCreated, rawAccount, {
     adapter: resolveAdapterForDriver(ctx.store, machine.id, driver),
     nodeId: machine.id,
@@ -659,7 +588,7 @@ export function buildProjectMutation(
       : patch.managedAccount !== undefined
         ? patch.managedAccount
         : patch.account
-  const baseSettings = stripEphemeralTurbo(normalizeSettings(patch.settings ?? existing?.settings))
+  const baseSettings = normalizeSettings(patch.settings ?? existing?.settings)
   const adapter = next.driver ? resolveAdapterForDriver(store, next.node, next.driver) : undefined
   const bound = applyManagedAccountSetting(store, dataDir, baseSettings, rawAccount, {
     adapter,
@@ -697,6 +626,9 @@ export function buildProjectMutation(
   const pinned = patch.pinned === undefined ? existingPinned : Boolean(patch.pinned)
   if (pinned) next.pinned = true
   else if (patch.pinned === false) next.pinned = false
+  if (!next.parent) {
+    ensureGroupInOrder(store, next.group)
+  }
   return { existing, next, pinned, clearScopeManaged: bound.cleared }
 }
 

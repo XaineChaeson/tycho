@@ -117,7 +117,7 @@ test('work M2: cron/interval/once, nextRuns(3), preview route, expiresAt, missed
   t.after(() => r.close())
 
   const topic = await r.create('模式测试')
-  r.host.hub.project({ id: topic.project, settings: { model: 'gpt-5', mode: 'turbo', confirmTurbo: 'true', permissions: 'full-access' } })
+  r.host.hub.project({ id: topic.project, settings: { model: 'gpt-5', mode: 'turbo', permissions: 'full-access' } })
   const w = changeWork(r.host.hub, topic.project, { action: 'create', name: '核心任务', topic: topic.id, text: 'goal' }, 'owner')
 
   assert.throws(
@@ -134,17 +134,16 @@ test('work M2: cron/interval/once, nextRuns(3), preview route, expiresAt, missed
 
   const tFire = Date.now() + 30_000
   const ind = saveRule(r.host.hub, {
-    project: topic.project, title: '独立巡检', text: 'readonly', mode: 'independent', kind: 'interval',
+    project: topic.project, title: '独立巡检', text: 'check', mode: 'independent', kind: 'interval',
     everyMs: 60_000, runAt: tFire, expiresAt: tFire + 150_000, missed: 'skip', broadcastGroups: ['ops-oncall', 'dev-lead'],
   })
   assert.deepEqual(getRule(r.host.hub, ind.id)?.broadcastGroups, ['ops-oncall', 'dev-lead'])
   fire(r.host.hub, ind.id, false, tFire)
   await until(() => settingsLog.length === 1)
-  assert.equal(settingsLog[0]?.readOnly, 'true')
+  assert.equal(settingsLog[0]?.readOnly, undefined)
   assert.equal(settingsLog[0]?.schedule, 'true')
-  assert.equal(settingsLog[0]?.mode, undefined)
-  assert.equal(settingsLog[0]?.permissions, undefined)
-  assert.equal(settingsLog[0]?.confirmTurbo, undefined)
+  assert.equal(settingsLog[0]?.mode, 'turbo')
+  assert.equal(settingsLog[0]?.permissions, 'full-access')
   assert.equal(settingsLog[0]?.model, 'gpt-5')
 
   const nextAt = getRule(r.host.hub, ind.id)!.next!
@@ -153,9 +152,10 @@ test('work M2: cron/interval/once, nextRuns(3), preview route, expiresAt, missed
   assert.equal(getRule(r.host.hub, ind.id)!.enabled, false)
 
   const lateTarget = Date.now() + 10_000
-  const onceLate = saveRule(r.host.hub, { project: topic.project, title: '补跑', text: 'catch-up', mode: 'independent', kind: 'once', runAt: lateTarget, missed: 'once' })
+  const onceLate = saveRule(r.host.hub, { project: topic.project, title: '补跑', text: 'catch-up', mode: 'independent', kind: 'once', runAt: lateTarget, missed: 'once', readOnly: true })
   assert.equal(fire(r.host.hub, onceLate.id, false, lateTarget + 180_000)!.status, 'pending')
   await until(() => settingsLog.length === 2)
+  assert.equal(settingsLog[1]?.readOnly, 'true')
   assert.equal(getRule(r.host.hub, onceLate.id)!.enabled, false)
 })
 

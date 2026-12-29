@@ -30,7 +30,7 @@ function signTychoV1(secret: string, eventId: string, body: string, project = ''
   }
 }
 
-test('Webhooks: topicMode=new auto-creates dated/titled topics without warm-up, dedupes cleanly, and strips Turbo', async (t) => {
+test('Webhooks: topicMode=new auto-creates dated/titled topics without warm-up, dedupes cleanly, and inherits project settings', async (t) => {
   const { data, hub, store, url, req } = await setupHost(t)
   const jobs: Job[] = []
   hub.connect(
@@ -58,7 +58,7 @@ test('Webhooks: topicMode=new auto-creates dated/titled topics without warm-up, 
   assert.equal(created.body.topicMode, 'new')
   assert.equal(created.body.authMode, 'hmac')
 
-  // 2. First inbound fire creates a clean dated/titled topic & wakes session (Turbo stripped, model/effort kept)
+  // 2. First inbound fire creates a clean dated/titled topic & wakes session (inherits project settings verbatim)
   const payload1 = JSON.stringify({ title: 'CPU告警', message: 'gpu-01 cpu=96%' })
   const r1 = await fetch(`${url}${created.body.path}`, {
     method: 'POST',
@@ -77,7 +77,7 @@ test('Webhooks: topicMode=new auto-creates dated/titled topics without warm-up, 
   assert.equal(jobs[0]!.topic.id, topic1Id)
   assert.equal(jobs[0]!.command.op, 'send')
   if (jobs[0]!.command.op === 'send') {
-    assert.deepEqual(jobs[0]!.command.input.settings, { model: 'gpt-5', effort: 'high' })
+    assert.deepEqual(jobs[0]!.command.input.settings, { mode: 'turbo', permissions: 'full', model: 'gpt-5', effort: 'high' })
     assert.ok(jobs[0]!.command.input.text.includes('分析告警并给出排查步骤'))
     assert.ok(jobs[0]!.command.input.text.includes('gpu-01 cpu=96%'))
   }

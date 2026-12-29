@@ -283,14 +283,13 @@ rl.on('line', (line) => {
     /不支持 Turbo/,
   )
 
-  // 3. CLI WITH --dangerously-skip-permissions: advertise risky/requiresConfirm/warning + strict non-inheritance + reset!
+  // 3. CLI WITH --dangerously-skip-permissions: direct SSOT Turbo launch/persistence, explicit readOnly, and clean switch back!
   const turboEvents: NativeEvent[] = []
   const turboSession = await agy(
     {
       command: process.execPath,
       args: [turboBin],
       cwd: dir,
-      // Even if topic/session defaults contain mode: 'turbo', startup MUST NOT use Turbo!
       settings: { mode: 'turbo' },
       signal: AbortSignal.timeout(10_000),
     },
@@ -300,54 +299,50 @@ rl.on('line', (line) => {
 
   const modeCtrl = turboEvents.find((e) => e.type === 'controls')?.controls?.find((c) => c.id === 'mode')
   assert.ok(modeCtrl)
-  assert.equal(modeCtrl.requiresConfirm, true)
-  assert.ok(modeCtrl.warning?.includes('Turbo'))
+  assert.equal(modeCtrl.requiresConfirm, undefined)
+  assert.ok(modeCtrl.warning?.includes('Antigravity'))
   assert.equal(modeCtrl.options.find((o) => o.id === 'turbo')?.risky, true)
-  assert.notEqual(modeCtrl.current, 'turbo')
+  assert.equal(modeCtrl.current, 'turbo')
 
-  // Inherited from cfg.settings (no input.settings) -> MUST run with turbo=false.
+  // Inherited from cfg.settings (no input.settings) -> runs with turbo=true directly.
   await turboSession.send({ id: 'inherit-1', text: 'hi' })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-1')?.text, 'turbo=false;mode=default')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-1')?.text, 'turbo=true;mode=default')
 
-  // Inherited copy from topic.settings without confirmTurbo -> MUST run with turbo=false.
+  // Topic/turn mode: 'turbo' without confirmTurbo/turboSession -> runs with turbo=true directly.
   await turboSession.send({ id: 'inherit-2', text: 'hi', settings: { mode: 'turbo' } })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-2')?.text, 'turbo=false;mode=default')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-2')?.text, 'turbo=true;mode=default')
 
-  // Schedule turn even WITH confirmTurbo -> MUST run with turbo=false!
-  await turboSession.send({ id: 'timer:rule1:1234', text: 'hi', settings: { mode: 'turbo', confirmTurbo: 'true' } })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'timer:rule1:1234')?.text, 'turbo=false;mode=default')
+  // Schedule turn with mode: 'turbo' inherits Turbo faithfully (SSOT).
+  await turboSession.send({ id: 'timer:rule1:1234', text: 'hi', settings: { mode: 'turbo', schedule: 'true' } })
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'timer:rule1:1234')?.text, 'turbo=true;mode=default')
 
-  // Neutral independent readOnly schedule -> maps cleanly to 'plan' and NEVER activates Turbo!
-  await turboSession.send({ id: 'ind-ro-1', text: 'hi', settings: { readOnly: 'true', schedule: 'true', mode: 'turbo', confirmTurbo: 'true' } })
+  // Explicit readOnly: 'true' -> maps cleanly to 'plan' and exits Turbo!
+  await turboSession.send({ id: 'ind-ro-1', text: 'hi', settings: { readOnly: 'true', schedule: 'true', mode: 'turbo' } })
   assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'ind-ro-1')?.text, 'turbo=false;mode=plan')
 
-  // Defensive raw mode: 'read-only' -> maps cleanly to 'plan' instead of throwing unsupported mode!
+  // Explicit raw mode: 'read-only' -> maps cleanly to 'plan' instead of throwing unsupported mode!
   await turboSession.send({ id: 'ind-ro-2', text: 'hi', settings: { mode: 'read-only' } })
   assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'ind-ro-2')?.text, 'turbo=false;mode=plan')
 
-  // Explicit per-turn owner opt-in -> runs with turbo=true!
-  await turboSession.send({ id: 'owner-turbo', text: 'hi', settings: { mode: 'turbo', confirmTurbo: 'true' } })
+  // Re-entering mode: 'turbo' -> runs with turbo=true!
+  await turboSession.send({ id: 'owner-turbo', text: 'hi', settings: { mode: 'turbo' } })
   assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'owner-turbo')?.text, 'turbo=true;mode=default')
 
-  // Immediately reset after Turbo turn -> next normal turn runs with turbo=false!
-  await turboSession.send({ id: 'after-turbo', text: 'hi', settings: {} })
+  // Switching to default or empty settings exits Turbo cleanly!
+  await turboSession.send({ id: 'after-turbo', text: 'hi', settings: { mode: 'default' } })
   assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'after-turbo')?.text, 'turbo=false;mode=default')
 
-  // Retrying the same turn id even with confirmTurbo -> MUST run with turbo=false!
-  await turboSession.send({ id: 'owner-turbo', text: 'hi', settings: { mode: 'turbo', confirmTurbo: 'true' } })
-  const retryAnswers = turboEvents.filter((e) => e.type === 'answer' && e.id === 'owner-turbo').map((e) => e.text)
-  assert.deepEqual(retryAnswers, ['turbo=true;mode=default', 'turbo=false;mode=default'])
-
-  // Direct unconfirmed Turbo opt-in when base did not set turbo -> throws confirmation error!
-  const strictSession = await agy(
+  // Opening with non-turbo base and switching to mode: 'turbo' directly works without confirmTurbo!
+  const switchEvents: NativeEvent[] = []
+  const switchSession = await agy(
     { command: process.execPath, args: [turboBin], cwd: dir, settings: {}, signal: AbortSignal.timeout(8000) },
-    () => {},
+    (e) => switchEvents.push(e),
   )
-  closers.push(() => strictSession.close())
-  await assert.rejects(
-    () => strictSession.send({ id: 'unconfirmed', text: 'hi', settings: { mode: 'turbo' } }),
-    /confirmTurbo/,
-  )
+  closers.push(() => switchSession.close())
+  await switchSession.send({ id: 'direct-turbo', text: 'hi', settings: { mode: 'turbo' } })
+  assert.equal(switchEvents.find((e) => e.type === 'answer' && e.id === 'direct-turbo')?.text, 'turbo=true;mode=default')
+  await switchSession.send({ id: 'back-default', text: 'hi', settings: { mode: 'plan' } })
+  assert.equal(switchEvents.find((e) => e.type === 'answer' && e.id === 'back-default')?.text, 'turbo=false;mode=plan')
 
   // 4. configureGateway sets GOOGLE_GEMINI_BASE_URL sparsely without snapshotting process.env.
   const gwBase: InstalledDriver = { id: 'agy-1', label: 'AGY', command: 'agy', env: { CUSTOM_KEEP: '1' } }
@@ -797,7 +792,8 @@ process.exit(0);
   assert.ok(agyMode)
   assert.equal(agyMode.source, 'catalog')
   assert.equal(agyMode.actual, undefined)
-  assert.equal(agyMode.requiresConfirm, true)
+  assert.equal(agyMode.requiresConfirm, undefined)
+  assert.ok(agyMode.warning?.includes('Antigravity'))
   assert.deepEqual(agyMode.options.map((o) => o.id), ['accept-edits', 'auto', 'plan', 'turbo'])
   assert.equal(agyMode.options.find((o) => o.id === 'turbo')?.risky, true)
   assert.deepEqual(await agyAdapter.probeControls!({ id: 'agy', label: 'AGY', command: process.execPath, args: [mockAgy] }), agyDisc.controls)

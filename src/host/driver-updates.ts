@@ -1,4 +1,4 @@
-import type { DriverUpdatePlan, Machine } from '../contracts/api.ts'
+import type { Driver, DriverUpdatePlan, Machine } from '../contracts/api.ts'
 import { ensure, required, uid } from '../contracts/errors.ts'
 import type { DriverUpdateAttemptReceipt } from '../node/driver-updater.ts'
 import { checkUpdate, type Operation } from '../modules/operations/index.ts'
@@ -55,6 +55,7 @@ export type MatrixDriverCell = {
   installed: boolean
   available: boolean
   version?: string
+  resolvedPath?: string
   referenceVersion?: string
   behind: boolean
   canUpgrade: boolean
@@ -82,6 +83,7 @@ export type DriverUpdatePolicy = {
 
 export type DriverUpdatesSnapshot = {
   upstream: Upstream
+  checkedAt?: number
   adapters: AdapterMatrixSummary[]
   matrix: MatrixRow[]
   jobs: DriverUpdateJob[]
@@ -493,6 +495,7 @@ export class DriverUpdateManager {
           installed: Boolean(drv && (drv.available !== false || drv.version)),
           available: Boolean(drv?.available),
           version: drv?.version,
+          ...(drv?.resolvedPath ? { resolvedPath: drv.resolvedPath } : {}),
           referenceVersion,
           behind,
           canUpgrade,
@@ -513,8 +516,13 @@ export class DriverUpdateManager {
         drivers,
       }
     })
+    const checkedAt = Object.values(upstream).reduce<number | undefined>(
+      (max, e) => (typeof e?.checkedAt === 'number' && Number.isFinite(e.checkedAt) ? Math.max(max ?? -Infinity, e.checkedAt) : max),
+      undefined,
+    )
     return {
       upstream,
+      ...(checkedAt !== undefined ? { checkedAt } : {}),
       adapters,
       matrix,
       jobs: this.listJobs().slice(0, MAX_STORED_JOBS),
@@ -524,16 +532,27 @@ export class DriverUpdateManager {
 
   async checkUpdates(opts: { reprobe?: boolean } = {}): Promise<DriverUpdatesSnapshot & { reprobedNodes: string[] }> {
     const reprobedNodes: string[] = []
+    let updatedMachine = false
     if (opts.reprobe !== false && !this.hub.paused) {
+      const isDriver = (d: unknown): d is Driver =>
+        Boolean(d && typeof d === 'object' && typeof (d as Driver).id === 'string' && typeof (d as Driver).label === 'string')
       await Promise.all(
         [...this.hub.live.keys()].map(async (nodeId) => {
           try {
-            await this.hub.query(nodeId, 'reprobe_drivers', '')
+            const drivers = await this.hub.query(nodeId, 'reprobe_drivers', '')
+            if (Array.isArray(drivers) && drivers.length > 0 && drivers.every(isDriver) && !this.closed) {
+              const latest = this.hub.store.getMachine(nodeId)
+              if (latest) {
+                this.hub.store.putMachine({ ...latest, drivers })
+                updatedMachine = true
+              }
+            }
             reprobedNodes.push(nodeId)
           } catch { /* ignore individual node reprobe failure */ }
         }),
       )
     }
+    if (updatedMachine && !this.closed) this.hub.changed()
     return { ...(await this.getSnapshot({ refreshUpstream: true })), reprobedNodes }
   }
 

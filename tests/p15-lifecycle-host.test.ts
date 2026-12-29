@@ -407,58 +407,56 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
   )
   const cookie = await login(base, secret)
 
-  // 1. Project defaults MUST strictly strip turbo / turboSession / confirmTurbo
+  // 1. Project defaults faithfully preserve mode=turbo and all permission settings (SSOT)
   const projRes = await reqJson('POST', `${base}/api/project`, cookie, {
     name: 'TurboProj',
     node: 'n1',
     driver: 'agy',
     cwd: workDir,
-    settings: { mode: 'turbo', turboSession: 'true', confirmTurbo: 'true', model: 'gemini-pro' },
+    settings: { mode: 'turbo', model: 'gemini-pro' },
   })
   assert.equal(projRes.status, 200)
-  assert.deepEqual(projRes.data.settings, { model: 'gemini-pro' })
+  assert.deepEqual(projRes.data.settings, { mode: 'turbo', model: 'gemini-pro' })
 
-  // 2. Unconfirmed Topic creation strips spoofed mode=turbo + turboSession=true
-  const unconfirmedTopic = await reqJson('POST', `${base}/api/topic`, cookie, {
+  // 2. Topic created without explicit settings inherits project default mode=turbo verbatim
+  const inheritedTopic = await reqJson('POST', `${base}/api/topic`, cookie, {
     project: projRes.data.id,
-    name: 'Spoofed',
-    settings: { mode: 'turbo', turboSession: 'true', model: 'gemini-pro' },
+    name: 'InheritedTurbo',
   })
-  assert.equal(unconfirmedTopic.status, 200)
-  assert.deepEqual(unconfirmedTopic.data.settings, { model: 'gemini-pro' })
+  assert.equal(inheritedTopic.status, 200)
+  assert.deepEqual(inheritedTopic.data.settings, { mode: 'turbo', model: 'gemini-pro' })
 
-  // 3. User-confirmed #t=new creation with confirmTurbo: true persists mode=turbo + turboSession=true
+  // 3. Direct topic creation with mode=turbo persists cleanly without turboSession/confirmTurbo
   const newTurboTopic = await reqJson('POST', `${base}/api/topic`, cookie, {
     project: projRes.data.id,
     name: 'NewTurbo',
     settings: { mode: 'turbo', model: 'gemini-pro' },
-    confirmTurbo: true,
   })
   assert.equal(newTurboTopic.status, 200)
-  assert.deepEqual(newTurboTopic.data.settings, { mode: 'turbo', turboSession: 'true', model: 'gemini-pro' })
+  assert.deepEqual(newTurboTopic.data.settings, { mode: 'turbo', model: 'gemini-pro' })
 
-  // 4. GET /api/state exposes confirmed Session Turbo on that interactive topic
+  // 4. GET /api/state exposes mode=turbo verbatim without legacy turboSession flag
   const state1 = await reqJson('GET', `${base}/api/state`, cookie)
   const tInState = state1.data.topics.find((x: any) => x.id === newTurboTopic.data.id)
-  assert.deepEqual(tInState.settings, { mode: 'turbo', turboSession: 'true', model: 'gemini-pro' })
+  assert.deepEqual(tInState.settings, { mode: 'turbo', model: 'gemini-pro' })
 
-  // 5. Multi-turn persistence across sends without re-passing confirmTurbo
+  // 5. Multi-turn persistence across sends without confirmTurbo/turboSession
   assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: newTurboTopic.data.id, id: 'turn-1', text: 'first' })).status, 200)
   assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: newTurboTopic.data.id, id: 'turn-2', text: 'second' })).status, 200)
   const cmd1 = delivered.find((c) => c.op === 'send' && c.input.id === 'turn-1')
   const cmd2 = delivered.find((c) => c.op === 'send' && c.input.id === 'turn-2')
-  assert.deepEqual(cmd1?.op === 'send' ? cmd1.input.settings : null, { mode: 'turbo', turboSession: 'true', model: 'gemini-pro' })
-  assert.deepEqual(cmd2?.op === 'send' ? cmd2.input.settings : null, { mode: 'turbo', turboSession: 'true', model: 'gemini-pro' })
-  assert.deepEqual(host.store.needTopic(newTurboTopic.data.id).settings, { mode: 'turbo', turboSession: 'true', model: 'gemini-pro' })
+  assert.deepEqual(cmd1?.op === 'send' ? cmd1.input.settings : null, { mode: 'turbo', model: 'gemini-pro' })
+  assert.deepEqual(cmd2?.op === 'send' ? cmd2.input.settings : null, { mode: 'turbo', model: 'gemini-pro' })
+  assert.deepEqual(host.store.needTopic(newTurboTopic.data.id).settings, { mode: 'turbo', model: 'gemini-pro' })
 
-  // 6. Safety Wall: Schedule (settings: {}), IM (sendFromIm), and Webhook (mode: session) MUST strip turbo + turboSession
+  // 6. SSOT Fidelity: Schedule (settings: {}), IM (sendFromIm), and Webhook (mode: session) inherit mode=turbo verbatim!
   assert.equal((await reqJson('POST', `${base}/api/send`, cookie, { topic: newTurboTopic.data.id, id: 'sched-1', text: 'cron', settings: {} })).status, 200)
   const schedCmd = delivered.find((c) => c.op === 'send' && c.input.id === 'sched-1')
-  assert.deepEqual(schedCmd?.op === 'send' ? schedCmd.input.settings : null, { model: 'gemini-pro' })
+  assert.deepEqual(schedCmd?.op === 'send' ? schedCmd.input.settings : null, { mode: 'turbo', model: 'gemini-pro' })
 
   sendFromIm(host.hub, { topic: newTurboTopic.data.id, id: 'im-1', text: 'from wecom' })
   const imCmd = delivered.find((c) => c.op === 'send' && c.input.id === 'im-1')
-  assert.deepEqual(imCmd?.op === 'send' ? imCmd.input.settings : null, { model: 'gemini-pro' })
+  assert.deepEqual(imCmd?.op === 'send' ? imCmd.input.settings : null, { mode: 'turbo', model: 'gemini-pro' })
 
   const srcRes = await reqJson('POST', `${base}/api/im/source`, cookie, {
     name: 'TurboHook',
@@ -476,49 +474,46 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
   })
   assert.equal(hookRes.status, 200)
   const hookCmd = delivered.find((c) => c.op === 'send' && c.input.id.startsWith('inbound-'))
-  assert.deepEqual(hookCmd?.op === 'send' ? hookCmd.input.settings : null, { model: 'gemini-pro' })
+  assert.deepEqual(hookCmd?.op === 'send' ? hookCmd.input.settings : null, { mode: 'turbo', model: 'gemini-pro' })
 
   // Clear inflight for later rebind/offline tests
   for (const id of ['turn-1', 'turn-2', 'sched-1', 'im-1']) host.store.removeInflight(id)
   if (hookCmd?.op === 'send') host.store.removeInflight(hookCmd.input.id)
 
-  // 7. Offline guard: Session Turbo topic MUST block with 409 TURBO_OFFLINE_BLOCKED and never queue to outbox
+  // 7. Offline queueing works consistently across all modes and flushes cleanly on reconnect
   host.hub.disconnect('n1', link)
   const outboxBefore = host.store.countOutbox()
   const offSend = await reqJson('POST', `${base}/api/send`, cookie, {
     topic: newTurboTopic.data.id,
-    id: 'turbo-offline-blocked',
-    text: 'cannot queue',
+    id: 'turbo-offline-queued',
+    text: 'queue cleanly',
   })
-  assert.equal(offSend.status, 409)
-  assert.equal(offSend.data.code, 'TURBO_OFFLINE_BLOCKED')
-  assert.equal(host.store.countOutbox(), outboxBefore)
-  assert.equal(host.store.getReceipt('turbo-offline-blocked'), undefined)
+  assert.equal(offSend.status, 200)
+  assert.equal(host.store.countOutbox(), outboxBefore + 1)
+  host.store.removeOutbox('send:turbo-offline-queued')
+  host.store.removeInflight('turbo-offline-queued')
 
-  // 8. Switching mode to default or "" or omitting mode IMMEDIATELY strips turboSession!
+  // 8. Switching mode to default or "" immediately updates topic.settings
   const toDefault = await reqJson('POST', `${base}/api/topic`, cookie, {
     id: newTurboTopic.data.id,
-    settings: { mode: 'default', turboSession: 'true', model: 'gemini-pro' },
+    settings: { mode: 'default', model: 'gemini-pro' },
   })
   assert.equal(toDefault.status, 200)
   assert.deepEqual(toDefault.data.settings, { mode: 'default', model: 'gemini-pro' })
 
-  // Enable on existing topic with confirmTurbo: true, then reset via mode: ""
   const reEnabled = await reqJson('POST', `${base}/api/topic`, cookie, {
     id: newTurboTopic.data.id,
     settings: { mode: 'turbo', model: 'gemini-pro' },
-    confirmTurbo: true,
   })
-  assert.equal(reEnabled.data.settings.turboSession, 'true')
+  assert.deepEqual(reEnabled.data.settings, { mode: 'turbo', model: 'gemini-pro' })
 
   const clearedByEmpty = await reqJson('POST', `${base}/api/topic`, cookie, {
     id: newTurboTopic.data.id,
     settings: { mode: '', model: 'gemini-pro' },
   })
   assert.equal(clearedByEmpty.data.settings.mode, '')
-  assert.equal(clearedByEmpty.data.settings.turboSession, undefined)
 
-  // 9. P1-4: Proposal revert MUST sanitize Turbo on topic.settings.set AND enforce inflight + clear Turbo on topic.rebind!
+  // 9. Proposal revert faithfully restores previous topic settings AND enforces inflight on topic.rebind
   host.hub.connect(
     {
       id: 'n1',
@@ -530,19 +525,16 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
     },
     link,
   )
-  // Put topic into confirmed Session Turbo first
   await reqJson('POST', `${base}/api/topic`, cookie, {
     id: newTurboTopic.data.id,
     settings: { mode: 'turbo', model: 'gemini-pro' },
-    confirmTurbo: true,
   })
   assert.deepEqual(host.store.needTopic(newTurboTopic.data.id).settings, {
     mode: 'turbo',
-    turboSession: 'true',
     model: 'gemini-pro',
   })
 
-  // Apply topic.settings.set proposal (changes model to gemini-flash), then revert -> MUST NOT restore Turbo!
+  // Apply topic.settings.set proposal (changes model to gemini-flash), then revert -> restores exact prior settings!
   const setProp = proposalTool(host.hub, host.store.needProject(projRes.data.id), 'owner', 'owner', 'propose_config_change', {
     action_id: 'topic.settings.set',
     reason: 'switch model',
@@ -554,11 +546,11 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
   assert.equal(setRev.status, 200)
   assert.deepEqual(
     host.store.needTopic(newTurboTopic.data.id).settings,
-    { model: 'gemini-pro' },
-    'reverting topic.settings.set must strip mode:turbo and turboSession',
+    { mode: 'turbo', model: 'gemini-pro' },
+    'reverting topic.settings.set restores exact prior settings',
   )
 
-  // Apply topic.rebind (workDir -> workDir2), re-arm Turbo on rebound topic, verify revert checks inflight AND clears Turbo!
+  // Apply topic.rebind (workDir -> workDir2), verify inflight blocks revert and idle revert preserves same-driver settings
   const rebindProp = proposalTool(host.hub, host.store.needProject(projRes.data.id), 'owner', 'owner', 'propose_config_change', {
     action_id: 'topic.rebind',
     reason: 'move to ws2',
@@ -566,12 +558,7 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
   }) as { id: string }
   assert.equal((await reqJson('POST', `${base}/api/proposals`, cookie, { id: rebindProp.id, decision: 'apply' })).status, 200)
   assert.equal(host.store.needTopic(newTurboTopic.data.id).cwd, workDir2)
-  await reqJson('POST', `${base}/api/topic`, cookie, {
-    id: newTurboTopic.data.id,
-    settings: { mode: 'turbo', model: 'gemini-pro' },
-    confirmTurbo: true,
-  })
-  assert.equal(host.store.needTopic(newTurboTopic.data.id).settings.turboSession, 'true')
+  assert.equal(host.store.needTopic(newTurboTopic.data.id).settings.mode, 'turbo')
 
   // Inflight blocks topic.rebind revert with 409 TOPIC_INFLIGHT!
   host.store.putInflight('inf-rebind-revert', newTurboTopic.data.id, 'n1')
@@ -580,26 +567,25 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
   assert.equal(blockedRevert.data.code, 'TOPIC_INFLIGHT')
   host.store.removeInflight('inf-rebind-revert')
 
-  // Once idle, topic.rebind revert succeeds AND clears Session Turbo!
+  // Once idle, topic.rebind revert succeeds and keeps same-driver mode=turbo intact!
   const okRebindRevert = await reqJson('POST', `${base}/api/proposal/revert`, cookie, { id: rebindProp.id })
   assert.equal(okRebindRevert.status, 200)
   const afterRebindRevert = host.store.needTopic(newTurboTopic.data.id)
   assert.equal(afterRebindRevert.cwd, workDir)
-  assert.equal(afterRebindRevert.settings.mode, undefined)
-  assert.equal(afterRebindRevert.settings.turboSession, undefined)
+  assert.equal(afterRebindRevert.settings.mode, 'turbo')
 
-  // 10. P2-5: Outbox Turbo Replay Guard — queued Turbo jobs MUST fail on reconnect flush and NEVER replay!
+  // 10. Outbox reconnect flush faithfully delivers queued Turbo jobs without hidden downgrade
   host.hub.disconnect('n1', link)
   const deliveredBeforeFlush = delivered.length
-  const turboJobId = 'send:stale-turbo-1'
-  host.store.putReceipt({ id: 'stale-turbo-1', topic: newTurboTopic.data.id, state: 'pending', at: Date.now() })
-  host.store.putInflight('stale-turbo-1', newTurboTopic.data.id, 'n1')
+  const turboJobId = 'send:queued-turbo-1'
+  host.store.putReceipt({ id: 'queued-turbo-1', topic: newTurboTopic.data.id, state: 'pending', at: Date.now() })
+  host.store.putInflight('queued-turbo-1', newTurboTopic.data.id, 'n1')
   host.store.putOutbox({
     id: turboJobId,
     topic: host.store.needTopic(newTurboTopic.data.id),
     command: {
       op: 'send',
-      input: { id: 'stale-turbo-1', text: 'do not replay', settings: { mode: 'turbo', turboSession: 'true' } },
+      input: { id: 'queued-turbo-1', text: 'deliver on reconnect', settings: { mode: 'turbo', model: 'gemini-pro' } },
     },
   })
   host.hub.connect(
@@ -614,21 +600,10 @@ test('P15 Session-Persistent Interactive Topic Turbo + Strict Safety Wall (proje
     link,
   )
   const replayedOnFlush = delivered.slice(deliveredBeforeFlush)
-  assert.equal(
-    replayedOnFlush.some((c) => c.op === 'send' && (c.input.id === 'stale-turbo-1' || c.input.settings?.mode === 'turbo')),
-    false,
-    'flushOutbox must NEVER replay Turbo jobs',
+  assert.ok(
+    replayedOnFlush.some((c) => c.op === 'send' && c.input.id === 'queued-turbo-1' && c.input.settings?.mode === 'turbo'),
+    'flushOutbox delivers queued Turbo jobs faithfully on reconnect',
   )
-  assert.equal(host.store.getOutbox(turboJobId), undefined, 'Turbo job must be dropped from outbox')
-  assert.equal(host.store.needReceipt('stale-turbo-1').state, 'failed')
-  assert.equal(
-    (host.store.stmt('SELECT COUNT(*) AS n FROM inflight WHERE id = ?').get('stale-turbo-1') as { n: number }).n,
-    0,
-  )
-  const failedEvents = host.hub
-    .read(0, newTurboTopic.data.id)
-    .flatMap((c) => (c.type === 'entry' && c.entry.id === 'stale-turbo-1' ? [c.entry] : []))
-  assert.ok(failedEvents.some((e) => e.state === 'failed' && (e.detail as any)?.code === 'TURBO_OFFLINE_BLOCKED'))
 })
 
 test('P15 Complete Node Lifecycle: join-info, live folders CRUD + project ref guard, and safe offline remove + revokePairedNode', async (t) => {

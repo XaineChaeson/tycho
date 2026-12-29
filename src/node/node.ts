@@ -15,6 +15,7 @@ import {
 import { scrubSecrets } from '../drivers/stdio.ts'
 import { openNodeStore, type NodeStore } from '../store/store.ts'
 import { canSelfUpdateRoot, computeCodeBuildId, DEFAULT_APP_ROOT } from '../util/build-id.ts'
+import { createIdleReprobeTimer } from './driver-paths.ts'
 import { Inspector } from './inspector.ts'
 import {
   buildMachineDescriptor,
@@ -52,6 +53,7 @@ export type NodeConfig = {
   secret: string
   transport?: 'auto' | 'ws' | 'http'
   maxIdleSessions?: number
+  reprobeIntervalMs?: number
   version?: string
   protocolVersion?: number
   appRoot?: string
@@ -90,6 +92,7 @@ export class AgentNode {
   selfUpdating = false
   private closing?: Promise<void>
   private selfUpdateTimer?: NodeJS.Timeout
+  private reprobeTimer?: NodeJS.Timeout
   private transportLink: NodeLinkClient
 
   constructor(config: NodeConfig) {
@@ -417,6 +420,12 @@ export class AgentNode {
 
   start(): this {
     this.transportLink.start()
+    clearInterval(this.reprobeTimer)
+    this.reprobeTimer = createIdleReprobeTimer(
+      this.config.reprobeIntervalMs,
+      () => !this.stopped && !this.selfUpdating && Boolean(this.link?.open) && !this.isAnyWorkBusy(),
+      () => this.inspector.reprobeDrivers(this.config, '', { quietIfUnchanged: true }),
+    )
     return this
   }
 
@@ -775,7 +784,8 @@ export class AgentNode {
   private async doClose(): Promise<void> {
     this.stopped = true
     clearTimeout(this.selfUpdateTimer)
-    this.selfUpdateTimer = undefined
+    clearInterval(this.reprobeTimer)
+    this.selfUpdateTimer = this.reprobeTimer = undefined
     this.wireAuth.clear()
     this.managedAuth.clear()
     await this.transportLink.close()

@@ -7,7 +7,7 @@ import type {
 import { MAX_UPLOAD } from '../../../contracts/protocol.ts'
 import { api, isImeEvent, randomId, type ApiError } from '../../lib/api.ts'
 import {
-  applyModelChange, cleanSettings, describeThreeWayState, eligibleMachines,
+  applyModelChange, describeThreeWayState, eligibleMachines,
   isEffortControl, isModelControl, isPermissionControl, normalizeDriverControls,
   resolveLaunchEnv, setThreeState,
 } from '../../lib/capabilities.ts'
@@ -28,7 +28,6 @@ import { Timeline } from './Timeline.tsx'
 import { extractContextUsage, pathBasename } from './timeline-model.ts'
 
 type StoredDraft = { text: string; files: FileRef[]; clientCreateId?: string }
-type QueuedMutation = { settings: Record<string, string>; confirmTurbo?: boolean }
 
 const PAGE_LIMIT = 200
 const MIME_EXT: Record<string, string> = {
@@ -44,13 +43,11 @@ const readDraft = (key: string): StoredDraft => {
   return { text: '', files: [] }
 }
 
-/** Preserve active topic session Turbo state (`mode: 'turbo'`, `turboSession: 'true'`) while stripping one-shot `confirmTurbo`. */
-function cleanTopicSettings(settings?: Record<string, string>): Record<string, string> {
+function cloneSettings(settings?: Record<string, string>): Record<string, string> {
   const next: Record<string, string> = {}
   for (const [k, v] of Object.entries(settings || {})) {
-    if (k !== 'confirmTurbo') next[k] = v
+    if (k !== 'confirmTurbo' && k !== 'turboSession') next[k] = v
   }
-  if (next.mode !== 'turbo') delete next.turboSession
   return next
 }
 
@@ -75,7 +72,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const [liveCommands, setLiveCommands] = useState<NativeCommand[]>([])
   const [probedMap, setProbedMap] = useState<Record<string, Control[]>>({})
   const [choices, setChoices] = useState<Record<string, string>>(() =>
-    topic ? cleanTopicSettings(topic.settings) : cleanSettings(project.settings),
+    topic ? cloneSettings(topic.settings) : cloneSettings(project.settings),
   )
   const [draftEnv, setDraftEnv] = useState<LocationDraft | undefined>(undefined)
   const [preference, setPreference] = useState<{ node: string; driver: string } | undefined>(undefined)
@@ -102,7 +99,8 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const firstSeqRef = useRef(0)
   const ackRevRef = useRef(topic?.revision ?? 0)
   const mutatingRef = useRef(false)
-  const queuedRef = useRef<QueuedMutation | null>(null)
+  const draftTouchedRef = useRef(false)
+  const queuedRef = useRef<Record<string, string> | null>(null)
   const probeGenRef = useRef(0)
 
   const eligible = useMemo(() => eligibleMachines(project, state.nodes, state.projects), [project, state.nodes, state.projects])
@@ -125,8 +123,6 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const parentProject = useMemo(() => state.projects.find((p) => p.id === project.parent), [state.projects, project.parent])
   const isArchived = Boolean(topic?.archived || project.archived || parentProject?.archived)
   const chatDisabled = project.chat === false || parentProject?.chat === false || Boolean(env.node && !eligible.some((n) => n.id === env.node!.id))
-
-  const turboActive = Boolean(env.node?.online && choices.mode === 'turbo' && choices.turboSession === 'true')
 
   const cmdQueryKey = useMemo(
     () => ['driver-commands', env.node?.id ?? '', env.driver?.id ?? '', env.cwd ?? ''] as const,
@@ -184,9 +180,17 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     setConflictMsg(null); setHelpError(null); setPrior(undefined); setAttachedSkills([]); setSelectedCommand(null)
     setDismissedTrigger(null); setQuote(null); setCursor(d.text.length)
     lastSeqRef.current = firstSeqRef.current = 0; ackRevRef.current = topic?.revision ?? 0
-    setChoices(topic ? cleanTopicSettings(topic.settings) : cleanSettings(project.settings))
+    draftTouchedRef.current = false
+    setChoices(topic ? cloneSettings(topic.settings) : cloneSettings(project.settings))
     if (!topic) setDraftEnv(undefined)
   }, [draftKey])
+
+  const projectSettingsSig = JSON.stringify(project.settings ?? {})
+  useEffect(() => {
+    if (!topic && !createdRef.current && !draftTouchedRef.current) {
+      setChoices(cloneSettings(project.settings))
+    }
+  }, [topic?.id, projectSettingsSig])
 
   const liveTopic = topic ?? (createdRef.current ? (state.topics.find((t) => t.id === createdRef.current!.id) ?? createdRef.current) : undefined)
   const activeModel = useMemo(() => { const mc = controls.find(isModelControl); return mc ? choices[mc.id] : undefined }, [controls, choices])
@@ -211,18 +215,9 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   useEffect(() => {
     if (liveTopic && (liveTopic.revision ?? 0) > ackRevRef.current && !mutatingRef.current) {
       ackRevRef.current = liveTopic.revision ?? 0
-      setChoices(cleanTopicSettings(liveTopic.settings))
+      setChoices(cloneSettings(liveTopic.settings))
     }
   }, [liveTopic?.id, liveTopic?.revision])
-
-  // Auto-disarm Turbo locally if target node goes offline
-  useEffect(() => {
-    if (!env.node?.online) {
-      setChoices((prev) =>
-        prev.mode === 'turbo' || prev.turboSession ? cleanTopicSettings(cleanSettings(prev)) : prev,
-      )
-    }
-  }, [env.node?.online])
 
   useEffect(() => {
     try {
@@ -324,25 +319,25 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     } catch (err) { toast(err as Error) } finally { setLoadingEarlier(false) }
   }
 
-  const commitSettings = useCallback(async (nextSettings: Record<string, string>, opts?: { confirmTurbo?: boolean }) => {
-    const clean = cleanTopicSettings(nextSettings)
+  const commitSettings = useCallback(async (nextSettings: Record<string, string>) => {
+    const clean = cloneSettings(nextSettings)
+    if (!topic) draftTouchedRef.current = true
     setChoices(clean)
     if (!topic) return
-    queuedRef.current = { settings: clean, confirmTurbo: opts?.confirmTurbo }
+    queuedRef.current = clean
     if (mutatingRef.current) return
     mutatingRef.current = true; setSavingSettings(true)
     try {
       while (queuedRef.current) {
-        const req = queuedRef.current; queuedRef.current = null
+        const reqSettings = queuedRef.current; queuedRef.current = null
         const saved = await api<Topic>('/api/topic', {
           id: topic.id,
           revision: ackRevRef.current,
-          settings: req.settings,
-          ...(req.confirmTurbo ? { confirmTurbo: true } : {}),
+          settings: reqSettings,
         })
         ackRevRef.current = saved.revision ?? ackRevRef.current + 1
         sessionStore.upsertTopic(saved)
-        if (!queuedRef.current) setChoices(cleanTopicSettings(saved.settings))
+        if (!queuedRef.current) setChoices(cloneSettings(saved.settings))
       }
       setConflictMsg(null)
     } catch (err) {
@@ -352,19 +347,6 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       } else toast(err as Error)
     } finally { mutatingRef.current = false; setSavingSettings(false) }
   }, [topic?.id])
-
-  const enableTurbo = useCallback(() => {
-    if (!env.node?.online) {
-      toast({ title: tr('节点离线时禁止开启 Turbo 模式'), tone: 'danger' })
-      return
-    }
-    const next: Record<string, string> = {
-      ...cleanTopicSettings(choices),
-      mode: 'turbo',
-      turboSession: 'true',
-    }
-    void commitSettings(next, { confirmTurbo: true })
-  }, [env.node?.online, choices, commitSettings, tr])
 
   const uploadBatch = async (incoming: File[]) => {
     if (sending || isArchived || !incoming.length) return
@@ -446,22 +428,15 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       sideQ.openWith({ quote: carry, question: (btwMatch[1] ?? '').trim() || undefined })
       return
     }
-    if (choices.mode === 'turbo' && !env.node?.online) {
-      toast({ title: tr('节点离线时禁止排队 Turbo 消息'), tone: 'danger' })
-      return
-    }
     setSending(true); setHelpError(null)
     let target = explicitTarget || liveTopic
     try {
-      const topicSettings = turboActive
-        ? { ...cleanTopicSettings(choices), mode: 'turbo', turboSession: 'true' }
-        : cleanSettings(choices)
+      const topicSettings = cloneSettings(choices)
       if (!target) {
         if (!env.node || !env.driver || !env.cwd) { setSending(false); setLocModal({ open: true, autoSend: true }); return }
         target = await api<Topic>('/api/topic', {
           project: project.id, node: env.node.id, driver: env.driver.id, cwd: env.cwd,
           clientCreateId: createIdRef.current, settings: topicSettings,
-          ...(turboActive ? { confirmTurbo: true } : {}),
         })
         createdRef.current = target; ackRevRef.current = target.revision ?? 0; sessionStore.upsertTopic(target)
       }
@@ -633,16 +608,11 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
               driver={env.driver}
               controls={controls}
               settings={choices}
-              turboActive={turboActive}
-              nodeOnline={Boolean(env.node?.online)}
               disabled={sending}
               caption={captionLabel(controls.find(isPermissionControl))}
               onChangeControl={(ctrl, val) => {
-                const next = setThreeState(choices, ctrl.id, val)
-                if (ctrl.id === 'mode' && val !== 'turbo') delete next.turboSession
-                void commitSettings(next)
+                void commitSettings(setThreeState(choices, ctrl.id, val))
               }}
-              onEnableTurbo={enableTurbo}
             />
           }
           modelPopover={
@@ -656,6 +626,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
               caption={captionLabel(controls.find(isModelControl))}
               onSelectDriver={(driverId) => {
                 if (!env.node) return
+                draftTouchedRef.current = true
                 setDraftEnv({ node: env.node.id, driver: driverId, cwd: env.cwd || env.node.folders[0] || '' })
                 setChoices({})
               }}
@@ -676,18 +647,18 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
         open={locModal.open} onOpenChange={(o) => setLocModal((p) => ({ ...p, open: o }))}
         project={project} topic={topic} eligibleNodes={eligible} initialEnv={env}
         prefill={locModal.prefill} autoSend={locModal.autoSend}
-        onApplyDraftOnly={(next) => { setDraftEnv(next); if (next.driver !== env.driver?.id) setChoices({}) }}
+        onApplyDraftOnly={(next) => { setDraftEnv(next); if (next.driver !== env.driver?.id) { draftTouchedRef.current = true; setChoices({}) } }}
         onBindOrCreateTopic={async ({ asNew, node, driver, cwd, thread }) => {
           if (!asNew && topic) {
             const rebound = await api<Topic>('/api/topic', { id: topic.id, revision: ackRevRef.current, node, driver, cwd, thread })
             ackRevRef.current = rebound.revision ?? ackRevRef.current + 1
-            setLiveControls([]); setLiveCommands([]); setChoices(cleanTopicSettings(rebound.settings)); setPrior(undefined)
+            setLiveControls([]); setLiveCommands([]); setChoices(cloneSettings(rebound.settings)); setPrior(undefined)
             sessionStore.upsertTopic(rebound); await sessionStore.refresh(); return
           }
           const sameDrv = driver === (env.driver?.id || project.driver) && node === (env.node?.id || project.node)
           const created = await api<Topic>('/api/topic', {
             project: project.id, from: topic?.id, node, driver, cwd, thread: thread || undefined,
-            clientCreateId: !topic ? createIdRef.current : undefined, settings: sameDrv ? cleanSettings(choices) : {},
+            clientCreateId: !topic ? createIdRef.current : undefined, settings: sameDrv ? cloneSettings(choices) : {},
           })
           sessionStore.upsertTopic(created)
           if (locModal.autoSend && !topic && (text.trim() || files.length)) { setLocModal({ open: false }); await sendMessage(created); return }
