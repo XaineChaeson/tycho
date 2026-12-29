@@ -132,7 +132,6 @@ export function Sidebar({ route, activeProjectId, mobileOpen, onCloseMobile, onO
         )}
       </nav>
       <footer className="flex flex-col gap-1 border-t border-border-subtle p-2">
-        <SidebarQuotaDial onNavigate={onCloseMobile} />
         <button type="button" onClick={() => { onOpenCommand(); onCloseMobile() }} className="flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center gap-2 rounded-control border border-border bg-card px-2.5 text-ui text-content-secondary hover:bg-hover hover:text-content cursor-pointer">
           <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="flex-1 truncate text-left">{tr('搜索')}</span><kbd className="hidden [@media(pointer:fine)]:inline-flex rounded-chip border border-border-subtle bg-subtle px-1.5 py-0.5 font-code text-micro text-content-secondary">{modKey}</kbd>
         </button>
@@ -140,13 +139,17 @@ export function Sidebar({ route, activeProjectId, mobileOpen, onCloseMobile, onO
           <Settings className="h-4 w-4 shrink-0 text-content-secondary" aria-hidden="true" /><span className="flex-1 truncate text-left">{tr('设置')}</span>
           <span className="inline-flex items-center gap-1 text-caption text-content-secondary tabular"><span className={cn('h-2 w-2 rounded-pill', streamOnline && onlineCount ? 'bg-status-success-fg' : 'bg-content-disabled')} />{onlineCount}{tr(' 台在线')}</span>
         </button>
-        <div className="flex items-center gap-1 pt-0.5">
-          {([['auto', tr('跟随系统'), Monitor], ['light', tr('浅色'), Sun], ['dark', tr('深色'), Moon]] as const).map(([m, lbl, Ico]) => (
-            <Button key={m} variant="ghost" size="icon" active={theme === m} aria-label={lbl} title={lbl} onClick={() => setTheme(m)} className="[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] [@media(pointer:fine)]:w-7 [@media(pointer:fine)]:min-w-[28px]"><Ico className="h-3.5 w-3.5" aria-hidden="true" /></Button>
-          ))}
-          <span className="flex-1" />
-          <Button variant="ghost" size="sm" aria-label={tr('切换到英文')} onClick={() => setLanguage(lang === 'en' ? 'zh-CN' : 'en')} className="[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] px-2">{lang === 'en' ? 'EN' : '中'}</Button>
-          <Button variant="ghost" size="icon" aria-label={tr('退出登录')} title={tr('退出登录')} onClick={() => void sessionStore.logout().catch((e) => toast(e as Error))} className="[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] [@media(pointer:fine)]:w-7 [@media(pointer:fine)]:min-w-[28px]"><LogOut className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+        <div className="flex items-center justify-between gap-1 pt-0.5">
+          <div className="flex items-center gap-0.5 [@media(pointer:fine)]:gap-1">
+            {([['auto', tr('跟随系统'), Monitor], ['light', tr('浅色'), Sun], ['dark', tr('深色'), Moon]] as const).map(([m, lbl, Ico]) => (
+              <Button key={m} variant="ghost" size="icon" active={theme === m} aria-label={lbl} title={lbl} onClick={() => setTheme(m)} className="[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] [@media(pointer:fine)]:w-7 [@media(pointer:fine)]:min-w-[28px]"><Ico className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+            ))}
+          </div>
+          <div className="flex items-center gap-0.5 [@media(pointer:fine)]:gap-1">
+            <SidebarQuotaDial onNavigate={onCloseMobile} />
+            <Button variant="ghost" size="sm" aria-label={tr('切换到英文')} onClick={() => setLanguage(lang === 'en' ? 'zh-CN' : 'en')} className="[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] px-2">{lang === 'en' ? 'EN' : '中'}</Button>
+            <Button variant="ghost" size="icon" aria-label={tr('退出登录')} title={tr('退出登录')} onClick={() => void sessionStore.logout().catch((e) => toast(e as Error))} className="[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] [@media(pointer:fine)]:w-7 [@media(pointer:fine)]:min-w-[28px]"><LogOut className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+          </div>
         </div>
       </footer>
     </aside>

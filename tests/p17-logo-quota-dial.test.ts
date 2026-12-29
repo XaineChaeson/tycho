@@ -73,28 +73,44 @@ async function assertLogoSvg(page: Page, scopeSelector: string, expectedSize: nu
 async function assertNoOverflow(page: Page, label: string) {
   const metrics = await page.evaluate(() => {
     const sidebar = document.querySelector('#sidebar') as HTMLElement | null
-    const dial = document.querySelector('[data-testid="sidebar-quota-dial"]') as HTMLElement | null
-    const rows = [...document.querySelectorAll('[data-testid="quota-dial-row"]')] as HTMLElement[]
-    const dialRect = dial?.getBoundingClientRect()
-    const rowOverflows = dialRect
-      ? rows.filter((r) => r.getBoundingClientRect().right > dialRect.right + 1 || r.scrollWidth > r.clientWidth + 1).length
-      : 0
+    const footer = document.querySelector('#sidebar footer') as HTMLElement | null
+    const popover = document.querySelector('[data-testid="quota-dial-popover"]') as HTMLElement | null
+    const popRect = popover ? popover.getBoundingClientRect() : null
+    const vw = window.innerWidth
+    const vh = window.innerHeight
     return {
-      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      docOverflow: document.documentElement.scrollWidth - vw,
       sidebarOverflow: sidebar ? sidebar.scrollWidth - sidebar.clientWidth : -1,
-      dialOverflow: dial ? dial.scrollWidth - dial.clientWidth : -1,
-      rowCount: rows.length,
-      rowOverflows,
+      footerOverflow: footer ? footer.scrollWidth - footer.clientWidth : -1,
+      popoverOverflow: popover ? popover.scrollWidth - popover.clientWidth : 0,
+      popoverClipped: popRect
+        ? popRect.left < -1 || popRect.top < -1 || popRect.right > vw + 1 || popRect.bottom > vh + 1
+        : false,
+      popRect: popRect
+        ? {
+            left: Math.round(popRect.left),
+            top: Math.round(popRect.top),
+            right: Math.round(popRect.right),
+            bottom: Math.round(popRect.bottom),
+            vw,
+            vh,
+          }
+        : null,
     }
   })
   assert.ok(metrics.docOverflow <= 1, `[${label}] Document horizontal overflow: ${metrics.docOverflow}px`)
   assert.ok(metrics.sidebarOverflow <= 1, `[${label}] Sidebar horizontal overflow: ${metrics.sidebarOverflow}px`)
-  assert.ok(metrics.dialOverflow <= 1, `[${label}] Quota dial horizontal overflow: ${metrics.dialOverflow}px`)
-  assert.equal(metrics.rowOverflows, 0, `[${label}] Quota dial row overflow`)
+  assert.ok(metrics.footerOverflow <= 1, `[${label}] Sidebar footer horizontal overflow: ${metrics.footerOverflow}px`)
+  assert.ok(metrics.popoverOverflow <= 1, `[${label}] Popover horizontal overflow: ${metrics.popoverOverflow}px`)
+  assert.equal(
+    metrics.popoverClipped,
+    false,
+    `[${label}] Popover clipped outside viewport: ${JSON.stringify(metrics.popRect)}`,
+  )
 }
 
 test(
-  'P17 web E2E: TychoLogo brand SVG across LoginGate/Sidebar/SettingsShell + deduplicated SidebarQuotaDial widget',
+  'P17 web E2E: TychoLogo brand SVG + utility-bar SidebarQuotaDial gauge icon with remainingPct hover/click popover',
   {
     skip: executablePath ? false : 'Set TYCHO_BROWSER to Chromium/Edge binary',
     timeout: 90_000,
@@ -137,7 +153,6 @@ test(
       },
     })
 
-    // Seed workspace projects so Sidebar looks realistic
     const mainProj = host.hub.project({ name: '量化投研控制台', group: '投研', node: 'node-win', driver: 'agy', cwd: wsWin })
     host.hub.project({ name: '多机调度核心', group: '工程', node: 'node-win', driver: 'codex', cwd: wsWin })
     host.hub.project({ name: '策略回测管线', group: '投研', node: 'node-mac', driver: 'agy', cwd: wsMac })
@@ -166,7 +181,7 @@ test(
       document.documentElement.dataset.theme = 'light'
     })
 
-    // Sign in and verify empty quota state renders NULL (zero empty card clutter)
+    // Sign in and verify empty quota state renders NULL
     await page.getByLabel('连接密钥').fill(secret)
     await page.getByRole('button', { name: '连接', exact: true }).click()
     await page.locator('#sidebar').waitFor({ state: 'visible' })
@@ -194,7 +209,7 @@ test(
           account: 'xaine@example.com',
           identity: 'agy-shared-id',
           plan: 'Ultra',
-          usage: makeUsage(78, 92), // 22% used (5h), 8% used (7d)
+          usage: makeUsage(78, 92), // 剩余 78% (5h), 剩余 92% (7d)
           open: async () => ({ async send() {}, async close() {} }),
         },
         {
@@ -207,7 +222,7 @@ test(
           account: 'dev@example.com',
           identity: 'DEV@EXAMPLE.COM',
           plan: 'Pro',
-          usage: makeUsage(88, 84), // 12% used (5h), 16% used (7d)
+          usage: makeUsage(88, 84), // 剩余 88% (5h), 剩余 84% (7d)
           open: async () => ({ async send() {}, async close() {} }),
         },
         {
@@ -307,95 +322,147 @@ test(
     host.hub.changed()
 
     // -------------------------------------------------------------------------
-    // 3. Verify deduplicated SidebarQuotaDial (2 dials, NOT 6) & footer position
+    // 3. Verify collapsed utility-bar gauge icon inside #sidebar footer (0 stacked card!)
     // -------------------------------------------------------------------------
-    const dial = page.getByTestId('sidebar-quota-dial')
-    await dial.waitFor({ state: 'visible' })
-    const dialRows = dial.getByTestId('quota-dial-row')
-    await until(async () => (await dialRows.count()) === 2, 5_000)
-    assert.equal(await dialRows.count(), 2, '3 machines sharing 1 Codex + 1 AGY must collapse to 2 dials')
+    const dialTrigger = page.getByTestId('sidebar-quota-dial')
+    await dialTrigger.waitFor({ state: 'visible' })
+    await until(
+      async () => ((await dialTrigger.getAttribute('aria-label')) ?? '').includes('Antigravity 剩余 78%'),
+      5_000,
+    )
 
-    // Confirm dial sits inside #sidebar footer, above 搜索 and 设置
-    const positionCheck = await page.evaluate(() => {
-      const footer = document.querySelector('#sidebar footer')
-      const dialEl = footer?.querySelector('[data-testid="sidebar-quota-dial"]')
-      const searchBtn = [...(footer?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.includes('搜索'))
-      const settingsBtn = [...(footer?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.includes('设置'))
-      if (!dialEl || !searchBtn || !settingsBtn) return { ok: false as const }
-      const d = dialEl.getBoundingClientRect()
-      const s = searchBtn.getBoundingClientRect()
-      const st = settingsBtn.getBoundingClientRect()
+    const triggerAria = (await dialTrigger.getAttribute('aria-label')) ?? ''
+    assert.ok(triggerAria.startsWith('账户额度 · '), `aria-label must be prefixed with 账户额度 ·, got: ${triggerAria}`)
+    assert.ok(
+      triggerAria.includes('Antigravity 剩余 78%') && triggerAria.includes('Codex 剩余 88%'),
+      `Unexpected aria-label: ${triggerAria}`,
+    )
+    assert.equal(await dialTrigger.getAttribute('data-quota-remaining'), '78', 'Trigger must reflect lowest remainingPct (78%)')
+
+    const layoutCheck = await page.evaluate(() => {
+      const footer = document.querySelector('#sidebar footer') as HTMLElement | null
+      const trigger = footer?.querySelector('[data-testid="sidebar-quota-dial"]') as HTMLElement | null
+      const firstChild = footer?.firstElementChild as HTMLElement | null
+      const lightBtn = footer?.querySelector('button[aria-label="浅色"]') as HTMLElement | null
+      const langBtn = footer?.querySelector('button[aria-label="切换到英文"]') as HTMLElement | null
+      const logoutBtn = footer?.querySelector('button[aria-label="退出登录"]') as HTMLElement | null
+      const svg = trigger?.querySelector('svg') as SVGSVGElement | null
+      if (!footer || !trigger || !firstChild || !lightBtn || !langBtn || !logoutBtn || !svg) {
+        return { ok: false as const }
+      }
+      const fRect = footer.getBoundingClientRect()
+      const tRect = trigger.getBoundingClientRect()
+      const lRect = lightBtn.getBoundingClientRect()
+      const gRect = langBtn.getBoundingClientRect()
+      const oRect = logoutBtn.getBoundingClientRect()
+      const sRect = svg.getBoundingClientRect()
       return {
         ok: true as const,
-        aboveSearch: d.bottom <= s.top + 1,
-        aboveSettings: s.bottom <= st.top + 1,
+        firstChildIsSearch: firstChild.textContent?.includes('搜索') ?? false,
+        footerHeight: Math.round(fRect.height),
+        triggerWidth: Math.round(tRect.width),
+        triggerHeight: Math.round(tRect.height),
+        svgWidth: Math.round(sRect.width),
+        svgHeight: Math.round(sRect.height),
+        circleCount: svg.querySelectorAll('circle').length,
+        sameRowAsTheme: Math.abs(tRect.top - lRect.top) <= 2 && Math.abs(tRect.height - lRect.height) <= 2,
+        betweenThemeAndLang: tRect.left > lRect.right && tRect.right <= gRect.left + 1,
+        langBeforeLogout: gRect.right <= oRect.left + 1,
+        popoverOpenAtRest: document.querySelectorAll('[data-testid="quota-dial-popover"]').length,
       }
     })
-    assert.equal(positionCheck.ok, true, 'Quota dial must be inside #sidebar footer above 搜索 and 设置')
-    assert.equal(positionCheck.aboveSearch, true, 'Quota dial must sit above 搜索')
-    assert.equal(positionCheck.aboveSettings, true, '搜索 must sit above 设置')
-
-    // Verify exact SVG ring & deduplicated labels/percentages
-    const agyRow = dialRows.filter({ hasText: 'Antigravity' }).first()
-    const codexRow = dialRows.filter({ hasText: 'Codex' }).first()
-    assert.match(await agyRow.innerText(), /Antigravity/)
-    assert.match(await agyRow.innerText(), /5h/)
-    assert.match(await agyRow.innerText(), /22%/)
-    assert.equal(await agyRow.locator('svg[viewBox="0 0 24 24"] circle').count(), 2)
-
-    assert.match(await codexRow.innerText(), /Codex/)
-    assert.match(await codexRow.innerText(), /5h/)
-    assert.match(await codexRow.innerText(), /12%/)
-    assert.equal(await codexRow.locator('svg[viewBox="0 0 24 24"] circle').count(), 2)
+    assert.equal(layoutCheck.ok, true, 'Sidebar footer utility row controls must exist')
+    assert.equal(layoutCheck.firstChildIsSearch, true, '搜索 must be the first item in #sidebar footer (0 stacked card above it)')
+    assert.ok(layoutCheck.footerHeight <= 125, `Footer must stay compact (<=125px), got ${layoutCheck.footerHeight}px`)
+    assert.equal(layoutCheck.triggerWidth, 28, 'Desktop trigger button width must be 28px')
+    assert.equal(layoutCheck.triggerHeight, 28, 'Desktop trigger button height must be 28px')
+    assert.equal(layoutCheck.svgWidth, 18, 'Gauge SVG width must be 18px')
+    assert.equal(layoutCheck.svgHeight, 18, 'Gauge SVG height must be 18px')
+    assert.equal(layoutCheck.circleCount, 3, 'Gauge SVG must render track + arc + central indicator dot')
+    assert.equal(layoutCheck.sameRowAsTheme, true, 'Gauge button must align with sibling utility buttons')
+    assert.equal(layoutCheck.betweenThemeAndLang, true, 'Gauge button must sit between theme buttons and language toggle')
+    assert.equal(layoutCheck.langBeforeLogout, true, 'Language toggle must sit before logout button')
+    assert.equal(layoutCheck.popoverOpenAtRest, 0, 'Popover must be closed at rest')
 
     // Verify 0 raw <select> and 0 raw <details>
     assert.equal(await page.locator('select, details').count(), 0)
 
-    // Capture Light & Dark workspace screenshots (showing BOTH top-left logo + bottom-left quota dial)
+    // Light mode collapsed sidebar screenshot
     await page.getByRole('button', { name: '浅色', exact: true }).click()
     await assertLogoSvg(page, '#sidebar', 22)
-    await assertNoOverflow(page, '1440x900-light')
-    await snap(page, '03-sidebar-light.png')
-
-    // Hover Antigravity row -> verify Base UI Tooltip (multi-window + masked email + 3 machines shared)
-    await agyRow.hover()
-    const tooltip = page.getByTestId('quota-dial-tooltip')
-    await tooltip.waitFor({ state: 'visible' })
-    const tipText = await tooltip.innerText()
-    assert.ok(tipText.includes('Antigravity'), `Tooltip missing harness: ${tipText}`)
-    assert.ok(tipText.includes('Ultra'), `Tooltip missing plan: ${tipText}`)
-    assert.ok(tipText.includes('xaine@e***.com'), `Tooltip missing masked email: ${tipText}`)
-    assert.equal(tipText.includes('xaine@example.com'), false, 'Raw unmasked email must not leak in tooltip')
-    assert.ok(tipText.includes('3 台机器共享'), `Tooltip missing shared machines count: ${tipText}`)
-    assert.ok(tipText.includes('已用 22%'), `Tooltip missing 5h used%: ${tipText}`)
-    assert.ok(tipText.includes('已用 8%'), `Tooltip missing 7d used%: ${tipText}`)
-    assert.ok(tipText.includes('重置于'), `Tooltip missing reset time: ${tipText}`)
-    assert.equal(await tooltip.getByRole('meter').count(), 2, 'Tooltip must render both window MeterBars')
-    await snap(page, '05-sidebar-tooltip-light.png')
-
-    // Escape dismisses tooltip cleanly (WCAG 1.4.13)
-    await page.keyboard.press('Escape')
-    await tooltip.waitFor({ state: 'hidden' })
-
-    // Switch to Dark mode -> inspect logo, dial, and tooltip in Dark mode
-    await page.getByRole('button', { name: '深色', exact: true }).click()
-    await assertLogoSvg(page, '#sidebar', 22)
-    await assertNoOverflow(page, '1440x900-dark')
-    await snap(page, '04-sidebar-dark.png')
-
-    // Keyboard Tab focus on Codex row opens Base UI Tooltip cleanly (:focus-visible)
-    await agyRow.focus()
-    await page.keyboard.press('Tab')
-    await tooltip.waitFor({ state: 'visible' })
-    const codexTip = await tooltip.innerText()
-    assert.ok(codexTip.includes('Codex') && codexTip.includes('dev@e***.com') && codexTip.includes('3 台机器共享'))
-    assert.ok(codexTip.includes('已用 12%') && codexTip.includes('已用 16%'))
-    await snap(page, '06-sidebar-tooltip-dark.png')
-    await page.keyboard.press('Escape')
-    await tooltip.waitFor({ state: 'hidden' })
+    await assertNoOverflow(page, '1440x900-collapsed-light')
+    await snap(page, '03-sidebar-collapsed-light.png')
 
     // -------------------------------------------------------------------------
-    // 4. Verify Warning (75-89%) & Danger (>=90%) stroke colors via route override
+    // 4. Hover opens floating popover cleanly & displays unified 剩余 XX% (NO inversion!)
+    // -------------------------------------------------------------------------
+    await dialTrigger.hover()
+    const popover = page.getByTestId('quota-dial-popover')
+    await popover.waitFor({ state: 'visible' })
+    await assertNoOverflow(page, '1440x900-popover-light')
+
+    const accounts = popover.getByTestId('quota-dial-account')
+    assert.equal(await accounts.count(), 2, '3 machines sharing 1 Codex + 1 AGY must collapse to 2 accounts')
+
+    const popText = await popover.innerText()
+    assert.ok(popText.includes('账户额度'), `Popover missing title 账户额度: ${popText}`)
+    assert.ok(popText.includes('查看全部'), `Popover missing 查看全部 action: ${popText}`)
+    assert.ok(popText.includes('Antigravity') && popText.includes('Ultra'), `Missing Antigravity Ultra: ${popText}`)
+    assert.ok(popText.includes('Codex') && popText.includes('Pro'), `Missing Codex Pro: ${popText}`)
+    assert.ok(popText.includes('xaine@e***.com') && popText.includes('dev@e***.com'), `Missing masked emails: ${popText}`)
+    assert.equal(popText.includes('xaine@example.com'), false, 'Raw AGY email must not leak')
+    assert.equal(popText.includes('dev@example.com'), false, 'Raw Codex email must not leak')
+    assert.ok(popText.includes('3 台机器共享'), `Missing shared machines pill: ${popText}`)
+    assert.ok(popText.includes('剩余 78%') && popText.includes('剩余 92%'), `Missing AGY remainingPct meters: ${popText}`)
+    assert.ok(popText.includes('剩余 88%') && popText.includes('剩余 84%'), `Missing Codex remainingPct meters: ${popText}`)
+    assert.equal(popText.includes('已用'), false, 'Must NEVER invert remainingPct to 已用 XX%')
+    assert.ok(popText.includes('重置于'), `Missing reset timestamps: ${popText}`)
+    assert.equal(await popover.getByRole('meter').count(), 4, 'Popover must render all 4 window MeterBars (2x 5h/7d)')
+    assert.equal(await accounts.first().locator('svg[viewBox="0 0 24 24"] circle').count(), 2)
+
+    // Verify MeterBar aria-valuenow values match remainingPct directly (78, 92, 88, 84)
+    const meterValues = await popover.getByRole('meter').evaluateAll((els) =>
+      els.map((el) => Number(el.getAttribute('aria-valuenow'))),
+    )
+    assert.deepEqual(meterValues, [78, 92, 88, 84], 'MeterBars must use remainingPct directly without 100-x inversion')
+
+    // Move pointer smoothly from trigger into the floating panel -> stays open!
+    await popover.hover()
+    await page.waitForTimeout(220)
+    assert.equal(await popover.isVisible(), true, 'Popover must stay open when pointer moves from icon into panel')
+    await snap(page, '05-sidebar-popover-light.png')
+
+    // Move pointer away into the empty workspace -> closes cleanly after leave-grace timer
+    await page.mouse.move(900, 450)
+    await popover.waitFor({ state: 'hidden' })
+
+    // -------------------------------------------------------------------------
+    // 5. Dark mode collapsed + click toggle + Escape dismiss
+    // -------------------------------------------------------------------------
+    await page.getByRole('button', { name: '深色', exact: true }).click()
+    await assertLogoSvg(page, '#sidebar', 22)
+    await assertNoOverflow(page, '1440x900-collapsed-dark')
+    await snap(page, '04-sidebar-collapsed-dark.png')
+
+    // Click trigger -> opens popover; Escape -> dismisses cleanly
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'visible' })
+    await assertNoOverflow(page, '1440x900-popover-dark')
+    await snap(page, '06-sidebar-popover-dark.png')
+
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+
+    // Keyboard Enter opens popover; second trigger click closes it cleanly
+    await page.mouse.move(900, 450)
+    await dialTrigger.focus()
+    await page.keyboard.press('Enter')
+    await popover.waitFor({ state: 'visible' })
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'hidden' })
+
+    // -------------------------------------------------------------------------
+    // 6. Verify Warning (<=25% remaining) & Danger (<=10% remaining) tones
     // -------------------------------------------------------------------------
     await page.route('**/api/quota', async (route) => {
       await route.fulfill({
@@ -414,7 +481,7 @@ test(
               account: 'xaine@example.com',
               identity: 'agy-shared-id',
               plan: 'Ultra',
-              usage: makeUsage(18, 40), // 82% used -> warning
+              usage: makeUsage(18, 40), // 剩余 18% -> warning (<=25%)
             },
             {
               node: 'node-win',
@@ -427,14 +494,23 @@ test(
               account: 'dev@example.com',
               identity: 'dev@example.com',
               plan: 'Pro',
-              usage: makeUsage(6, 15), // 94% used -> danger
+              usage: makeUsage(6, 15), // 剩余 6% -> danger (<=10%, lowest remaining!)
             },
           ],
         }),
       })
     })
     host.hub.changed()
-    await until(async () => (await agyRow.innerText()).includes('82%') && (await codexRow.innerText()).includes('94%'), 5_000)
+    await until(
+      async () =>
+        (await dialTrigger.getAttribute('data-quota-tone')) === 'danger' &&
+        (await dialTrigger.getAttribute('data-quota-remaining')) === '6',
+      5_000,
+    )
+
+    // Open popover and verify trigger reflects danger (6%), AGY reflects warning (18%), Codex reflects danger (6%)
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'visible' })
     await until(async () => {
       const toneColors = await page.evaluate(() => {
         const probe = (expr: string) => {
@@ -445,62 +521,154 @@ test(
           el.remove()
           return c
         }
-        const rows = [...document.querySelectorAll('[data-testid="quota-dial-row"]')]
-        const agyArc = rows.find((r) => r.textContent?.includes('Antigravity'))?.querySelectorAll('circle')[1]
-        const codexArc = rows.find((r) => r.textContent?.includes('Codex'))?.querySelectorAll('circle')[1]
+        const triggerArc = document.querySelector('[data-testid="sidebar-quota-dial"] svg')?.querySelectorAll('circle')[1]
+        const accts = [...document.querySelectorAll('[data-testid="quota-dial-account"]')]
+        const agyArc = accts.find((r) => r.textContent?.includes('Antigravity'))?.querySelectorAll('circle')[1]
+        const codexArc = accts.find((r) => r.textContent?.includes('Codex'))?.querySelectorAll('circle')[1]
         return {
           warnToken: probe('var(--status-warning-fg)'),
           dangerToken: probe('var(--status-danger-fg)'),
+          triggerStroke: triggerArc ? getComputedStyle(triggerArc).stroke : '',
           agyStroke: agyArc ? getComputedStyle(agyArc).stroke : '',
           codexStroke: codexArc ? getComputedStyle(codexArc).stroke : '',
         }
       })
-      return toneColors.agyStroke === toneColors.warnToken && toneColors.codexStroke === toneColors.dangerToken
+      return (
+        toneColors.triggerStroke === toneColors.dangerToken &&
+        toneColors.agyStroke === toneColors.warnToken &&
+        toneColors.codexStroke === toneColors.dangerToken
+      )
     }, 3_000)
+
+    // Also test Warning-only lowest remaining (18% remaining -> warning trigger ring)
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+    await page.unroute('**/api/quota')
+    await page.route('**/api/quota', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            {
+              node: 'node-win',
+              nodeName: '工作站甲',
+              online: true,
+              driver: 'agy',
+              adapter: 'agy',
+              label: 'Antigravity',
+              status: 'confirmed',
+              account: 'xaine@example.com',
+              identity: 'agy-shared-id',
+              plan: 'Ultra',
+              usage: makeUsage(18, 40), // 剩余 18% -> warning (<=25%)
+            },
+          ],
+        }),
+      })
+    })
+    host.hub.changed()
+    await until(
+      async () =>
+        (await dialTrigger.getAttribute('data-quota-tone')) === 'warning' &&
+        (await dialTrigger.getAttribute('data-quota-remaining')) === '18',
+      5_000,
+    )
+    await until(async () => {
+      const check = await page.evaluate(() => {
+        const el = document.createElement('span')
+        el.style.color = 'var(--status-warning-fg)'
+        document.body.append(el)
+        const warnToken = getComputedStyle(el).color
+        el.remove()
+        const triggerArc = document.querySelector('[data-testid="sidebar-quota-dial"] svg')?.querySelectorAll('circle')[1]
+        return triggerArc ? getComputedStyle(triggerArc).stroke === warnToken : false
+      })
+      return check
+    }, 3_000)
+
+    // Restore normal quota route
     await page.unroute('**/api/quota')
     host.hub.changed()
-    await until(async () => (await agyRow.innerText()).includes('22%') && (await codexRow.innerText()).includes('12%'), 5_000)
+    await until(
+      async () => (await dialTrigger.getAttribute('data-quota-tone')) === 'accent',
+      5_000,
+    )
 
     // -------------------------------------------------------------------------
-    // 5. Responsive Overflow Check: 1024x768 (Compact) & 390x844 (Mobile Drawer)
+    // 7. Responsive & Collision Check: 1024x768 (Compact) & 390x844 (Mobile Drawer)
     // -------------------------------------------------------------------------
     await page.getByRole('button', { name: '浅色', exact: true }).click()
     await page.setViewportSize({ width: 1024, height: 768 })
-    await assertNoOverflow(page, '1024x768-compact')
-    await snap(page, '09-compact-1024-light.png')
+    await assertNoOverflow(page, '1024x768-compact-collapsed')
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'visible' })
+    await assertNoOverflow(page, '1024x768-compact-popover')
+    await snap(page, '09-compact-1024-popover-light.png')
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
 
+    // Mobile 390x844 drawer + popover + 查看全部 navigation
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByRole('button', { name: '打开导航', exact: true }).click()
-    await dial.waitFor({ state: 'visible' })
-    await assertNoOverflow(page, '390x844-mobile-drawer')
-    await snap(page, '10-mobile-390-drawer-light.png')
+    await dialTrigger.waitFor({ state: 'visible' })
+    await assertNoOverflow(page, '390x844-mobile-collapsed')
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'visible' })
+    await assertNoOverflow(page, '390x844-mobile-popover')
+    await snap(page, '10-mobile-390-popover-light.png')
 
-    // Click dial row from mobile drawer -> navigates directly to #settings/usage & closes drawer
-    await agyRow.click()
+    // Click 查看全部 -> navigates directly to #settings/usage & closes popover + drawer
+    await popover.getByTestId('quota-dial-view-all').click()
     await until(async () => (await page.evaluate(() => location.hash)) === '#settings/usage', 5_000)
     await page.getByRole('heading', { name: '用量', exact: true }).waitFor({ state: 'visible' })
+    assert.equal(await popover.count(), 0, 'Popover must close on navigation')
 
     // -------------------------------------------------------------------------
-    // 6. SettingsShell: TychoLogo (20px) in Light & Dark + Usage page parity
+    // 8. SettingsShell: TychoLogo (20px) + Usage parity (剩余 78% / 剩余 88%) + EN i18n
     // -------------------------------------------------------------------------
     await page.setViewportSize({ width: 1440, height: 900 })
     await assertLogoSvg(page, 'aside', 20)
     const usageCards = page.locator('main article')
     await usageCards.first().waitFor({ state: 'visible' })
     assert.equal(await usageCards.count(), 2, 'Settings Usage page must match 2 deduplicated quota cards')
+    const usageText = await page.locator('main').innerText()
+    assert.ok(
+      usageText.includes('剩余 78%') && usageText.includes('剩余 92%') && usageText.includes('剩余 88%') && usageText.includes('剩余 84%'),
+      `UsagePage must display matching 剩余 XX% values: ${usageText}`,
+    )
     await snap(page, '07-settings-usage-light.png')
 
-    // Return to workspace -> toggle English -> verify EN labels -> toggle Dark -> verify SettingsShell Dark
+    // Return to workspace -> toggle English -> verify EN labels -> click account row -> #settings/usage
     await page.getByRole('button', { name: '返回工作区', exact: true }).click()
-    await dial.waitFor({ state: 'visible' })
+    await dialTrigger.waitFor({ state: 'visible' })
     await page.getByRole('button', { name: '切换到英文', exact: true }).click()
-    await until(async () => (await dial.innerText()).includes('Quota') && (await dial.innerText()).includes('Usage'), 5_000)
+    await until(
+      async () => ((await dialTrigger.getAttribute('aria-label')) ?? '').startsWith('Account quota · '),
+      5_000,
+    )
+    const enAria = (await dialTrigger.getAttribute('aria-label')) ?? ''
+    assert.ok(enAria.includes('78% left') && enAria.includes('88% left'), `Unexpected EN aria-label: ${enAria}`)
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'visible' })
+    const enPopText = await popover.innerText()
+    assert.ok(
+      enPopText.includes('Account quota') && enPopText.includes('View all') && enPopText.includes('78% left'),
+      `EN popover labels missing: ${enPopText}`,
+    )
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
 
-    // Switch back to zh-CN and Dark mode for SettingsShell Dark screenshot
+    // Switch back to zh-CN and Dark mode -> click Codex account row inside popover -> navigates to #settings/usage
     await page.getByRole('button', { name: 'Switch to Chinese', exact: true }).click()
-    await until(async () => (await dial.innerText()).includes('额度消耗'), 5_000)
+    await until(
+      async () => ((await dialTrigger.getAttribute('aria-label')) ?? '').startsWith('账户额度 · '),
+      5_000,
+    )
     await page.getByRole('button', { name: '深色', exact: true }).click()
-    await codexRow.click()
+    await dialTrigger.click()
+    await popover.waitFor({ state: 'visible' })
+    await popover.getByTestId('quota-dial-account').filter({ hasText: 'Codex' }).first().click()
     await until(async () => (await page.evaluate(() => location.hash)) === '#settings/usage', 5_000)
     await page.getByRole('heading', { name: '用量', exact: true }).waitFor({ state: 'visible' })
     await assertLogoSvg(page, 'aside', 20)

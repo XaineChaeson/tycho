@@ -1488,7 +1488,9 @@ export const english = {
   "该节点尚未支持一键在线同步（旧版节点或开发仓库模式），本次手动更新后，后续更新即可直接在控制台一键同步": "This node does not yet support one-click remote sync (legacy node or dev Git checkout). After this manual update, future updates can be synced in one click from the console.",
 
   // Phase 17: Brand Logo & Sidebar Quota Dial
+  "账户额度": "Account quota",
   "额度消耗": "Quota",
+  "查看全部": "View all",
   "查看用量": "View usage",
   "额度详情": "Quota details",
   "周": "7d",
