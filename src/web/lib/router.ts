@@ -8,7 +8,7 @@ export type SettingsSection =
   | 'security' | 'maintenance' | 'maintenance/receipts'
 export type ProjectTab = 'chat' | 'work' | 'files' | 'wiki' | 'settings'
 export type ProjectSettingsSection = 'general' | 'execution' | 'collaboration' | 'danger'
-export type GlobalTab = 'overview' | 'inbox' | 'schedules'
+export type GlobalTab = 'overview' | 'inbox' | 'schedules' | 'wiki' | 'skills'
 export type Route =
   | { kind: 'global'; tab: GlobalTab; projectFilter?: string }
   | { kind: 'project'; projectId: string; tab: ProjectTab; topicId?: string; settingsSection?: ProjectSettingsSection }
@@ -30,7 +30,8 @@ export function parseHash(rawHash: string): Route {
     return { kind: 'settings', section: SETTINGS_SECTIONS.has(sec) ? sec : 'general' }
   }
   if (Object.hasOwn(LEGACY_REDIRECT, hash)) return { kind: 'settings', section: LEGACY_REDIRECT[hash]! }
-  if (hash === 'overview' || hash === 'inbox') return { kind: 'global', tab: hash }
+  if (hash === 'overview' || hash === 'inbox' || hash === 'wiki' || hash === 'skills') return { kind: 'global', tab: hash }
+  if (hash.startsWith('wiki?')) return { kind: 'global', tab: 'wiki' }
   if (hash === 'schedules' || hash.startsWith('schedules?')) {
     const q = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '')
     return { kind: 'global', tab: 'schedules', projectFilter: q.get('p') || undefined }
@@ -38,7 +39,8 @@ export function parseHash(rawHash: string): Route {
   const params = new URLSearchParams(hash)
   const v = params.get('v') || ''
   if (Object.hasOwn(LEGACY_REDIRECT, v)) return { kind: 'settings', section: LEGACY_REDIRECT[v]! }
-  if (v === 'overview' || v === 'inbox') return { kind: 'global', tab: v }
+  if (v === 'overview' || v === 'inbox' || v === 'skills') return { kind: 'global', tab: v }
+  if (v === 'wiki' && !params.get('p')) return { kind: 'global', tab: 'wiki' }
   if (v === 'schedules' || v === 'schedule') return { kind: 'global', tab: 'schedules', projectFilter: params.get('p') || undefined }
   const tab: ProjectTab = PROJECT_TABS.has(v as ProjectTab) ? (v as ProjectTab) : 'chat'
   const s = params.get('s') as ProjectSettingsSection | null

@@ -1,6 +1,7 @@
 import {
   Activity,
   ArchiveRestore,
+  BookOpen,
   CalendarClock,
   ChevronRight,
   FolderPlus,
@@ -11,6 +12,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Sun,
   Trash2,
   X,
@@ -182,7 +184,7 @@ export function Sidebar({
     })
   }, [])
 
-  const navBtn = (id: 'overview' | 'inbox' | 'schedules', label: string, Ico: typeof Activity, badge?: number) => (
+  const navBtn = (id: 'overview' | 'inbox' | 'schedules' | 'wiki' | 'skills', label: string, Ico: typeof Activity, badge?: number) => (
     <button
       type="button"
       aria-current={route.kind === 'global' && route.tab === id ? 'page' : undefined}
@@ -234,6 +236,8 @@ export function Sidebar({
         {navBtn('overview', tr('工作概览'), Activity)}
         {navBtn('inbox', tr('收件箱'), Inbox, pendingCount)}
         {navBtn('schedules', tr('定时'), CalendarClock)}
+        {navBtn('wiki', tr('知识库'), BookOpen)}
+        {navBtn('skills', tr('技能'), Sparkles)}
       </nav>
 
       <SidebarProjectTree

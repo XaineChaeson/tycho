@@ -24,12 +24,29 @@ export type LegacySkill = {
   slug: string; source: string; machines: string[]; projects: string[]; enabled: boolean
   quarantined?: boolean; loading?: string; revision: string
 }
-export type Registry = { sources: Source[]; grants: Grant[]; legacySkills: LegacySkill[] }
+export type NodeSkillSyncState = { syncedAt: number; revisions: Record<string, string> }
+export type Registry = {
+  sources: Source[]
+  grants: Grant[]
+  legacySkills: LegacySkill[]
+  nodeSync: Record<string, NodeSkillSyncState>
+}
 export type SkillDetail = {
   source: string; slug: string; commit: string; revision: string
   frontmatter: { name: string; description: string; [key: string]: unknown }
   content: string; body: string; truncated?: boolean
   files: Array<{ path: string; size: number; executable?: boolean }>
+}
+export type SkillFileResult = {
+  source: string
+  slug: string
+  path: string
+  commit: string
+  size: number
+  executable: boolean
+  binary: boolean
+  truncated: boolean
+  content: string
 }
 export type SkillDiffFile = { path: string; status: 'added' | 'removed' | 'modified'; before: string; after: string; binary?: boolean; truncated?: boolean }
 export type SkillDiffResult = { source: string; slug: string; baseCommit: string; headCommit: string; files: SkillDiffFile[] }
@@ -39,6 +56,8 @@ type SkillHistory = { previousRevision: string; previousCommit: string; currentC
 const MAX_SKILL_TEXT_BYTES = 256 * 1024
 
 const PENDING_NS = 'skill-pending', HISTORY_NS = 'skill-history', COMMIT_NS = 'skill-rev-commit'
+const SKILL_SYNC_NS = 'skill-sync-state'
+const SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
 const skillKey = (source: string, slug: string) => JSON.stringify([source, slug])
 const safePart = (part: string) =>
   part.length > 0 && part.length <= 180 && !/[\x00-\x1f\\/:*?"<>|\uFFFD]|[ .]$/.test(part) &&
@@ -142,6 +161,63 @@ function enrichGrant(store: Store, grant: Grant): Grant {
 
 export const listGrants = (store: Store, sourceId?: string): Grant[] =>
   store.listSkillGrants<Grant>(sourceId).map((g) => enrichGrant(store, g))
+
+export function recordNodeSync(
+  store: Store,
+  nodeId: string,
+  bundles: ReadonlyArray<{ slug: string; revision: string }>,
+): NodeSkillSyncState {
+  const id = required(nodeId, '机器')
+  const revisions: Record<string, string> = {}
+  for (const item of bundles) {
+    if (item && typeof item.slug === 'string' && item.slug && typeof item.revision === 'string') {
+      revisions[item.slug] = item.revision
+    }
+  }
+  const state: NodeSkillSyncState = { syncedAt: Date.now(), revisions }
+  return store.putMeta(SKILL_SYNC_NS, id, state, id)
+}
+
+export function recordNodeSkillRevision(
+  store: Store,
+  nodeId: string,
+  slug: string,
+  revision: string,
+): NodeSkillSyncState {
+  const id = required(nodeId, '机器')
+  const cleanSlug = required(slug, '技能标识')
+  const cleanRev = required(revision, '技能版本')
+  const prior = store.getMeta<NodeSkillSyncState>(SKILL_SYNC_NS, id)
+  const revisions: Record<string, string> = {
+    ...(prior?.revisions && typeof prior.revisions === 'object' ? prior.revisions : {}),
+    [cleanSlug]: cleanRev,
+  }
+  const state: NodeSkillSyncState = { syncedAt: Date.now(), revisions }
+  return store.putMeta(SKILL_SYNC_NS, id, state, id)
+}
+
+export function listNodeSync(store: Store): Record<string, NodeSkillSyncState> {
+  const rows = store
+    .stmt('SELECT key, value_json FROM meta_kv WHERE namespace = ? ORDER BY rowid')
+    .all(SKILL_SYNC_NS) as Array<{ key: string; value_json: string }>
+  const out: Record<string, NodeSkillSyncState> = {}
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.value_json) as Partial<NodeSkillSyncState>
+      if (typeof parsed?.syncedAt === 'number' && parsed.revisions && typeof parsed.revisions === 'object') {
+        out[String(row.key)] = {
+          syncedAt: parsed.syncedAt,
+          revisions: Object.fromEntries(
+            Object.entries(parsed.revisions).filter(([, v]) => typeof v === 'string'),
+          ) as Record<string, string>,
+        }
+      }
+    } catch {
+      // ignore malformed meta row
+    }
+  }
+  return out
+}
 
 export function listLegacySkills(store: Store): LegacySkill[] {
   const sourceIds = new Set(store.listSkillSources<Source>().map((s) => s.id))
@@ -413,7 +489,13 @@ function decodeTextBlob(buf?: Buffer): { text: string; binary?: boolean; truncat
   if (!buf) return { text: '' }
   if (buf.includes(0)) return { text: '', binary: true }
   const truncated = buf.length > MAX_SKILL_TEXT_BYTES
-  const slice = truncated ? buf.subarray(0, MAX_SKILL_TEXT_BYTES) : buf
+  let end = truncated ? MAX_SKILL_TEXT_BYTES : buf.length
+  if (truncated && end < buf.length && (buf[end]! & 0xc0) === 0x80) {
+    let steps = 0
+    while (end > 0 && steps < 4 && (buf[end - 1]! & 0xc0) === 0x80) { end--; steps++ }
+    if (end > 0 && steps < 4) end--
+  }
+  const slice = truncated ? buf.subarray(0, end) : buf
   try {
     return { text: new TextDecoder('utf-8', { fatal: true }).decode(slice).replace(/^\uFEFF/, ''), ...(truncated ? { truncated: true } : {}) }
   } catch {
@@ -468,6 +550,62 @@ export async function skillDetail(store: Store, sourceId: string, rawSlug: strin
     return {
       source: id, slug: found.skill.slug, commit, revision: found.skill.revision,
       frontmatter, content: decoded.text, body, ...(decoded.truncated ? { truncated: true } : {}), files,
+    }
+  })
+}
+
+export async function skillFile(
+  store: Store,
+  sourceId: string,
+  rawSlug: string,
+  rawPath: string,
+  ref?: string,
+): Promise<SkillFileResult> {
+  const id = required(sourceId, '技能源编号')
+  const slug = required(rawSlug, '技能标识', 180)
+  ensure(safePart(slug), '技能标识无效')
+  const relPath = required(rawPath, '文件路径', 500)
+  ensure(safePath(relPath), '文件路径无效')
+  const trimmedRef = ref?.trim() || undefined
+  const explicitSha = trimmedRef && trimmedRef !== 'latest' ? trimmedRef : undefined
+  if (explicitSha) ensure(SHA_RE.test(explicitSha), '提交号无效')
+  const dir = cacheDir(store, id)
+  return exclusive(dir, async () => {
+    const src = store.needSkillSource<Source>(id)
+    ensure(existsSync(dir) && !(await lstat(dir)).isSymbolicLink(), '技能缓存未就绪，请先刷新技能源', 409)
+    let commit: string
+    if (explicitSha) {
+      const verified = await command(dir, ['rev-parse', '--verify', '--quiet', `${explicitSha}^{commit}`], undefined, undefined, true)
+      ensure(verified.length > 0, '未找到该提交', 404, 'NOT_FOUND')
+      commit = verified.toString().trim()
+    } else {
+      const grant = trimmedRef === 'latest' ? undefined : store.listSkillGrants<Grant>(id).find((g) => g.slug === slug)
+      const grantCommit = grant
+        ? store.getMeta<string>(COMMIT_NS, skillKey(id, grant.revision))
+          ?? store.getMeta<PendingSkillUpdate>(PENDING_NS, skillKey(id, slug))?.currentCommit
+        : undefined
+      commit = grantCommit || src.commit
+    }
+    let found = (await scan(dir, { ...src, commit }).catch(() => [])).find((x) => x.skill.slug === slug)
+    if (!found && !explicitSha && commit !== src.commit) {
+      commit = src.commit
+      found = (await scan(dir, src)).find((x) => x.skill.slug === slug)
+    }
+    ensure(found, '未找到该技能', 404, 'NOT_FOUND')
+    const file = found.files.find((f) => f.name === relPath)
+    ensure(file, '未找到该技能文件', 404, 'NOT_FOUND')
+    const [buf] = await readObjects(dir, [file])
+    const decoded = decodeTextBlob(buf)
+    return {
+      source: id,
+      slug: found.skill.slug,
+      path: file.name,
+      commit,
+      size: file.size,
+      executable: file.executable,
+      binary: Boolean(decoded.binary),
+      truncated: Boolean(decoded.truncated),
+      content: decoded.binary ? '' : decoded.text,
     }
   })
 }
@@ -528,12 +666,25 @@ export const route: Route = ({ method, url, body, store }) => {
       sources: store.listSkillSources<Source>(),
       grants: listGrants(store),
       legacySkills: listLegacySkills(store),
+      nodeSync: listNodeSync(store),
     } satisfies Registry
   }
   if (path === '/api/skills') {
     if (method === 'POST') {
       if (body.action === 'adopt') return store.write(() => adoptPendingSkill(store, body.source, body.slug))
       if (body.action === 'rollback') return store.write(() => rollbackSkillGrant(store, body.source, body.slug))
+      if (Array.isArray(body.skills)) {
+        return store.write(() =>
+          body.skills.map((item: Partial<Grant>) =>
+            selectSkills(store, {
+              source: (body.source ?? item.source) as string,
+              slug: item.slug as string,
+              revision: item.revision as string,
+              machines: item.machines as string[],
+            }),
+          ),
+        )
+      }
       return store.write(() => selectSkills(store, body))
     }
     return catalog(store, required(url.searchParams.get('node')))
@@ -543,6 +694,15 @@ export const route: Route = ({ method, url, body, store }) => {
       store,
       required(url.searchParams.get('source'), '技能源编号'),
       required(url.searchParams.get('skill') ?? url.searchParams.get('slug'), '技能标识'),
+      url.searchParams.get('ref') || undefined,
+    )
+  }
+  if (path === '/api/skills/file' && method === 'GET') {
+    return skillFile(
+      store,
+      required(url.searchParams.get('source'), '技能源编号'),
+      required(url.searchParams.get('skill') ?? url.searchParams.get('slug'), '技能标识'),
+      required(url.searchParams.get('path'), '文件路径', 500),
       url.searchParams.get('ref') || undefined,
     )
   }

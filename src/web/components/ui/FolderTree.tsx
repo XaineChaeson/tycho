@@ -25,6 +25,8 @@ export type FolderTreeProps = {
   activeId?: string | null
   onSelect: (item: FolderTreeItem) => void
   query?: string
+  folderLabels?: Readonly<Record<string, string>>
+  pinnedPaths?: ReadonlyArray<string>
   ariaLabel?: string
   emptyText?: string
   className?: string
@@ -42,15 +44,32 @@ type TreeNode = {
 const ROOT_ID = '__tycho_tree_root__'
 const dirId = (dirPath: string) => `dir:${dirPath}`
 
-function buildFolderTree(items: ReadonlyArray<FolderTreeItem>, query: string) {
+function buildFolderTree(
+  items: ReadonlyArray<FolderTreeItem>,
+  query: string,
+  folderLabels?: Readonly<Record<string, string>>,
+  pinnedPaths?: ReadonlyArray<string>,
+) {
   const q = query.trim().toLowerCase()
+  const pinOrder = new Map((pinnedPaths ?? []).map((p, i) => [p.toLowerCase(), i]))
+  const resolveFolderLabel = (folderPath: string, seg: string) =>
+    folderLabels?.[folderPath] ?? folderLabels?.[seg] ?? seg
+
   const filtered = q
-    ? items.filter(
-        (it) =>
+    ? items.filter((it) => {
+        if (
           it.label.toLowerCase().includes(q) ||
           it.path.toLowerCase().includes(q) ||
-          Boolean(it.meta && it.meta.toLowerCase().includes(q)),
-      )
+          Boolean(it.meta && it.meta.toLowerCase().includes(q))
+        ) return true
+        if (!folderLabels) return false
+        const parts = it.path.replaceAll('\\', '/').split('/').filter(Boolean)
+        for (let i = 0; i < parts.length - 1; i++) {
+          const fp = parts.slice(0, i + 1).join('/')
+          if (resolveFolderLabel(fp, parts[i]!).toLowerCase().includes(q)) return true
+        }
+        return false
+      })
     : items
 
   const nodes = new Map<string, TreeNode>()
@@ -76,7 +95,13 @@ function buildFolderTree(items: ReadonlyArray<FolderTreeItem>, query: string) {
       const folderPath = parts.slice(0, i + 1).join('/')
       const fid = dirId(folderPath)
       if (!nodes.has(fid)) {
-        nodes.set(fid, { id: fid, name: parts[i]!, isFolder: true, children: [], ancestors: [...ancestors] })
+        nodes.set(fid, {
+          id: fid,
+          name: resolveFolderLabel(folderPath, parts[i]!),
+          isFolder: true,
+          children: [],
+          ancestors: [...ancestors],
+        })
         allFolderIds.push(fid)
       }
       link(parentId, fid)
@@ -100,6 +125,12 @@ function buildFolderTree(items: ReadonlyArray<FolderTreeItem>, query: string) {
     parent.children = [...set].sort((a, b) => {
       const na = nodes.get(a)!
       const nb = nodes.get(b)!
+      const pa = !na.isFolder && na.item ? pinOrder.get(na.item.path.toLowerCase()) : undefined
+      const pb = !nb.isFolder && nb.item ? pinOrder.get(nb.item.path.toLowerCase()) : undefined
+      if (pa !== undefined || pb !== undefined) {
+        if (pa !== undefined && pb !== undefined) return pa - pb
+        return pa !== undefined ? -1 : 1
+      }
       if (na.isFolder !== nb.isFolder) return na.isFolder ? -1 : 1
       return na.name.localeCompare(nb.name, undefined, { numeric: true, sensitivity: 'base' })
     })
@@ -117,12 +148,17 @@ export function FolderTree({
   activeId,
   onSelect,
   query = '',
+  folderLabels,
+  pinnedPaths,
   ariaLabel,
   emptyText,
   className,
 }: FolderTreeProps) {
   const { tr } = useLocale()
-  const graph = useMemo(() => buildFolderTree(items, query), [items, query])
+  const graph = useMemo(
+    () => buildFolderTree(items, query, folderLabels, pinnedPaths),
+    [items, query, folderLabels, pinnedPaths],
+  )
   const graphRef = useRef(graph)
   graphRef.current = graph
   const selectRef = useRef(onSelect)
@@ -174,20 +210,45 @@ export function FolderTree({
     },
     onPrimaryAction: (item) => {
       const data = item.getItemData()
-      if (!data) return
-      if (data.isFolder) {
-        if (item.isExpanded()) item.collapse()
-        else item.expand()
-      } else if (data.item) {
-        selectRef.current(data.item)
-      }
+      if (!data || data.isFolder || !data.item) return
+      selectRef.current(data.item)
+    },
+    hotkeys: {
+      customActivateEnter: {
+        hotkey: 'Enter',
+        preventDefault: true,
+        handler: (_e, treeInst) => {
+          const item = treeInst.getFocusedItem()
+          if (!item) return
+          if (item.isFolder()) {
+            if (item.isExpanded()) item.collapse()
+            else item.expand()
+          } else {
+            item.primaryAction()
+          }
+        },
+      },
+      customActivateSpace: {
+        hotkey: 'Space',
+        preventDefault: true,
+        handler: (_e, treeInst) => {
+          const item = treeInst.getFocusedItem()
+          if (!item) return
+          if (item.isFolder()) {
+            if (item.isExpanded()) item.collapse()
+            else item.expand()
+          } else {
+            item.primaryAction()
+          }
+        },
+      },
     },
     features: [syncDataLoaderFeature, selectionFeature, hotkeysCoreFeature, expandAllFeature],
   })
 
   useEffect(() => {
     tree.rebuildTree()
-  }, [tree, graph])
+  }, [tree, graph, expandedItems])
 
   if (graph.count === 0) {
     return (
@@ -216,17 +277,13 @@ export function FolderTree({
           <div
             {...itemProps}
             key={item.getKey()}
-            onClick={(e) => {
-              itemProps.onClick?.(e)
-              if (!data.isFolder && data.item) selectRef.current(data.item)
-            }}
+            title={data.isFolder ? data.name : (data.item?.meta || data.item?.path || data.name)}
             style={{ paddingInlineStart: `${level * 14 + 8}px` }}
             className={cn(
-              'group flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control pr-2 py-1 text-ui cursor-pointer select-none transition-[background-color,color] duration-[var(--duration-fast)] ease-ui',
+              'group flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control pr-2 py-1 text-ui cursor-pointer select-none transition-[background-color,color] duration-[var(--duration-fast)] ease-ui outline-none focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-2',
               isActive
                 ? 'bg-selected text-accent font-medium'
                 : 'text-content hover:bg-hover',
-              item.isFocused() && 'outline-2 outline-focus -outline-offset-2',
             )}
           >
             {data.isFolder ? (

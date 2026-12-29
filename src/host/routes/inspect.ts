@@ -328,7 +328,9 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
           ? { homeProjection: body.homeProjection }
           : {}),
       }
-      return hub.query(node, 'sync_skills', JSON.stringify({ bundles, opts }))
+      const res = await hub.query(node, 'sync_skills', JSON.stringify({ bundles, opts }))
+      skills.recordNodeSync(store, node, bundles)
+      return res
     }
     if (pathname === '/api/skills/rollback') {
       if (body.scope === 'grant' || (body.source && !body.node)) {
@@ -338,7 +340,20 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
       store.needMachine(node)
       const slug = required(body.slug, '技能标识')
       const opts = Array.isArray(body.targetDirs) ? { targetDirs: body.targetDirs } : undefined
-      return hub.query(node, 'rollback_skill', JSON.stringify({ slug, opts }))
+      const res = (await hub.query(node, 'rollback_skill', JSON.stringify({ slug, opts }))) as
+        | { slug?: string; restoredRevision?: string; current?: string }
+        | undefined
+      const restoredRevision =
+        typeof res?.restoredRevision === 'string' && res.restoredRevision
+          ? res.restoredRevision
+          : typeof res?.current === 'string' && res.current
+            ? res.current
+            : undefined
+      if (restoredRevision) {
+        const targetSlug = typeof res?.slug === 'string' && res.slug ? res.slug : slug
+        skills.recordNodeSkillRevision(store, node, targetSlug, restoredRevision)
+      }
+      return res
     }
     return
   }

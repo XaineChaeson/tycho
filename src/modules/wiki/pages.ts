@@ -32,6 +32,22 @@ export const locked = (body: string) => [
 const field = (v: unknown, fb = '') => (typeof v === 'string' ? v.trim() : fb)
 const safeSeg = (p: string) => Boolean(p) && !p.startsWith('.') && !/[. ]$|[\\:*?"<>|@\x00-\x1f]/.test(p) && !RESERVED.test(p)
 
+function parseTags(v: unknown): string[] | undefined {
+  if (Array.isArray(v)) {
+    const out = [
+      ...new Set(
+        v.map((item) => (typeof item === 'string' || typeof item === 'number' ? String(item).trim() : '')).filter(Boolean),
+      ),
+    ]
+    return out.length ? out : undefined
+  }
+  if (typeof v === 'string') {
+    const out = [...new Set(v.split(/[,，]/).map((item) => item.trim()).filter(Boolean))]
+    return out.length ? out : undefined
+  }
+  return undefined
+}
+
 export function normalizePrefix(raw: string): string {
   const trimmed = required(raw, '目录前缀', 500).trim().replace(/\/+$/, '')
   ensure(trimmed && !trimmed.startsWith('/'), '前缀必须为非空相对路径')
@@ -127,10 +143,14 @@ export function describe(file: Blob, commit: string, v: Vault) {
   const content_sha256 = sha(file.content)
   const title = field(meta.title) || /^#[ \t]+(.+)$/m.exec(body)?.[1]?.trim() || page_id
   const summary = field(meta.summary) || body.replace(/^#+.*$/gm, '').trim().split(/\n\s*\n/)[0].slice(0, 240)
+  const tags = parseTags(meta.tags)
+  const always_load = meta.always_load === true || field(meta.loading) === 'resident'
+  const loading = always_load ? 'resident' : (field(meta.loading) || 'on_demand')
   return {
     path, blob, commit, page_id, id: page_id, vault_id: v.id, vault_name: v.name,
     cite: 'wiki:' + v.id + '/' + path + '@' + commit,
-    title, summary, status: field(meta.status) || 'active', loading: field(meta.loading) || 'on_demand',
+    title, summary, status: field(meta.status) || 'active', loading, always_load,
+    ...(tags ? { tags } : {}),
     owner: meta.owner, scope: meta.scope, projects: meta.projects, machines: meta.machines, review_after: meta.review_after,
     search_phrases: meta.search_phrases, sources: meta.sources, superseded_by: meta.superseded_by,
     links: [...new Set(Array.from(body.matchAll(/\[\[([^#|\]]+)(?:[|#][^\]]*)?\]\]/g), (m) => m[1].trim()))],
@@ -153,9 +173,13 @@ export function visible(page: Page, v: Vault, projectOrPolicy: string | AccessPo
 }
 
 export function summary(p: Page) {
-  const { title, path, summary, page_id, cite, vault_id, status, loading, review_after, commit, links } = p
+  const { title, path, summary, page_id, cite, vault_id, status, loading, always_load, tags, review_after, commit, links } = p
   const due = parseReviewAfter(review_after)
-  return { title, path, summary, page_id, cite, vault_id, status, loading, review_after, commit, links, stale: Number.isFinite(due) && due < Date.now() }
+  return {
+    title, path, summary, page_id, cite, vault_id, status, loading, always_load,
+    ...(tags ? { tags } : {}),
+    review_after, commit, links, stale: Number.isFinite(due) && due < Date.now(),
+  }
 }
 
 export function lintPages(targetPages: Page[], allPages: Page[], rawByPath: Map<string, string>, now = Date.now()): LintIssue[] {
@@ -217,6 +241,6 @@ export function change(project: string, old: Blob | undefined, page: Page | unde
   } else {
     ensure(!next.meta.machines && (!next.meta.projects || isDeepStrictEqual(next.meta.projects, [project])), '请勿变更新页面的项目范围。')
   }
-  ensure(next.meta.loading !== 'resident', '常驻资料请在知识与技能中手动编辑。')
+  ensure(next.meta.loading !== 'resident' && next.meta.always_load !== true, '常驻资料请在知识与技能中手动编辑。')
   return old ? combine(old.content, next.body, next.meta) : text
 }

@@ -19,7 +19,7 @@ export function Topbar({ route, project, topic, sidebarCollapsed, companionOpen,
   const inflight = useMemo(() => new Set(state.activity?.inflightTopicIds ?? []), [state.activity?.inflightTopicIds])
   const recent = useMemo(() => (project ? state.topics.filter((t) => t.project === project.id && !t.archived).sort((a, b) => b.updated - a.updated) : []), [state.topics, project?.id])
   const tabs: Array<[ProjectTab, string]> = [['chat', tr('对话')], ['work', tr('工作')], ['files', tr('文件')], ['wiki', tr('项目知识')], ['settings', tr('项目设置')]]
-  const globalTitles = { overview: tr('工作概览'), inbox: tr('收件箱'), schedules: tr('定时') }
+  const globalTitles = { overview: tr('工作概览'), inbox: tr('收件箱'), schedules: tr('定时'), wiki: tr('知识库'), skills: tr('技能') }
 
   const tabList = (cls: string) => route.kind === 'project' && project ? (
     <nav aria-label={project.name} className={cls}>

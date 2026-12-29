@@ -272,6 +272,39 @@ export async function historyWithFiles(dir: string, path?: string, ref = 'HEAD')
   return entries
 }
 
+const updatedTimesCache = new Map<string, Map<string, string>>()
+
+export async function pageUpdatedTimes(dir: string, ref = 'HEAD', maxCommits = 200): Promise<Map<string, string>> {
+  const cacheable = SHA_RE.test(ref) && maxCommits === 200
+  const key = cacheable ? `${dir}@${ref}` : ''
+  if (cacheable) {
+    const cached = updatedTimesCache.get(key)
+    if (cached) return cached
+  }
+  const raw = (
+    await command(dir, [
+      'log', `--max-count=${maxCommits}`, '-m', '--first-parent', '--name-only', '-z', '--format=%x1e%aI%x1f', ref,
+    ])
+  ).toString('utf8')
+  const out = new Map<string, string>()
+  for (const chunk of raw.split('\x1e')) {
+    if (!chunk) continue
+    const sep = chunk.indexOf('\x1f')
+    if (sep < 0) continue
+    const time = chunk.slice(0, sep).trim()
+    if (!time) continue
+    for (const rawFile of chunk.slice(sep + 1).split('\0')) {
+      const file = rawFile.replace(/^[\r\n]+|[\r\n]+$/g, '')
+      if (file && !out.has(file)) out.set(file, time)
+    }
+  }
+  if (cacheable) {
+    if (updatedTimesCache.size >= 4) updatedTimesCache.delete(updatedTimesCache.keys().next().value!)
+    updatedTimesCache.set(key, out)
+  }
+  return out
+}
+
 export async function commitChangedFiles(dir: string, commit: string): Promise<{ parent: string; files: string[] }> {
   const verified = await verifyCommit(dir, commit)
   const parent = (await git(dir, 'rev-parse', '--verify', `${verified}^`)).trim()
@@ -297,12 +330,50 @@ async function withIndex<T>(dir: string, base: string, title: string, mutate: (r
   } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 5 }) }
 }
 
+function parseStagedNormalFile(existing: string, path: string, missingMessage: string): { mode: '100644' | '100755'; blob: string } {
+  const lines = existing ? existing.split(/\r?\n/).filter(Boolean) : []
+  ensure(lines.length > 0, missingMessage, 404, 'NOT_FOUND')
+  ensure(lines.length === 1, '页面必须是普通文件')
+  const m = /^(100(?:644|755)) ([0-9a-f]+)\s+0\t(.+)$/i.exec(lines[0]!)
+  ensure(m && m[3] === path, '页面必须是普通文件')
+  return { mode: m[1] as '100644' | '100755', blob: m[2]! }
+}
+
 export async function save(dir: string, base: string, path: string, content: string, title: string) {
   const res = await withIndex(dir, base, title, async (run) => {
     const blob = await run(['hash-object', '-w', '--stdin'], content)
     const existing = await run(['ls-files', '--stage', '--', path])
     ensure(!existing || /^100(?:644|755) /.test(existing), '页面必须是普通文件')
     await run(['update-index', '--add', '--cacheinfo', existing.startsWith('100755 ') ? '100755' : '100644', blob, path])
+    return blob
+  })
+  return { commit: res.commit, blob: res.extra }
+}
+
+export async function remove(dir: string, base: string, path: string, title: string) {
+  const res = await withIndex(dir, base, title, async (run) => {
+    const existing = await run(['ls-files', '--stage', '--', path])
+    parseStagedNormalFile(existing, path, '未找到要删除的页面。')
+    await run(['update-index', '--force-remove', '--', path])
+  })
+  return { commit: res.commit }
+}
+
+export async function move(dir: string, base: string, fromPath: string, toPath: string, title: string, content?: string) {
+  ensure(fromPath !== toPath, '源路径与目标路径相同。', 400)
+  const res = await withIndex(dir, base, title, async (run, env) => {
+    const existing = await run(['ls-files', '--stage', '--', fromPath])
+    const src = parseStagedNormalFile(existing, fromPath, '未找到要移动的页面。')
+    const stagedList = (await command(dir, ['ls-files', '-z'], undefined, env)).toString('utf8').split('\0').filter(Boolean)
+    const toLower = toPath.toLowerCase()
+    ensure(
+      !stagedList.some((p) => p !== fromPath && p.toLowerCase() === toLower),
+      '目标路径已存在同名页面（含大小写冲突）。',
+      409,
+    )
+    const blob = content !== undefined ? await run(['hash-object', '-w', '--stdin'], content) : src.blob
+    await run(['update-index', '--force-remove', '--', fromPath])
+    await run(['update-index', '--add', '--cacheinfo', src.mode, blob, toPath])
     return blob
   })
   return { commit: res.commit, blob: res.extra }

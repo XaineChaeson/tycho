@@ -1,12 +1,12 @@
 import { Autocomplete, Dialog as BaseDialog } from '@base-ui/react'
-import { Folder, MessageSquare, Search, Settings, Sparkles, X } from 'lucide-react'
+import { BookOpen, Folder, MessageSquare, Search, Settings, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api, isImeEvent } from '../../lib/api.ts'
 import { useLocale, useTheme } from '../../lib/i18n-react.ts'
-import { navigateProject, navigateSettings, type SettingsSection } from '../../lib/router.ts'
+import { navigateGlobal, navigateProject, navigateSettings, type SettingsSection } from '../../lib/router.ts'
 import { useSession } from '../../lib/store.ts'
 
-type PaletteItem = { id: string; group: string; label: string; meta?: string; kind: 'project' | 'topic' | 'setting' | 'action' | 'message'; run: () => void }
+type PaletteItem = { id: string; group: string; label: string; meta?: string; kind: 'project' | 'topic' | 'setting' | 'action' | 'message' | 'wiki' | 'skills'; run: () => void }
 type SearchHit = { topic: string; project: string; text: string }
 
 export function CommandPalette({ open, onOpenChange, activeProjectId, onOpenShortcuts }: {
@@ -30,7 +30,10 @@ export function CommandPalette({ open, onOpenChange, activeProjectId, onOpenShor
 
   const projNames = useMemo(() => new Map(state.projects.map((p) => [p.id, p.name])), [state.projects])
   const items = useMemo<PaletteItem[]>(() => {
-    const out: PaletteItem[] = []
+    const out: PaletteItem[] = [
+      { id: 'g:wiki', group: tr('工作台'), label: tr('知识库'), kind: 'wiki', run: () => navigateGlobal('wiki') },
+      { id: 'g:skills', group: tr('工作台'), label: tr('技能'), kind: 'skills', run: () => navigateGlobal('skills') },
+    ]
     for (const p of state.projects.filter((x) => !x.archived)) out.push({ id: `p:${p.id}`, group: tr('项目'), label: p.name, meta: p.group || undefined, kind: 'project', run: () => navigateProject(p.id) })
     for (const t of state.topics.filter((x) => !x.archived).sort((a, b) => b.updated - a.updated).slice(0, 12)) out.push({ id: `t:${t.id}`, group: tr('对话'), label: t.name, meta: projNames.get(t.project), kind: 'topic', run: () => navigateProject(t.project, t.id, 'chat') })
     const secs: Array<[SettingsSection, string]> = [
@@ -89,7 +92,7 @@ export function CommandPalette({ open, onOpenChange, activeProjectId, onOpenShor
             <Autocomplete.List className="max-h-[min(60dvh,420px)] overflow-y-auto overscroll-contain p-1.5">
               {filtered.length === 0 ? <div className="py-8 text-center text-caption text-content-secondary">{tr('没有匹配结果')}</div>
                 : filtered.map((item) => {
-                  const Ico = item.kind === 'project' ? Folder : item.kind === 'setting' ? Settings : item.kind === 'action' ? Sparkles : MessageSquare
+                  const Ico = item.kind === 'project' ? Folder : item.kind === 'wiki' ? BookOpen : item.kind === 'setting' ? Settings : item.kind === 'action' || item.kind === 'skills' ? Sparkles : MessageSquare
                   return (
                     <Autocomplete.Item key={item.id} value={item} onClick={() => { onOpenChange(false); item.run() }}
                       className="flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-2.5 rounded-control px-2.5 py-2 text-ui cursor-pointer data-[highlighted]:bg-selected data-[highlighted]:text-accent hover:bg-hover">

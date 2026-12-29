@@ -7,7 +7,8 @@ import type { Route } from '../../host/server.ts'
 import type { Store } from '../../store/store.ts'
 import {
   allowedCloneRoots, checkout, commitChangedFiles, dirty, exclusive, historyWithFiles,
-  initialize, location, push, revertCommitFiles, save, snapshot, sync, verifyCommit, type Vault,
+  initialize, location, move, pageUpdatedTimes, push, remove, revertCommitFiles, save,
+  snapshot, sync, verifyCommit, type Vault,
 } from './git.ts'
 import {
   allProjectsReadPrefixes, canReadPath, canWritePath, change, describe, lintPages, markdown, normalizePrefix,
@@ -206,6 +207,69 @@ export async function setGrant(
   })
 }
 
+function linksToPage(candidate: Page, target: Page): boolean {
+  if (candidate.path === target.path) return false
+  const stem = target.path.replace(/\.md$/i, '')
+  return candidate.links.some((link) => {
+    const norm = link.replace(/\.md$/i, '')
+    return link === target.path || link === target.page_id || norm === stem || link === target.title
+  })
+}
+
+function resolvePageTarget(q: URLSearchParams) {
+  const rawCite = q.get('cite')
+  if (rawCite) {
+    const m = /^wiki:([^/]+)\/(.+?)(?:@([0-9a-f]{40}|[0-9a-f]{64}))?$/.exec(required(rawCite, '页面引用'))
+    ensure(m, '请使用 wiki:库编号/页面路径 的引用。')
+    const revision = m[3] || q.get('commit') || undefined
+    return {
+      vaultId: m[1]!,
+      ref: m[2]!,
+      revision,
+      cite: revision ? `wiki:${m[1]}/${m[2]}@${revision}` : `wiki:${m[1]}/${m[2]}`,
+    }
+  }
+  const vaultId = required(q.get('vault_id'), '知识库编号')
+  const ref = required(q.get('path'), '页面路径', 500)
+  const revision = q.get('commit') || undefined
+  return {
+    vaultId,
+    ref,
+    revision,
+    cite: revision ? `wiki:${vaultId}/${ref}@${revision}` : `wiki:${vaultId}/${ref}`,
+  }
+}
+
+function resolveCommitTitle(args: Record<string, unknown>, manual: boolean, fallback: () => string): string {
+  if (!manual) return required(args.rationale, '提交说明', 512).replace(/[\r\n]+/g, ' ')
+  if (args.rationale !== undefined && args.rationale !== null) {
+    const raw = typeof args.rationale === 'string' ? args.rationale : required(args.rationale, '提交说明', 512)
+    const trimmed = raw.trim()
+    if (trimmed) return required(trimmed, '提交说明', 512).replace(/[\r\n]+/g, ' ')
+  }
+  return fallback().replace(/[\r\n]+/g, ' ').slice(0, 512)
+}
+
+function verifyOptionalOptimisticBase(body: Record<string, unknown>, before: Page, msg: string) {
+  const checks = [
+    ['base_content_sha256', before.content_sha256],
+    ['base_blob', before.blob],
+    ['base_mutation_version', before.mutation_version],
+    ['base_commit', before.commit],
+  ] as const
+  const provided = checks.filter(([k]) => body[k] != null)
+  ensure(provided.every(([k, expected]) => body[k] === expected), msg, 409)
+}
+
+function scorePageSearch(page: Page, terms: string[]): number {
+  const titleText = [page.title, page.path, page.summary, ...(page.tags ?? []), page.search_phrases]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+  const bodyText = page.body.toLowerCase()
+  return terms.reduce((n, t) => n + (titleText.includes(t) ? 4 : bodyText.includes(t) ? 1 : 0), 0)
+}
+
 async function readPage(hub: Hub, project: string, cite: string, manual: boolean) {
   const match = /^wiki:([^/]+)\/(.+?)(?:@([0-9a-f]{40}|[0-9a-f]{64}))?$/.exec(required(cite, '页面引用'))
   ensure(match, '请使用 wiki:库编号/页面路径 的引用。')
@@ -217,29 +281,159 @@ async function readPage(hub: Hub, project: string, cite: string, manual: boolean
   const matches = exact ? [exact] : pages.filter((p) => p.page_id === ref)
   ensure(matches.length === 1, '未找到页面，或页面编号重复。请使用完整路径。', 404)
   const page = matches[0], raw = snap.pages.find((f) => f.path === page.path)!
-  const backlinks = pages.filter((p) => p.links.includes(page.path) || p.links.includes(page.page_id)).map(summary)
+  const backlinks = pages.filter((p) => linksToPage(p, page)).map(summary)
   verifyUnchanged(hub, vault, project, policy)
-  return { ...page, backlinks, ...(manual && { content: raw.content }) }
+  if (!manual) return { ...page, backlinks }
+  const updatedAt = (await pageUpdatedTimes(dir, snap.commit)).get(page.path)
+  return { ...page, ...(updatedAt ? { updated_at: updatedAt } : {}), backlinks, content: raw.content }
 }
 
-async function writePage(hub: Hub, project: string, args: any, manual: boolean) {
-  const vault = oneVault(hub, project, args.vault_id), policy = resolvePolicy(hub, vault, project)
-  ensure(!policy.pinnedCommit, '知识库已锁定固定提交（VAULT_PINNED_READONLY），禁止写入。', 403, 'VAULT_PINNED_READONLY')
+async function readVaultPage(hub: Hub, vaultId: string, ref: string, revision?: string) {
+  const vault = oneVault(hub, undefined, vaultId), dir = location(hub, vault.id)
+  const headCommit = await checkout(dir, vault)
+  const snap = await snapshot(dir, headCommit, revision)
+  const pages = snap.pages.map((file) => describe(file, snap.commit, vault))
+  const exact = pages.find((p) => p.path === ref)
+  const matches = exact ? [exact] : pages.filter((p) => p.page_id === ref)
+  ensure(matches.length === 1, '未找到页面，或页面编号重复。请使用完整路径。', 404)
+  const page = matches[0], raw = snap.pages.find((f) => f.path === page.path)!
+  const backlinks = pages.filter((p) => linksToPage(p, page)).map(summary)
+  const updatedAt = (await pageUpdatedTimes(dir, snap.commit)).get(page.path)
+  return { ...page, ...(updatedAt ? { updated_at: updatedAt } : {}), backlinks, content: raw.content }
+}
+
+async function writePage(hub: Hub, project: string | undefined, args: any, manual: boolean) {
+  if (!manual) required(project, '项目')
+  const vault = oneVault(hub, project, project ? args.vault_id : required(args.vault_id, '知识库编号'))
+  const policy = project ? resolvePolicy(hub, vault, project) : undefined
+  if (policy) ensure(!policy.pinnedCommit, '知识库已锁定固定提交（VAULT_PINNED_READONLY），禁止写入。', 403, 'VAULT_PINNED_READONLY')
   const dir = location(hub, vault.id), path = markdown(args.path)
-  const title = required(args.rationale, '提交说明', 512).replace(/[\r\n]+/g, ' ')
-  ensure(canWritePath(vault, policy, path, manual), '请在本项目目录或已授权的写入目录中写入。', 403)
+  if (!manual) required(args.rationale, '提交说明', 512)
+  if (policy) ensure(canWritePath(vault, policy, path, manual), '请在本项目目录或已授权的写入目录中写入。', 403)
   return exclusive(dir, async () => {
     const snap = await snapshot(dir, await checkout(dir, vault))
     const old = snap.pages.find((f) => f.path === path)
     ensure(old || !snap.pages.some((f) => f.path.toLowerCase() === path.toLowerCase()), '已有大小写不同的同名页面。', 409)
     const before = old ? describe(old, snap.commit, vault) : undefined
-    ensure(!before || visible(before, vault, policy), '当前项目无此页面的访问权限。', 403)
-    const content = change(project, old, before, args, manual)
-    ensure(visible(describe({ path, blob: '', content }, snap.commit, vault), vault, policy), '保存后本项目无法访问该页面。')
-    verifyUnchanged(hub, vault, project, policy)
+    if (policy) ensure(!before || visible(before, vault, policy), '当前项目无此页面的访问权限。', 403)
+    const content = change(project ?? '', old, before, args, manual)
+    const nextPage = describe({ path, blob: '', content }, snap.commit, vault)
+    if (policy && project) {
+      ensure(visible(nextPage, vault, policy), '保存后本项目无法访问该页面。')
+      verifyUnchanged(hub, vault, project, policy)
+    }
+    const title = resolveCommitTitle(
+      args,
+      manual,
+      () => `${args.action === 'deprecate' ? '废弃' : old ? '更新' : '创建'} ${nextPage.title}`,
+    )
     const saved = old?.content === content ? { commit: snap.commit, blob: old.blob } : await save(dir, snap.commit, path, content, title)
     return { mode: 'committed', ...summary(describe({ path, content, blob: saved.blob }, saved.commit, vault)), blob: saved.blob }
   })
+}
+
+async function deletePage(hub: Hub, body: any) {
+  const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : undefined
+  const vault = oneVault(hub, project, required(body.vault_id, '知识库编号'))
+  const policy = project ? resolvePolicy(hub, vault, project) : undefined
+  if (policy) ensure(!policy.pinnedCommit, '知识库已锁定固定提交（VAULT_PINNED_READONLY），禁止写入。', 403, 'VAULT_PINNED_READONLY')
+  const path = markdown(body.path)
+  if (policy) ensure(canWritePath(vault, policy, path, true), '当前项目无权删除该页面。', 403)
+  const dir = location(hub, vault.id)
+  return exclusive(dir, async () => {
+    const snap = await snapshot(dir, await checkout(dir, vault))
+    const old = snap.pages.find((f) => f.path === path)
+    ensure(old, '未找到要删除的页面。', 404, 'NOT_FOUND')
+    const before = describe(old, snap.commit, vault)
+    if (policy) ensure(visible(before, vault, policy), '当前项目无此页面的访问权限。', 403)
+    verifyOptionalOptimisticBase(body, before, '原页面已发生变化，请刷新后再删除。')
+    if (policy && project) verifyUnchanged(hub, vault, project, policy)
+    const title = resolveCommitTitle(body, true, () => `删除 ${before.title}`)
+    const removed = await remove(dir, snap.commit, path, title)
+    return { mode: 'deleted', commit: removed.commit, path }
+  })
+}
+
+async function movePage(hub: Hub, body: any) {
+  const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : undefined
+  const vault = oneVault(hub, project, required(body.vault_id, '知识库编号'))
+  const policy = project ? resolvePolicy(hub, vault, project) : undefined
+  if (policy) ensure(!policy.pinnedCommit, '知识库已锁定固定提交（VAULT_PINNED_READONLY），禁止写入。', 403, 'VAULT_PINNED_READONLY')
+  const fromPath = markdown(body.from_path), toPath = markdown(body.to_path)
+  ensure(fromPath !== toPath, '源路径与目标路径相同。', 400)
+  if (policy) {
+    ensure(
+      canWritePath(vault, policy, fromPath, true) && canWritePath(vault, policy, toPath, true),
+      '当前项目无权移动该页面到目标路径。',
+      403,
+    )
+  }
+  const dir = location(hub, vault.id)
+  return exclusive(dir, async () => {
+    const snap = await snapshot(dir, await checkout(dir, vault))
+    const old = snap.pages.find((f) => f.path === fromPath)
+    ensure(old, '未找到要移动的页面。', 404, 'NOT_FOUND')
+    const before = describe(old, snap.commit, vault)
+    if (policy) ensure(visible(before, vault, policy), '当前项目无此页面的访问权限。', 403)
+    ensure(
+      !snap.pages.some((f) => f.path !== fromPath && f.path.toLowerCase() === toPath.toLowerCase()),
+      '目标路径已存在同名页面（含大小写冲突）。',
+      409,
+    )
+    verifyOptionalOptimisticBase(body, before, '原页面已发生变化，请刷新后再移动。')
+    const nextContent = body.content !== undefined ? required(body.content, 'Markdown 正文', 1_900_000) : undefined
+    const describedNext = describe({ path: toPath, blob: old.blob, content: nextContent ?? old.content }, snap.commit, vault)
+    if (policy && project) {
+      ensure(visible(describedNext, vault, policy), '移动后本项目无法访问该页面。')
+      verifyUnchanged(hub, vault, project, policy)
+    }
+    const title = resolveCommitTitle(body, true, () => `移动 ${fromPath} -> ${toPath}`)
+    const moved = await move(dir, snap.commit, fromPath, toPath, title, nextContent)
+    return { mode: 'moved', commit: moved.commit, from_path: fromPath, to_path: toPath, blob: moved.blob }
+  })
+}
+
+async function listVaultFirstPages(
+  hub: Hub,
+  params: { vault_id?: string; path_prefix?: string; query?: string; loading?: string; include_deprecated?: boolean; limit?: number },
+) {
+  const query = params.query?.trim() || ''
+  const terms = query ? query.toLowerCase().split(/\s+/).filter(Boolean) : []
+  const vaults = []
+  const entries: Array<{ page: Page; updated_at?: string }> = []
+  for (const vault of listVaults(hub, undefined, params.vault_id)) {
+    const dir = location(hub, vault.id)
+    const snap = await snapshot(dir, await checkout(dir, vault))
+    const updatedMap = await pageUpdatedTimes(dir, snap.commit)
+    const found = snap.pages
+      .map((file) => describe(file, snap.commit, vault))
+      .filter((p) =>
+        (!params.path_prefix || p.path.startsWith(params.path_prefix)) &&
+        (!params.loading || p.loading === params.loading) &&
+        (params.include_deprecated === true || p.status !== 'deprecated'))
+    vaults.push({
+      id: vault.id,
+      name: vault.name,
+      branch: vault.branch,
+      ...(vault.remote ? { remote: vault.remote } : {}),
+      commit: snap.commit,
+      count: found.length,
+      projects: vault.projects,
+      grants: vaultGrantsMap(hub.store, vault.id),
+    })
+    for (const page of found) entries.push({ page, updated_at: updatedMap.get(page.path) })
+  }
+  const toSummary = ({ page, updated_at }: { page: Page; updated_at?: string }) => ({
+    ...summary(page),
+    ...(updated_at ? { updated_at } : {}),
+  })
+  if (!terms.length) return { vaults, pages: entries.map(toSummary) }
+  const matches = entries
+    .map((entry) => ({ score: scorePageSearch(entry.page, terms), entry }))
+    .filter((r) => r.score > 0)
+    .sort((a, b) => b.score - a.score)
+  const limit = Number.isInteger(params.limit) ? Math.max(1, Math.min(100, params.limit!)) : 50
+  return { total: matches.length, items: matches.slice(0, limit).map((r) => toSummary(r.entry)) }
 }
 
 export async function lint(hub: Hub, vaultId: string, opts?: { project?: string; now?: number }): Promise<LintReport> {
@@ -300,41 +494,46 @@ export async function tool(hub: Hub, project: string, name: string, args: any): 
   if (!terms.length) {
     return { project_id: project, vaults, pages: pages.map(summary), resident: pages.filter((p) => p.loading === 'resident').map((p) => ({ ...summary(p), content_sha256: p.content_sha256 })) }
   }
-  const matches = pages.map((page) => {
-    const title = [page.title, page.path, page.summary, page.search_phrases].join(' ').toLowerCase(), body = page.body.toLowerCase()
-    return { score: terms.reduce((n, t) => n + (title.includes(t) ? 4 : body.includes(t) ? 1 : 0), 0), page }
-  }).filter((r) => r.score > 0).sort((a, b) => b.score - a.score)
+  const matches = pages
+    .map((page) => ({ score: scorePageSearch(page, terms), page }))
+    .filter((r) => r.score > 0)
+    .sort((a, b) => b.score - a.score)
   const count = Number.isInteger(params.limit) ? Math.max(1, Math.min(50, params.limit)) : 12
   return { total: matches.length, items: matches.slice(0, count).map((r) => summary(r.page)) }
 }
 
 function validateProjects(hub: Hub, value: unknown): string[] {
-  ensure(Array.isArray(value) && value.length, '请至少选择一个项目。')
+  ensure(Array.isArray(value), '项目列表无效。')
   return [...new Set(value.map((id) => hub.store.needProject(required(id)).id))]
 }
 
 async function revertAction(hub: Hub, body: any) {
-  const project = required(body.project, '项目'), vault = oneVault(hub, project, required(body.vault_id, '知识库编号'))
-  const policy = resolvePolicy(hub, vault, project)
-  ensure(!policy.pinnedCommit, '知识库已锁定固定提交（VAULT_PINNED_READONLY），禁止写入。', 403, 'VAULT_PINNED_READONLY')
+  const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : undefined
+  const vault = oneVault(hub, project, required(body.vault_id, '知识库编号'))
+  const policy = project ? resolvePolicy(hub, vault, project) : undefined
+  if (policy) ensure(!policy.pinnedCommit, '知识库已锁定固定提交（VAULT_PINNED_READONLY），禁止写入。', 403, 'VAULT_PINNED_READONLY')
   const targetCommit = required(body.commit, '提交号', 128).trim(), dir = location(hub, vault.id)
-  const title = (body.rationale ? required(body.rationale, '提交说明', 512) : `回退至 ${targetCommit.slice(0, 9)}`).replace(/[\r\n]+/g, ' ')
+  const title = resolveCommitTitle(body, true, () => `回退至 ${targetCommit.slice(0, 9)}`)
   return exclusive(dir, async () => {
     const headCommit = await checkout(dir, vault)
     if (body.path) {
       const path = markdown(body.path)
-      ensure(canWritePath(vault, policy, path, true), '当前项目无权回退该路径。', 403)
+      if (policy) ensure(canWritePath(vault, policy, path, true), '当前项目无权回退该路径。', 403)
       const oldSnap = await snapshot(dir, headCommit, targetCommit), oldBlob = oldSnap.pages.find((f) => f.path === path)
       ensure(oldBlob, '目标提交中不存在该页面。', 404)
-      ensure(visible(describe(oldBlob, oldSnap.commit, vault), vault, policy), '当前项目无此页面的访问权限。', 403)
-      verifyUnchanged(hub, vault, project, policy)
+      if (policy && project) {
+        ensure(visible(describe(oldBlob, oldSnap.commit, vault), vault, policy), '当前项目无此页面的访问权限。', 403)
+        verifyUnchanged(hub, vault, project, policy)
+      }
       const saved = await save(dir, headCommit, path, oldBlob.content, title)
       return { mode: 'reverted', commit: saved.commit, restoredFrom: oldSnap.commit, path, blob: saved.blob }
     }
     const { parent, files } = await commitChangedFiles(dir, targetCommit)
     ensure(files.length > 0, '该提交未修改任何文件，无法回退。', 400)
-    for (const file of files) ensure(canWritePath(vault, policy, file, true), '当前项目无权回退该提交涉及的文件。', 403)
-    verifyUnchanged(hub, vault, project, policy)
+    if (policy && project) {
+      for (const file of files) ensure(canWritePath(vault, policy, file, true), '当前项目无权回退该提交涉及的文件。', 403)
+      verifyUnchanged(hub, vault, project, policy)
+    }
     return { mode: 'reverted', commit: await revertCommitFiles(dir, headCommit, parent, files, title), revertedCommit: targetCommit, paths: files }
   })
 }
@@ -350,7 +549,10 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
   if (method === 'POST' && path === '/api/wiki/default') return ensureDefaultVault(hub, body)
   if (method === 'POST' && path === '/api/wiki/register') {
     const vault: Vault = {
-      id: uid(), name: required(body.name, '知识库名称', 120), projects: validateProjects(hub, body.projects), branch: 'main',
+      id: uid(),
+      name: required(body.name, '知识库名称', 120),
+      projects: body.projects === undefined ? [] : validateProjects(hub, body.projects),
+      branch: 'main',
       ...(body.writePrefixes ? { writePrefixes: parsePrefixes(body.writePrefixes, '写入前缀') } : {}),
     }
     if (body.remote) vault.remote = required(body.remote, 'Git 远端', 2048).trim()
@@ -402,21 +604,71 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
   if (method === 'GET' && path === '/api/wiki/lint') return lint(hub, required(q.get('vault_id'), '知识库编号'), { project: q.get('project') || undefined })
   if (method === 'GET' && path === '/api/wiki/resident') return residentPages(hub, required(q.get('project'), '项目编号'), { vaultId: q.get('vault_id') || undefined })
   if (method === 'GET' && path === '/api/wiki/history') {
-    const project = required(q.get('project')), vault = oneVault(hub, project, required(q.get('vault_id')))
-    const policy = resolvePolicy(hub, vault, project), dir = location(hub, vault.id)
-    const commit = await resolveBaseCommit(dir, vault, policy), page = q.get('path') || undefined
-    if (page) await readPage(hub, project, `wiki:${vault.id}/${markdown(page)}`, false)
-    const commits = (await historyWithFiles(dir, page, commit))
-      .filter((e) => e.files.length > 0 && e.files.every((file) => canReadPath(vault, policy, file)))
+    const project = q.get('project') || undefined
+    const vaultId = required(q.get('vault_id'), '知识库编号')
+    const page = q.get('path') || undefined
+    if (project) {
+      const vault = oneVault(hub, project, vaultId)
+      const policy = resolvePolicy(hub, vault, project), dir = location(hub, vault.id)
+      const commit = await resolveBaseCommit(dir, vault, policy)
+      if (page) await readPage(hub, project, `wiki:${vault.id}/${markdown(page)}`, false)
+      const commits = (await historyWithFiles(dir, page, commit))
+        .filter((e) => e.files.length > 0 && e.files.every((file) => canReadPath(vault, policy, file)))
+        .map(({ commit: c, parent, time, title }) => ({ commit: c, ...(parent ? { parent } : {}), time, title }))
+      return { commit, dirty: await dirty(dir), commits }
+    }
+    const vault = oneVault(hub, undefined, vaultId), dir = location(hub, vault.id)
+    const commit = await checkout(dir, vault)
+    const targetPath = page ? markdown(page) : undefined
+    const commits = (await historyWithFiles(dir, targetPath, commit))
+      .filter((e) => e.files.length > 0)
       .map(({ commit: c, parent, time, title }) => ({ commit: c, ...(parent ? { parent } : {}), time, title }))
     return { commit, dirty: await dirty(dir), commits }
   }
-  if (method === 'GET' && path === '/api/wiki/page') return readPage(hub, required(q.get('project')), required(q.get('cite')), true)
-  if (method === 'POST' && path === '/api/wiki/page') return writePage(hub, required(body.project), body, true)
+  if (method === 'GET' && path === '/api/wiki/page') {
+    const project = q.get('project') || undefined
+    const target = resolvePageTarget(q)
+    return project ? readPage(hub, project, target.cite, true) : readVaultPage(hub, target.vaultId, target.ref, target.revision)
+  }
+  if (method === 'POST' && path === '/api/wiki/page') {
+    const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : undefined
+    return writePage(hub, project, body, true)
+  }
+  if (method === 'POST' && path === '/api/wiki/page/delete') return deletePage(hub, body)
+  if (method === 'POST' && path === '/api/wiki/page/move') return movePage(hub, body)
   if (method === 'GET' && path === '/api/wiki/pages') {
-    return tool(hub, required(q.get('project')), q.get('query') ? 'search_wiki' : 'list_wiki', {
-      ...Object.fromEntries(q), include_deprecated: q.get('include_deprecated') === 'true', limit: 50,
-    })
+    const project = q.get('project') || undefined
+    const includeDeprecated = q.get('include_deprecated') === 'true'
+    if (!project) {
+      const rawLimit = q.get('limit')
+      const limit = rawLimit ? Number(rawLimit) : 50
+      return listVaultFirstPages(hub, {
+        vault_id: q.get('vault_id') || undefined,
+        path_prefix: q.get('path_prefix') || undefined,
+        query: q.get('query') || undefined,
+        loading: q.get('loading') || undefined,
+        include_deprecated: includeDeprecated,
+        limit: Number.isInteger(limit) ? limit : 50,
+      })
+    }
+    const res = (await tool(hub, project, q.get('query') ? 'search_wiki' : 'list_wiki', {
+      ...Object.fromEntries(q), include_deprecated: includeDeprecated, limit: 50,
+    })) as Record<string, any>
+    const list = Array.isArray(res.pages) ? res.pages : Array.isArray(res.items) ? res.items : undefined
+    if (list?.length) {
+      const timesByVault = new Map<string, Map<string, string>>()
+      for (const item of list) {
+        const key = `${item.vault_id}@${item.commit}`
+        let map = timesByVault.get(key)
+        if (!map) {
+          map = await pageUpdatedTimes(location(hub, item.vault_id), item.commit)
+          timesByVault.set(key, map)
+        }
+        const updatedAt = map.get(item.path)
+        if (updatedAt) item.updated_at = updatedAt
+      }
+    }
+    return res
   }
   throw new Fault('未知知识库操作。', 404)
 }

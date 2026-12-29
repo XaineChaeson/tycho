@@ -25,6 +25,8 @@ const WorkView = lazy(() => import('./components/project/WorkView.tsx').then((m)
 const SchedulesView = lazy(() => import('./components/project/SchedulesView.tsx').then((m) => ({ default: m.SchedulesView })))
 const FilesTransferView = lazy(() => import('./components/project/FilesTransferView.tsx').then((m) => ({ default: m.FilesTransferView })))
 const WikiView = lazy(() => import('./components/project/WikiView.tsx').then((m) => ({ default: m.WikiView })))
+const WikiWorkspace = lazy(() => import('./components/wiki/WikiWorkspace.tsx').then((m) => ({ default: m.WikiWorkspace })))
+const SkillsWorkspace = lazy(() => import('./components/skills/SkillsWorkspace.tsx').then((m) => ({ default: m.SkillsWorkspace })))
 
 interface InstallPromptEvent extends Event { prompt(): Promise<unknown> }
 const isEditable = (el: EventTarget | null) =>
@@ -107,7 +109,15 @@ function WorkspaceApp() {
   }, [session.status, activeProject?.id, mobileSidebar, openMobileSidebar, closeMobileSidebar])
 
   useEffect(() => {
-    if (session.status === 'ready') document.title = `${route.kind === 'settings' ? tr('设置') : route.kind === 'project' && activeProject ? activeProject.name : tr('工作概览')} · tycho`
+    if (session.status !== 'ready') return
+    const title = route.kind === 'settings' ? tr('设置')
+      : route.kind === 'project' && activeProject ? activeProject.name
+        : route.kind === 'global' && route.tab === 'wiki' ? tr('知识库')
+          : route.kind === 'global' && route.tab === 'skills' ? tr('技能')
+            : route.kind === 'global' && route.tab === 'inbox' ? tr('收件箱')
+              : route.kind === 'global' && route.tab === 'schedules' ? tr('定时')
+                : tr('工作概览')
+    document.title = `${title} · tycho`
   }, [session.status, route, activeProject?.name, tr])
 
   if (session.status === 'booting') return <div id="boot" role="status" className="flex h-dvh w-full items-center justify-center bg-canvas"><LoadingState label={tr('正在连接…')} /></div>
@@ -142,7 +152,11 @@ function WorkspaceApp() {
           <Suspense fallback={<div className="flex-1"><LoadingState /></div>}>
             {route.kind === 'global' ? (
               <div style={{ containerType: 'inline-size' }} className="flex-1 overflow-y-auto">
-                {route.tab === 'overview' && <OverviewView />}{route.tab === 'inbox' && <InboxView />}{route.tab === 'schedules' && <SchedulesView project={activeProject} />}
+                {route.tab === 'overview' && <OverviewView />}
+                {route.tab === 'inbox' && <InboxView />}
+                {route.tab === 'schedules' && <SchedulesView project={activeProject} />}
+                {route.tab === 'wiki' && <WikiWorkspace />}
+                {route.tab === 'skills' && <SkillsWorkspace />}
               </div>
             ) : !activeProject ? (
               <div className="flex flex-1 items-center justify-center p-6">
@@ -163,7 +177,8 @@ function WorkspaceApp() {
               <ProjectSettings project={activeProject} section={route.settingsSection} />
             ) : (
               <div style={{ containerType: 'inline-size' }} className="flex-1 overflow-y-auto">
-                {route.tab === 'work' && <WorkView project={activeProject} />}{route.tab === 'files' && <FilesTransferView project={activeProject} />}
+                {route.tab === 'work' && <WorkView project={activeProject} />}
+                {route.tab === 'files' && <FilesTransferView project={activeProject} />}
                 {route.tab === 'wiki' && <WikiView project={activeProject} />}
               </div>
             )}
