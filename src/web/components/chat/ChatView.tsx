@@ -1,42 +1,57 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  ArchiveRestore, ArrowUp, ChevronDown, FileText, MessageCircleQuestion,
-  Monitor, Plus, Sparkles, Square, X,
-} from 'lucide-react'
+import { ArchiveRestore } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { Control, Entry, FileRef, NativeCommand, Project, SideQuestionQuote, Topic } from '../../../contracts/api.ts'
+import type {
+  Control, Entry, FileRef, NativeCommand, Project, SideQuestionQuote, Topic,
+} from '../../../contracts/api.ts'
 import { MAX_UPLOAD } from '../../../contracts/protocol.ts'
 import { api, isImeEvent, randomId, type ApiError } from '../../lib/api.ts'
 import {
-  applyModelChange, cleanSettings, describeThreeWayState, eligibleMachines, isEffortControl,
-  isModelControl, isPermissionControl, normalizeDriverControls, resolveLaunchEnv, setThreeState,
+  applyModelChange, cleanSettings, describeThreeWayState, eligibleMachines,
+  isEffortControl, isModelControl, isPermissionControl, normalizeDriverControls,
+  resolveLaunchEnv, setThreeState,
 } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject, navigateSettings } from '../../lib/router.ts'
 import { sessionStore, useSession } from '../../lib/store.ts'
-import { Button, Lozenge, Tooltip, cn, toast } from '../ui/index.ts'
+import { Button, Lozenge, toast } from '../ui/index.ts'
 import {
-  CommandPopover, buildPassthroughMeta, filterNativeCommands, findCommandTrigger,
+  buildPassthroughMeta, filterNativeCommands, findCommandTrigger,
   skillKey, textContainsToken, type AttachedSkill,
 } from './CommandPopover.tsx'
+import { ComposerDock } from './ComposerDock.tsx'
 import { LocationSheet, type LocationDraft, type PriorHint } from './LocationSheet.tsx'
 import { ModelEffortPopover } from './ModelEffortPopover.tsx'
 import { PermissionPopover } from './PermissionPopover.tsx'
-import { QuoteBanner, SideQuestionPanel, composeMessageWithQuote, useSideQuestion } from './SideQuestionPanel.tsx'
+import { SideQuestionPanel, composeMessageWithQuote, useSideQuestion } from './SideQuestionPanel.tsx'
 import { Timeline } from './Timeline.tsx'
+import { extractContextUsage, pathBasename } from './timeline-model.ts'
 
 type StoredDraft = { text: string; files: FileRef[]; clientCreateId?: string }
+type QueuedMutation = { settings: Record<string, string>; confirmTurbo?: boolean }
+
 const PAGE_LIMIT = 200
 const MIME_EXT: Record<string, string> = {
   'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
   'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json',
 }
+
 const readDraft = (key: string): StoredDraft => {
   try {
     const r = JSON.parse(sessionStorage.getItem(key) || 'null')
     if (typeof r?.text === 'string' && Array.isArray(r.files)) return r
   } catch { /* ignore */ }
   return { text: '', files: [] }
+}
+
+/** Preserve active topic session Turbo state (`mode: 'turbo'`, `turboSession: 'true'`) while stripping one-shot `confirmTurbo`. */
+function cleanTopicSettings(settings?: Record<string, string>): Record<string, string> {
+  const next: Record<string, string> = {}
+  for (const [k, v] of Object.entries(settings || {})) {
+    if (k !== 'confirmTurbo') next[k] = v
+  }
+  if (next.mode !== 'turbo') delete next.turboSession
+  return next
 }
 
 export function ChatView({ project, topic }: { project: Project; topic?: Topic }) {
@@ -59,8 +74,9 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const [liveControls, setLiveControls] = useState<Control[]>([])
   const [liveCommands, setLiveCommands] = useState<NativeCommand[]>([])
   const [probedMap, setProbedMap] = useState<Record<string, Control[]>>({})
-  const [choices, setChoices] = useState<Record<string, string>>(() => cleanSettings(topic?.settings || project.settings))
-  const [pendingTurbo, setPendingTurbo] = useState(false)
+  const [choices, setChoices] = useState<Record<string, string>>(() =>
+    topic ? cleanTopicSettings(topic.settings) : cleanSettings(project.settings),
+  )
   const [draftEnv, setDraftEnv] = useState<LocationDraft | undefined>(undefined)
   const [preference, setPreference] = useState<{ node: string; driver: string } | undefined>(undefined)
   const [prior, setPrior] = useState<PriorHint | undefined>(undefined)
@@ -86,7 +102,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const firstSeqRef = useRef(0)
   const ackRevRef = useRef(topic?.revision ?? 0)
   const mutatingRef = useRef(false)
-  const queuedRef = useRef<Record<string, string> | null>(null)
+  const queuedRef = useRef<QueuedMutation | null>(null)
   const probeGenRef = useRef(0)
 
   const eligible = useMemo(() => eligibleMachines(project, state.nodes, state.projects), [project, state.nodes, state.projects])
@@ -109,6 +125,9 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const parentProject = useMemo(() => state.projects.find((p) => p.id === project.parent), [state.projects, project.parent])
   const isArchived = Boolean(topic?.archived || project.archived || parentProject?.archived)
   const chatDisabled = project.chat === false || parentProject?.chat === false || Boolean(env.node && !eligible.some((n) => n.id === env.node!.id))
+
+  const modeCtrl = useMemo(() => controls.find((c) => c.id === 'mode'), [controls])
+  const turboActive = Boolean(env.node?.online && choices.mode === 'turbo' && choices.turboSession === 'true')
 
   const cmdQueryKey = useMemo(
     () => ['driver-commands', env.node?.id ?? '', env.driver?.id ?? '', env.cwd ?? ''] as const,
@@ -136,6 +155,11 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     ]
   }, [liveCommands, commandsQ.data?.commands, env.driver?.commands, tr])
 
+  const skillTrigger = useMemo<'/' | '$'>(
+    () => (commands.some((c) => c.kind === 'skill' && c.trigger === '$') ? '$' : '/'),
+    [commands],
+  )
+
   const refreshCommands = useCallback(async () => {
     if (!env.node?.online || !env.driver?.id) return
     setRefreshingCmds(true)
@@ -157,11 +181,11 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   useEffect(() => {
     const d = readDraft(draftKey)
     setText(d.text); setFiles(d.files); createIdRef.current = d.clientCreateId || randomId(); createdRef.current = undefined
-    setEntries([]); setHasMore(false); setLiveControls([]); setLiveCommands([]); setPendingTurbo(false)
+    setEntries([]); setHasMore(false); setLiveControls([]); setLiveCommands([])
     setConflictMsg(null); setHelpError(null); setPrior(undefined); setAttachedSkills([]); setSelectedCommand(null)
     setDismissedTrigger(null); setQuote(null); setCursor(d.text.length)
     lastSeqRef.current = firstSeqRef.current = 0; ackRevRef.current = topic?.revision ?? 0
-    setChoices(cleanSettings(topic?.settings || project.settings))
+    setChoices(topic ? cleanTopicSettings(topic.settings) : cleanSettings(project.settings))
     if (!topic) setDraftEnv(undefined)
   }, [draftKey])
 
@@ -172,6 +196,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     projectId: project.id, topicId: liveTopic?.id, nodeId: env.node?.id, driverId: env.driver?.id,
     cwd: env.cwd, model: activeModel, effort: activeEffort, resetKey: draftKey,
   })
+
   useEffect(() => {
     if (isArchived) return
     const onShortcut = (e: KeyboardEvent) => {
@@ -183,27 +208,34 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     window.addEventListener('keydown', onShortcut)
     return () => window.removeEventListener('keydown', onShortcut)
   }, [isArchived, sideQ.toggle])
+
   useEffect(() => {
     if (liveTopic && (liveTopic.revision ?? 0) > ackRevRef.current && !mutatingRef.current) {
-      ackRevRef.current = liveTopic.revision ?? 0; setChoices(cleanSettings(liveTopic.settings))
+      ackRevRef.current = liveTopic.revision ?? 0
+      setChoices(cleanTopicSettings(liveTopic.settings))
     }
   }, [liveTopic?.id, liveTopic?.revision])
-  useEffect(() => { if (!env.node?.online) setPendingTurbo(false) }, [env.node?.online])
+
+  // Auto-disarm Turbo locally if target node goes offline
+  useEffect(() => {
+    if (!env.node?.online) {
+      setChoices((prev) => (prev.mode === 'turbo' || prev.turboSession ? cleanSettings(prev) : prev))
+    }
+  }, [env.node?.online])
+
   useEffect(() => {
     try {
       if (!text && !files.length) sessionStorage.removeItem(draftKey)
       else sessionStorage.setItem(draftKey, JSON.stringify({ text, files, clientCreateId: createIdRef.current }))
     } catch { /* ignore */ }
   }, [draftKey, text, files])
-  useEffect(() => {
-    const el = editorRef.current
-    if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(200, el.scrollHeight)}px` }
-  }, [text])
+
   useEffect(() => {
     const onF = () => editorRef.current?.focus(), onU = () => pickerRef.current?.click()
     window.addEventListener('tycho:focus-composer', onF); window.addEventListener('tycho:upload-composer', onU)
     return () => { window.removeEventListener('tycho:focus-composer', onF); window.removeEventListener('tycho:upload-composer', onU) }
   }, [])
+
   useEffect(() => {
     if (topic || project.driver || project.node) return
     let alive = true
@@ -270,7 +302,6 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       if (entry.seq <= lastSeqRef.current) return
       if (entry.type === 'controls') setLiveControls(entry.controls ?? [])
       if (entry.type === 'commands') setLiveCommands(entry.commands ?? [])
-      if (entry.type === 'end') setPendingTurbo(false)
       mergeEntries([entry])
     })
     const unsubR = sessionStore.subscribeReconnect(() => {
@@ -281,6 +312,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   }, [topic?.id])
 
   const timelineEntries = useMemo(() => entries.filter((e) => e.type !== 'commands'), [entries])
+  const contextUsage = useMemo(() => extractContextUsage(timelineEntries), [timelineEntries])
 
   const loadEarlier = async () => {
     if (!topic || !hasMore || !firstSeqRef.current || loadingEarlier) return
@@ -291,27 +323,55 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     } catch (err) { toast(err as Error) } finally { setLoadingEarlier(false) }
   }
 
-  const commitSettings = useCallback(async (nextSettings: Record<string, string>) => {
-    const clean = cleanSettings(nextSettings); setChoices(clean)
+  const commitSettings = useCallback(async (nextSettings: Record<string, string>, opts?: { confirmTurbo?: boolean }) => {
+    const clean = cleanTopicSettings(nextSettings)
+    setChoices(clean)
     if (!topic) return
-    queuedRef.current = clean
+    queuedRef.current = { settings: clean, confirmTurbo: opts?.confirmTurbo }
     if (mutatingRef.current) return
     mutatingRef.current = true; setSavingSettings(true)
     try {
       while (queuedRef.current) {
-        const toSave = queuedRef.current; queuedRef.current = null
-        const saved = await api<Topic>('/api/topic', { id: topic.id, revision: ackRevRef.current, settings: toSave })
-        ackRevRef.current = saved.revision ?? ackRevRef.current + 1; sessionStore.upsertTopic(saved)
-        if (!queuedRef.current) setChoices(cleanSettings(saved.settings))
+        const req = queuedRef.current; queuedRef.current = null
+        const saved = await api<Topic>('/api/topic', {
+          id: topic.id,
+          revision: ackRevRef.current,
+          settings: req.settings,
+          ...(req.confirmTurbo ? { confirmTurbo: true } : {}),
+        })
+        ackRevRef.current = saved.revision ?? ackRevRef.current + 1
+        sessionStore.upsertTopic(saved)
+        if (!queuedRef.current) setChoices(cleanTopicSettings(saved.settings))
       }
       setConflictMsg(null)
     } catch (err) {
       queuedRef.current = null
       if ((err as ApiError)?.status === 409) {
-        setPendingTurbo(false); setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
+        setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
       } else toast(err as Error)
     } finally { mutatingRef.current = false; setSavingSettings(false) }
   }, [topic?.id])
+
+  const enableTurbo = useCallback(() => {
+    if (!env.node?.online) {
+      toast({ title: tr('节点离线时禁止开启 Turbo 模式'), tone: 'danger' })
+      return
+    }
+    const next: Record<string, string> = {
+      ...cleanTopicSettings(choices),
+      mode: 'turbo',
+      turboSession: 'true',
+    }
+    void commitSettings(next, { confirmTurbo: true })
+  }, [env.node?.online, choices, commitSettings, tr])
+
+  const exitTurbo = useCallback(() => {
+    const defaultOpt = modeCtrl?.options.some((o) => o.id === 'default') ? 'default' : undefined
+    const next = setThreeState(cleanTopicSettings(choices), 'mode', defaultOpt)
+    delete next.turboSession
+    void commitSettings(next)
+    toast({ title: tr('已退出 Turbo，已切回 Default 模式'), tone: 'success' })
+  }, [modeCtrl, choices, commitSettings, tr])
 
   const uploadBatch = async (incoming: File[]) => {
     if (sending || isArchived || !incoming.length) return
@@ -347,6 +407,14 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     setAttachedSkills((prev) => prev.filter((s) => textContainsToken(nextText, s.trigger, s.name)))
     if (selectedCommand && !nextText.trimStart().startsWith(`/${selectedCommand.name}`)) setSelectedCommand(null)
   }
+
+  const insertComposerTrigger = useCallback((trigger: '/' | '$') => {
+    setText(trigger); setCursor(trigger.length); setDismissedTrigger(null)
+    requestAnimationFrame(() => {
+      const el = editorRef.current
+      if (el) { el.focus(); el.setSelectionRange(trigger.length, trigger.length) }
+    })
+  }, [])
 
   const applyCommandSelection = (cmd: NativeCommand) => {
     if (!activeTrigger) return
@@ -385,34 +453,39 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       sideQ.openWith({ quote: carry, question: (btwMatch[1] ?? '').trim() || undefined })
       return
     }
-    if (pendingTurbo && !env.node?.online) { toast({ title: tr('节点离线时禁止排队 Turbo 消息'), tone: 'danger' }); return }
+    if (choices.mode === 'turbo' && !env.node?.online) {
+      toast({ title: tr('节点离线时禁止排队 Turbo 消息'), tone: 'danger' })
+      return
+    }
     setSending(true); setHelpError(null)
     let target = explicitTarget || liveTopic
     try {
+      const topicSettings = turboActive
+        ? { ...cleanTopicSettings(choices), mode: 'turbo', turboSession: 'true' }
+        : cleanSettings(choices)
       if (!target) {
         if (!env.node || !env.driver || !env.cwd) { setSending(false); setLocModal({ open: true, autoSend: true }); return }
         target = await api<Topic>('/api/topic', {
           project: project.id, node: env.node.id, driver: env.driver.id, cwd: env.cwd,
-          clientCreateId: createIdRef.current, settings: cleanSettings(choices),
+          clientCreateId: createIdRef.current, settings: topicSettings,
+          ...(turboActive ? { confirmTurbo: true } : {}),
         })
         createdRef.current = target; ackRevRef.current = target.revision ?? 0; sessionStore.upsertTopic(target)
       }
-      const sendSettings = cleanSettings(choices)
-      if (pendingTurbo) { sendSettings.mode = 'turbo'; sendSettings.confirmTurbo = 'true' }
       const finalText = composeMessageWithQuote(text, quote)
       const passthrough = buildPassthroughMeta(finalText, commands, attachedSkills, selectedCommand)
       await api('/api/send', {
         topic: target.id, id: randomId(), revision: target.revision ?? ackRevRef.current,
-        text: finalText, files, settings: sendSettings, ...(pendingTurbo ? { confirmTurbo: true } : {}), ...passthrough,
+        text: finalText, files, settings: topicSettings, ...passthrough,
       })
-      setPendingTurbo(false); setText(''); setFiles([]); setQuote(null); setAttachedSkills([]); setSelectedCommand(null)
+      setText(''); setFiles([]); setQuote(null); setAttachedSkills([]); setSelectedCommand(null)
       setDismissedTrigger(null); setCursor(0); createIdRef.current = randomId(); createdRef.current = undefined
       sessionStorage.removeItem(draftKey)
       if (!topic) { await sessionStore.refresh(); navigateProject(project.id, target.id, 'chat') }
       else editorRef.current?.focus()
     } catch (err) {
       if ((err as ApiError)?.status === 409) {
-        setPendingTurbo(false); setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
+        setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
       } else setHelpError((err as Error).message)
     } finally { setSending(false) }
   }
@@ -426,7 +499,45 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       : code === 'next_launch' ? tr('下次启动生效') : code === 'unverified' ? tr('尚未确认')
         : code === 'offline' ? tr('未保存 · 主机离线') : null
   }
-  const locationText = env.node ? [env.node.name, env.cwd].filter(Boolean).join(' · ') : tr('选择执行机器')
+
+  const emptyEnvLabel = useMemo(
+    () => [env.node?.name, env.cwd ? pathBasename(env.cwd) : '', env.driver?.label].filter(Boolean).join(' · ') || undefined,
+    [env.node?.name, env.cwd, env.driver?.label],
+  )
+
+  const bannerSlot = (
+    <>
+      {prior && topic && (!topic.node || !topic.thread) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border bg-rail px-3 py-2 text-caption">
+          <span className="truncate"><b>{tr('原线程提示')}</b> · {[prior.ref, prior.driver, prior.cwd].filter(Boolean).join(' · ')}</span>
+          <Button size="sm" onClick={() => setLocModal({ open: true, prefill: prior })}>{tr('预览并绑定原线程')}</Button>
+        </div>
+      )}
+
+      {conflictMsg && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-status-warning-stroke bg-status-warning-bg px-3 py-2 text-caption text-status-warning-fg">
+          <span>{conflictMsg}</span><Button size="sm" onClick={() => setConflictMsg(null)}>{tr('确定')}</Button>
+        </div>
+      )}
+
+      {(helpError || chatDisabled || !env.node || !env.driver || !env.cwd || env.driver?.login === false || !env.node?.online) && (
+        <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-caption">
+          {helpError && <span className="text-status-danger-fg">{helpError}</span>}
+          {chatDisabled ? (
+            <Button variant="ghost" size="sm" onClick={() => navigateProject((parentProject?.chat === false ? parentProject : project).id, undefined, 'settings')}>
+              {tr('检查项目对话与机器设置')}
+            </Button>
+          ) : !env.node || !env.driver || !env.cwd ? (
+            <Button variant="ghost" size="sm" onClick={() => setLocModal({ open: true })}>{tr('选择执行环境')}</Button>
+          ) : env.driver.login === false ? (
+            <Button variant="ghost" size="sm" onClick={() => navigateSettings('accounts')}>{tr('在「{0}」上登录', env.node.name)}</Button>
+          ) : !env.node.online ? (
+            <span className="text-content-secondary">{tr('执行机器已离线，新消息将排队。')}</span>
+          ) : null}
+        </div>
+      )}
+    </>
+  )
 
   return (
     <div
@@ -449,12 +560,22 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <Timeline
-          scrollKey={`tycho.position.${project.id}.${topic?.id || 'new'}`} projectName={project.name}
-          entries={timelineEntries} openRequestIds={openRequestIds} hasMore={hasMore}
-          loadingEarlier={loadingEarlier} onLoadEarlier={() => void loadEarlier()}
+          scrollKey={`tycho.position.${project.id}.${topic?.id || 'new'}`}
+          project={project}
+          projectName={project.name}
+          envLabel={emptyEnvLabel}
+          skillTrigger={skillTrigger}
+          entries={timelineEntries}
+          openRequestIds={openRequestIds}
+          hasMore={hasMore}
+          loadingEarlier={loadingEarlier}
+          onLoadEarlier={() => void loadEarlier()}
           onQuote={(q) => { setQuote(q); editorRef.current?.focus() }}
           onSideQuestion={!isArchived ? (q) => sideQ.openWith({ quote: q }) : undefined}
           onBusyChange={setBusyTurn}
+          onOpenLocation={!isArchived ? () => setLocModal({ open: true }) : undefined}
+          onInsertTrigger={!isArchived ? insertComposerTrigger : undefined}
+          onOpenSideQuestion={!isArchived ? sideQ.toggle : undefined}
         />
 
         {!isArchived && (
@@ -467,203 +588,108 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       </div>
 
       {!isArchived && (
-        <div className="mx-auto flex w-full max-w-[var(--content-max-chat)] flex-col gap-1.5 px-4 pb-3 sm:px-6">
-          {prior && topic && (!topic.node || !topic.thread) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border bg-rail px-3 py-2 text-caption">
-              <span className="truncate"><b>{tr('原线程提示')}</b> · {[prior.ref, prior.driver, prior.cwd].filter(Boolean).join(' · ')}</span>
-              <Button size="sm" onClick={() => setLocModal({ open: true, prefill: prior })}>{tr('预览并绑定原线程')}</Button>
-            </div>
-          )}
-
-          {conflictMsg && (
-            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-status-warning-stroke bg-status-warning-bg px-3 py-2 text-caption text-status-warning-fg">
-              <span>{conflictMsg}</span><Button size="sm" onClick={() => setConflictMsg(null)}>{tr('确定')}</Button>
-            </div>
-          )}
-
-          {(helpError || chatDisabled || !env.node || !env.driver || !env.cwd || env.driver?.login === false || !env.node?.online) && (
-            <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-caption">
-              {helpError && <span className="text-status-danger-fg">{helpError}</span>}
-              {chatDisabled ? (
-                <Button variant="ghost" size="sm" onClick={() => navigateProject((parentProject?.chat === false ? parentProject : project).id, undefined, 'settings')}>
-                  {tr('检查项目对话与机器设置')}
-                </Button>
-              ) : !env.node || !env.driver || !env.cwd ? (
-                <Button variant="ghost" size="sm" onClick={() => setLocModal({ open: true })}>{tr('选择执行环境')}</Button>
-              ) : env.driver.login === false ? (
-                <Button variant="ghost" size="sm" onClick={() => navigateSettings('accounts')}>{tr('在「{0}」上登录', env.node.name)}</Button>
-              ) : !env.node.online ? (
-                <span className="text-content-secondary">{tr('执行机器已离线，新消息将排队。')}</span>
-              ) : null}
-            </div>
-          )}
-
-          <div
-            ref={composerRef}
-            className={cn(
-              'composer flex flex-col gap-1.5 rounded-panel border bg-panel p-2.5 shadow-popover focus-within:border-accent focus-within:shadow-ring transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-ui',
-              dragging ? 'border-accent bg-accent-soft/30' : 'border-border',
-            )}
-          >
-            {quote && <QuoteBanner quote={quote} disabled={sending} onClear={() => setQuote(null)} />}
-
-            {(files.length > 0 || uploading > 0 || attachedSkills.length > 0) && (
-              <div className="flex flex-wrap items-center gap-1.5 px-1">
-                {attachedSkills.map((skill) => {
-                  const chip = (
-                    <span className="inline-flex max-w-[240px] items-center gap-1 rounded-card border border-status-info-stroke bg-status-info-bg px-2 py-0.5 text-caption text-status-info-fg">
-                      <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <code translate="no" className="truncate font-code">{`${skill.trigger}${skill.name}`}</code>
-                      <button
-                        type="button" aria-label={`${tr('移除技能引用')} ${skill.name}`} disabled={sending}
-                        onClick={() => removeAttachedSkill(skill)}
-                        className="inline-flex h-4 w-4 [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-chip text-status-info-fg hover:bg-hover cursor-pointer"
-                      >
-                        <X className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    </span>
-                  )
-                  return skill.path ? <Tooltip key={skillKey(skill)} content={skill.path}>{chip}</Tooltip> : <span key={skillKey(skill)}>{chip}</span>
-                })}
-                {files.map((f, i) => (
-                  <span key={`${f.path}-${i}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-card border border-border bg-subtle px-2 py-0.5 text-caption">
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
-                    <span className="truncate">{f.name}</span>
-                    <button
-                      type="button" aria-label={tr('移除 ') + f.name} disabled={sending}
-                      onClick={() => setFiles((p) => p.filter((_, idx) => idx !== i))}
-                      className="inline-flex h-4 w-4 items-center justify-center rounded-chip text-content-secondary hover:bg-hover hover:text-content cursor-pointer"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
-                {uploading > 0 && <small className="text-caption text-content-secondary">{tr('正在上传…')}</small>}
-              </div>
-            )}
-
-            <textarea
-              key={`${project.id}:${project.name}`} ref={editorRef} rows={1} maxLength={500_000} value={text} readOnly={sending}
-              aria-label={tr('消息')} aria-expanded={popoverOpen} aria-controls={popoverOpen ? listboxId : undefined}
-              aria-activedescendant={popoverOpen && filteredCommands[safeActiveIdx] ? `${listboxId}-${safeActiveIdx}` : undefined}
-              placeholder={tr('发消息给「{0}」', project.name)}
-              onCompositionStart={() => { composingRef.current = true }}
-              onCompositionEnd={(e) => { composingRef.current = false; setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length) }}
-              onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-              onClick={(e) => setCursor(e.currentTarget.selectionStart ?? text.length)}
-              onKeyUp={(e) => setCursor(e.currentTarget.selectionStart ?? text.length)}
-              onSelect={(e) => setCursor(e.currentTarget.selectionStart ?? text.length)}
-              onPaste={(e) => {
-                if (sending || !e.clipboardData) return
-                const l = e.clipboardData.files.length ? [...e.clipboardData.files] : [...e.clipboardData.items].flatMap((it) => it.getAsFile() ?? [])
-                if (l.length) { e.preventDefault(); void uploadBatch(l) }
+        <ComposerDock
+          project={project}
+          text={text}
+          files={files}
+          uploading={uploading}
+          dragging={dragging}
+          sending={sending}
+          savingSettings={savingSettings}
+          stopping={stopping}
+          busyTurn={busyTurn}
+          conflictMsg={conflictMsg}
+          quote={quote}
+          attachedSkills={attachedSkills}
+          nodeName={env.node?.name}
+          cwd={env.cwd}
+          driverLabel={env.driver?.label}
+          contextUsage={contextUsage}
+          sideQuestionOpen={sideQ.open}
+          composerRef={composerRef}
+          editorRef={editorRef}
+          pickerRef={pickerRef}
+          composingRef={composingRef}
+          listboxId={listboxId}
+          popoverOpen={popoverOpen}
+          activeTrigger={activeTrigger?.trigger ?? '/'}
+          filteredCommands={filteredCommands}
+          safeActiveIdx={safeActiveIdx}
+          refreshingCmds={refreshingCmds}
+          bannerSlot={bannerSlot}
+          onTextChange={handleTextChange}
+          onCursorChange={setCursor}
+          onUploadFiles={(incoming) => void uploadBatch(incoming)}
+          onRemoveFile={(idx) => setFiles((p) => p.filter((_, i) => i !== idx))}
+          onRemoveSkill={removeAttachedSkill}
+          onClearQuote={() => setQuote(null)}
+          onOpenLocation={() => setLocModal({ open: true })}
+          onToggleSideQuestion={sideQ.toggle}
+          onStopTurn={async () => {
+            if (!topic || stopping) return
+            setStopping(true)
+            try { await api('/api/cancel', { topic: topic.id }) } catch (e) { toast(e as Error) } finally { setStopping(false) }
+          }}
+          onSend={() => void sendMessage()}
+          onCmdActiveIdxChange={setCmdActiveIdx}
+          onSelectCommand={applyCommandSelection}
+          onDismissCommands={() => setDismissedTrigger(triggerSignature)}
+          onRefreshCommands={env.node?.online && env.driver?.id ? () => void refreshCommands() : undefined}
+          permissionPopover={
+            <PermissionPopover
+              driver={env.driver}
+              controls={controls}
+              settings={choices}
+              turboActive={turboActive}
+              nodeOnline={Boolean(env.node?.online)}
+              disabled={sending}
+              caption={captionLabel(controls.find(isPermissionControl))}
+              onChangeControl={(ctrl, val) => {
+                const next = setThreeState(choices, ctrl.id, val)
+                if (ctrl.id === 'mode' && val !== 'turbo') delete next.turboSession
+                void commitSettings(next)
               }}
-              onKeyDown={(e) => {
-                if (isImeEvent(e) || composingRef.current) return
-                if (popoverOpen) {
-                  if (e.key === 'Escape') { e.preventDefault(); setDismissedTrigger(triggerSignature); return }
-                  if (filteredCommands.length > 0) {
-                    if (e.key === 'ArrowDown') { e.preventDefault(); setCmdActiveIdx((i) => (i + 1) % filteredCommands.length); return }
-                    if (e.key === 'ArrowUp') { e.preventDefault(); setCmdActiveIdx((i) => (i - 1 + filteredCommands.length) % filteredCommands.length); return }
-                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey)) {
-                      e.preventDefault(); applyCommandSelection(filteredCommands[safeActiveIdx]!); return
-                    }
-                  }
-                }
-                if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (e.metaKey || e.ctrlKey || !(typeof matchMedia === 'function' && matchMedia('(pointer:coarse)').matches))) {
-                  e.preventDefault(); void sendMessage()
-                }
-              }}
-              className="w-full resize-none border-0 bg-transparent px-1.5 py-1 text-prose leading-[var(--leading-read)] text-content outline-none placeholder:text-content-secondary"
+              onEnableTurbo={enableTurbo}
+              onExitTurbo={exitTurbo}
             />
-
-            <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
-              <input ref={pickerRef} type="file" multiple hidden onChange={(e) => { if (e.target.files) void uploadBatch([...e.target.files]); e.target.value = '' }} />
-              <Button variant="ghost" size="icon" aria-label={tr('添加附件')} title={tr('添加附件')} disabled={sending || uploading > 0} onClick={() => pickerRef.current?.click()}>
-                <Plus className="h-4 w-4" aria-hidden="true" />
-              </Button>
-              <Button
-                variant="ghost" size="sm" aria-label={locationText} title={locationText} onClick={() => setLocModal({ open: true })}
-                className="control location max-w-[140px] xl:max-w-[200px] border border-transparent hover:border-border text-content-secondary hover:text-content"
-              >
-                <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{locationText}</span><ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              </Button>
-              <PermissionPopover
-                driver={env.driver} controls={controls} settings={choices} pendingTurbo={pendingTurbo}
-                nodeOnline={Boolean(env.node?.online)} disabled={sending} caption={captionLabel(controls.find(isPermissionControl))}
-                onChangeControl={(ctrl, val) => { void commitSettings(setThreeState(choices, ctrl.id, val)) }}
-                onArmTurbo={() => setPendingTurbo(true)} onDisarmTurbo={() => setPendingTurbo(false)}
-              />
-              <Button
-                variant="ghost" size="sm" active={sideQ.open} aria-pressed={sideQ.open}
-                aria-label={tr('侧边追问')} title={tr('按 /btw 或 Alt+B 打开侧边追问')}
-                onClick={sideQ.toggle}
-                className="border border-transparent hover:border-border text-content-secondary hover:text-content"
-              >
-                <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">{tr('追问')}</span>
-              </Button>
-              <span className="flex-1" />
-              <ModelEffortPopover
-                node={env.node} driver={env.driver} controls={controls} settings={choices} isNewTopic={!topic}
-                disabled={sending} caption={captionLabel(controls.find(isModelControl))}
-                onSelectDriver={(driverId) => {
-                  if (!env.node) return
-                  setDraftEnv({ node: env.node.id, driver: driverId, cwd: env.cwd || env.node.folders[0] || '' })
-                  setPendingTurbo(false); setChoices({})
-                }}
-                onSelectModel={(mCtrl, eCtrl, nextModelId) => {
-                  const { next, clearedEffort } = applyModelChange(choices, mCtrl, eCtrl, nextModelId)
-                  if (clearedEffort) toast(tr('已清除不兼容的推理强度设置'))
-                  void commitSettings(next)
-                }}
-                onSelectEffort={(eCtrl, nextEffortId) => { void commitSettings(setThreeState(choices, eCtrl.id, nextEffortId)) }}
-                onReprobe={() => void refreshControls(true)} onOpenLocation={() => setLocModal({ open: true })}
-              />
-              {busyTurn && (
-                <Button
-                  size="icon" variant="danger" aria-label={stopping ? tr('正在停止…') : tr('停止当前回合')}
-                  title={stopping ? tr('正在停止…') : tr('停止当前回合')} disabled={stopping} className="rounded-pill"
-                  onClick={async () => {
-                    if (!topic || stopping) return
-                    setStopping(true)
-                    try { await api('/api/cancel', { topic: topic.id }) } catch (e) { toast(e as Error) } finally { setStopping(false) }
-                  }}
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                </Button>
-              )}
-              <Button
-                size="icon" variant="primary" aria-label={busyTurn ? tr('排队发送') : tr('发送消息')}
-                title={busyTurn ? tr('排队发送') : tr('发送消息')}
-                disabled={sending || savingSettings || uploading > 0 || Boolean(conflictMsg) || !(text.trim() || files.length || quote)}
-                onClick={() => void sendMessage()} className="send rounded-pill"
-              >
-                <ArrowUp className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
-
-          <CommandPopover
-            open={popoverOpen} anchorRef={composerRef} listboxId={listboxId} trigger={activeTrigger?.trigger ?? '/'}
-            items={filteredCommands} activeIndex={safeActiveIdx} onActiveIndexChange={setCmdActiveIdx}
-            onSelect={applyCommandSelection} onDismiss={() => setDismissedTrigger(triggerSignature)}
-            driverLabel={env.driver?.label} refreshing={refreshingCmds}
-            onRefresh={env.node?.online && env.driver?.id ? () => void refreshCommands() : undefined}
-          />
-        </div>
+          }
+          modelPopover={
+            <ModelEffortPopover
+              node={env.node}
+              driver={env.driver}
+              controls={controls}
+              settings={choices}
+              isNewTopic={!topic}
+              disabled={sending}
+              caption={captionLabel(controls.find(isModelControl))}
+              onSelectDriver={(driverId) => {
+                if (!env.node) return
+                setDraftEnv({ node: env.node.id, driver: driverId, cwd: env.cwd || env.node.folders[0] || '' })
+                setChoices({})
+              }}
+              onSelectModel={(mCtrl, eCtrl, nextModelId) => {
+                const { next, clearedEffort } = applyModelChange(choices, mCtrl, eCtrl, nextModelId)
+                if (clearedEffort) toast(tr('已清除不兼容的推理强度设置'))
+                void commitSettings(next)
+              }}
+              onSelectEffort={(eCtrl, nextEffortId) => { void commitSettings(setThreeState(choices, eCtrl.id, nextEffortId)) }}
+              onReprobe={() => void refreshControls(true)}
+              onOpenLocation={() => setLocModal({ open: true })}
+            />
+          }
+        />
       )}
 
       <LocationSheet
         open={locModal.open} onOpenChange={(o) => setLocModal((p) => ({ ...p, open: o }))}
         project={project} topic={topic} eligibleNodes={eligible} initialEnv={env}
         prefill={locModal.prefill} autoSend={locModal.autoSend}
-        onApplyDraftOnly={(next) => { setDraftEnv(next); setPendingTurbo(false); if (next.driver !== env.driver?.id) setChoices({}) }}
+        onApplyDraftOnly={(next) => { setDraftEnv(next); if (next.driver !== env.driver?.id) setChoices({}) }}
         onBindOrCreateTopic={async ({ asNew, node, driver, cwd, thread }) => {
           if (!asNew && topic) {
             const rebound = await api<Topic>('/api/topic', { id: topic.id, revision: ackRevRef.current, node, driver, cwd, thread })
             ackRevRef.current = rebound.revision ?? ackRevRef.current + 1
-            setLiveControls([]); setLiveCommands([]); setPendingTurbo(false); setChoices(cleanSettings(rebound.settings)); setPrior(undefined)
+            setLiveControls([]); setLiveCommands([]); setChoices(cleanTopicSettings(rebound.settings)); setPrior(undefined)
             sessionStore.upsertTopic(rebound); await sessionStore.refresh(); return
           }
           const sameDrv = driver === (env.driver?.id || project.driver) && node === (env.node?.id || project.node)

@@ -1,9 +1,17 @@
 import { existsSync } from 'node:fs'
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Fault, ensure, uid } from '../contracts/errors.ts'
 import { TYCHO_VERSION } from '../contracts/protocol.ts'
+import {
+  atomicWriteSecure,
+  createNodeConfigWriter,
+  detectDefaultDrivers,
+  driverCommandWriter,
+} from '../node/config.ts'
+
+export { atomicWriteSecure, createNodeConfigWriter, detectDefaultDrivers, driverCommandWriter }
 
 export type LockRole = 'host' | 'node'
 export type PidLock = {
@@ -43,35 +51,6 @@ function parseLock(raw: string, fallbackRole: LockRole): PidLock | null {
       ...(typeof p.nodeId === 'string' ? { nodeId: p.nodeId } : {}),
     }
   } catch { return null }
-}
-
-async function atomicWriteSecure(filePath: string, content: string, expected?: string): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-  const temp = `${filePath}.tmp-${uid()}`
-  try {
-    await writeFile(temp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-    await chmod(temp, 0o600).catch(() => {})
-    if (expected !== undefined) {
-      ensure((await lstat(filePath)).isFile() && await readFile(filePath, 'utf8') === expected, '节点配置已变更，请重启节点后重试')
-    }
-    await rename(temp, filePath)
-    await chmod(filePath, 0o600).catch(() => {})
-  } finally {
-    await rm(temp, { force: true }).catch(() => {})
-  }
-}
-
-// Persist only the command. Runtime drivers also contain discovery results and resolved environment values.
-export function driverCommandWriter(filePath: string, source: string) {
-  return async (id: string, previous: string, command: string) => {
-    const config = JSON.parse(source)
-    const matches = config.drivers.filter((d: { id: string }) => d.id === id)
-    ensure(matches.length === 1 && matches[0].command === previous, '工具配置已变更或编号重复')
-    matches[0].command = command
-    const next = JSON.stringify(config, null, 2) + '\n'
-    await atomicWriteSecure(filePath, next, source)
-    source = next
-  }
 }
 
 export async function readLock(dir: string, role: LockRole): Promise<LockState | null> {
@@ -247,10 +226,11 @@ export async function pairNodeWithHost(hostUrl: string, opts: PairNodeOptions): 
   const configPath = join(dir, 'node.json')
   const existing = existsSync(configPath) ? (JSON.parse(await readFile(configPath, 'utf8').catch(() => '{}')) as Record<string, any>) : {}
   const folders = opts.folders?.length ? opts.folders.map((p) => resolve(p)) : Array.isArray(existing.folders) && existing.folders.length ? existing.folders : [process.cwd()]
+  const existingDrivers = Array.isArray(existing.drivers) && existing.drivers.length > 0 ? existing.drivers : undefined
   const nodeConfig = {
     data: typeof existing.data === 'string' && existing.data ? existing.data : join(dir, 'node'),
     id: pairedNodeId, name, url: base, secret: pairedSecret, folders,
-    drivers: opts.drivers ?? (Array.isArray(existing.drivers) ? existing.drivers : []),
+    drivers: opts.drivers ?? existingDrivers ?? detectDefaultDrivers(),
   }
   await atomicWriteSecure(configPath, `${JSON.stringify(nodeConfig, null, 2)}\n`)
   return { configPath, nodeId: pairedNodeId, name, url: base, admissionId, code }

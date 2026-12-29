@@ -1,18 +1,66 @@
+import type { Machine } from '../../contracts/api.ts'
+import type { LoginStatus, QuotaEntry } from '../../modules/identity/groups.ts'
 import { fmtDate, tr } from '../i18n.ts'
 
 type Rec = Record<string, unknown>
+
+export type QuotaMeterRow = {
+  label: string
+  pct: number
+  remainingPct: number
+  displayText: string
+  resetText?: string
+}
+
+export type QuotaMemberMachine = {
+  node: string
+  nodeName: string
+  online: boolean
+  status: LoginStatus
+  updatedAt?: number
+}
+
+export type DeduplicatedQuotaCard = {
+  groupKey: string
+  identified: boolean
+  winner: QuotaEntry
+  members: QuotaMemberMachine[]
+  sharedNodes: QuotaMemberMachine[]
+}
+
+type NodeLookup = Pick<Machine, 'id' | 'name' | 'online'>
+
 const isObj = (v: unknown): v is Rec => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
-const fmtReset = (v: unknown) =>
-  typeof v === 'number' && Number.isFinite(v) && v > 0 ? fmtDate(v > 1e12 ? v : v > 1e9 ? v * 1000 : v)
-  : typeof v === 'string' && v.trim() ? (Number.isFinite(Date.parse(v)) ? fmtDate(v) : v.trim()) : ''
+
+const fmtResetWith = (v: unknown, fmtDateFn: (value: number | string) => string) =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0
+    ? fmtDateFn(v > 1e12 ? v : v > 1e9 ? v * 1000 : v)
+    : typeof v === 'string' && v.trim()
+      ? (Number.isFinite(Date.parse(v)) ? fmtDateFn(v) : v.trim())
+      : ''
+
 const fmtDuration = (m: unknown) =>
-  typeof m !== 'number' || !Number.isFinite(m) || m <= 0 ? '' : m % 1440 === 0 ? `${m / 1440}d` : m % 60 === 0 ? `${m / 60}h` : `${Math.round(m)}m`
+  typeof m !== 'number' || !Number.isFinite(m) || m <= 0
+    ? ''
+    : m % 1440 === 0
+      ? `${m / 1440}d`
+      : m % 60 === 0
+        ? `${m / 60}h`
+        : `${Math.round(m)}m`
 
 function fmtWindow(w: Rec, fallback?: string): string {
-  const used = w.usedPercent ?? w.used_percent, rem = w.remainingPercent ?? w.remaining_percent
+  const used = w.usedPercent ?? w.used_percent
+  const rem = w.remainingPercent ?? w.remaining_percent
   const pct = typeof used === 'number' ? used : typeof rem === 'number' ? 100 - rem : undefined
-  const dur = fmtDuration(w.windowDurationMins ?? w.window_duration_mins), rst = fmtReset(w.resetsAt ?? w.resets_at)
-  return [dur || fallback || '', pct !== undefined ? tr('已用 {0}%', Math.round(pct)) : '', rst ? tr('重置于 {0}', rst) : ''].filter(Boolean).join(' · ')
+  const dur = fmtDuration(w.windowDurationMins ?? w.window_duration_mins)
+  const rst = fmtResetWith(w.resetsAt ?? w.resets_at, fmtDate)
+  return [
+    dur || fallback || '',
+    pct !== undefined ? tr('已用 {0}%', Math.round(pct)) : '',
+    rst ? tr('重置于 {0}', rst) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 function fmtCredits(c: Rec): string {
@@ -23,14 +71,37 @@ function fmtCredits(c: Rec): string {
 }
 
 function fmtLimitObj(obj: Rec, prefix?: string): string[] {
-  const name = typeof obj.limitName === 'string' ? obj.limitName : typeof obj.limit_name === 'string' ? obj.limit_name : prefix
-  const head = name ? `${name}: ` : '', out: string[] = [], plan = obj.planType ?? obj.plan_type ?? obj.plan
+  const name =
+    typeof obj.limitName === 'string'
+      ? obj.limitName
+      : typeof obj.limit_name === 'string'
+        ? obj.limit_name
+        : prefix
+  const head = name ? `${name}: ` : ''
+  const out: string[] = []
+  const plan = obj.planType ?? obj.plan_type ?? obj.plan
   if (typeof plan === 'string' && plan) out.push(head + tr('方案 {0}', plan))
-  if (isObj(obj.primary)) { const s = fmtWindow(obj.primary, 'primary'); if (s) out.push(head + s) }
-  if (isObj(obj.secondary)) { const s = fmtWindow(obj.secondary, 'secondary'); if (s) out.push(head + s) }
-  if (isObj(obj.credits)) { const s = fmtCredits(obj.credits); if (s) out.push(head + s) }
-  if (!out.length && (obj.usedPercent !== undefined || obj.used_percent !== undefined || obj.remainingPercent !== undefined || obj.remaining_percent !== undefined)) {
-    const s = fmtWindow(obj, name); if (s) out.push(s)
+  if (isObj(obj.primary)) {
+    const s = fmtWindow(obj.primary, 'primary')
+    if (s) out.push(head + s)
+  }
+  if (isObj(obj.secondary)) {
+    const s = fmtWindow(obj.secondary, 'secondary')
+    if (s) out.push(head + s)
+  }
+  if (isObj(obj.credits)) {
+    const s = fmtCredits(obj.credits)
+    if (s) out.push(head + s)
+  }
+  if (
+    !out.length &&
+    (obj.usedPercent !== undefined ||
+      obj.used_percent !== undefined ||
+      obj.remainingPercent !== undefined ||
+      obj.remaining_percent !== undefined)
+  ) {
+    const s = fmtWindow(obj, name)
+    if (s) out.push(s)
   }
   return out
 }
@@ -46,9 +117,19 @@ function fmtFlat(val: unknown, depth = 0): string[] {
   const out: string[] = []
   for (const [k, v] of Object.entries(val)) {
     if (v === null || v === undefined || v === '') continue
-    if (typeof v === 'number' && /(?:percent|_pct)$/i.test(k)) { out.push(`${k}: ${Math.round(v)}%`); continue }
-    if (/(?:resets?At|resets?_at|updatedAt|updated_at)$/i.test(k)) { const d = fmtReset(v); if (d) out.push(tr('重置于 {0}', d)); continue }
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') { out.push(`${k}: ${v}`); continue }
+    if (typeof v === 'number' && /(?:percent|_pct)$/i.test(k)) {
+      out.push(`${k}: ${Math.round(v)}%`)
+      continue
+    }
+    if (/(?:resets?At|resets?_at|updatedAt|updated_at)$/i.test(k)) {
+      const d = fmtResetWith(v, fmtDate)
+      if (d) out.push(tr('重置于 {0}', d))
+      continue
+    }
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out.push(`${k}: ${v}`)
+      continue
+    }
     out.push(...fmtFlat(v, depth + 1).map((l) => (l.includes(':') ? l : `${k}: ${l}`)))
   }
   return out
@@ -56,7 +137,8 @@ function fmtFlat(val: unknown, depth = 0): string[] {
 
 export function formatQuotaDetails(usage: unknown): string[] {
   if (!isObj(usage)) return fmtFlat(usage)
-  const lines: string[] = [], byId = isObj(usage.rateLimitsByLimitId) ? usage.rateLimitsByLimitId : undefined
+  const lines: string[] = []
+  const byId = isObj(usage.rateLimitsByLimitId) ? usage.rateLimitsByLimitId : undefined
   const primary = isObj(usage.rateLimits) ? usage.rateLimits : undefined
   const primaryId = primary && typeof primary.limitId === 'string' ? primary.limitId : undefined
   if (primary) lines.push(...fmtLimitObj(primary))
@@ -64,14 +146,214 @@ export function formatQuotaDetails(usage: unknown): string[] {
     for (const [id, val] of Object.entries(byId)) {
       if (id === primaryId && primary && isObj(val)) {
         for (const item of fmtLimitObj(val, id)) if (!lines.some((x) => x.startsWith(item))) lines.push(item)
-      } else lines.push(...(isObj(val) ? fmtLimitObj(val, id) : fmtFlat(val, 1)))
+      } else {
+        lines.push(...(isObj(val) ? fmtLimitObj(val, id) : fmtFlat(val, 1)))
+      }
     }
   }
-  if (isObj(usage.rateLimitResetCredits)) { const c = fmtCredits(usage.rateLimitResetCredits); if (c) lines.push(c) }
+  if (isObj(usage.rateLimitResetCredits)) {
+    const c = fmtCredits(usage.rateLimitResetCredits)
+    if (c) lines.push(c)
+  }
   for (const [k, v] of Object.entries(usage)) {
-    if (['rateLimits', 'rateLimitsByLimitId', 'rateLimitResetCredits'].includes(k) || v === null || v === undefined) continue
-    if (k === 'credits' && isObj(v)) { const c = fmtCredits(v); if (c) lines.push(c) }
-    else lines.push(...fmtFlat({ [k]: v }, 1))
+    if (['rateLimits', 'rateLimitsByLimitId', 'rateLimitResetCredits'].includes(k) || v === null || v === undefined) {
+      continue
+    }
+    if (k === 'credits' && isObj(v)) {
+      const c = fmtCredits(v)
+      if (c) lines.push(c)
+    } else {
+      lines.push(...fmtFlat({ [k]: v }, 1))
+    }
   }
   return [...new Set(lines.filter(Boolean))]
+}
+
+export function extractQuotaMeters(
+  usage: unknown,
+  trFn: (k: any, ...a: Array<string | number>) => string = tr,
+  fmtDateFn: (v: number | string) => string = fmtDate,
+): { meters: QuotaMeterRow[]; notes: string[] } {
+  const meters: QuotaMeterRow[] = []
+  const notes: string[] = []
+  if (!isObj(usage)) return { meters, notes }
+
+  const pushWin = (w: Rec, prefix: string, fb: string) => {
+    const rRem =
+      typeof w.remainingPercent === 'number'
+        ? w.remainingPercent
+        : typeof w.remaining_percent === 'number'
+          ? w.remaining_percent
+          : typeof w.remaining_fraction === 'number'
+            ? w.remaining_fraction * 100
+            : undefined
+    const rUsed =
+      typeof w.usedPercent === 'number'
+        ? w.usedPercent
+        : typeof w.used_percent === 'number'
+          ? w.used_percent
+          : undefined
+    if (rRem === undefined && rUsed === undefined) return
+    const rem = Math.max(0, Math.min(100, Math.round(rRem ?? 100 - rUsed!)))
+    const rst = fmtResetWith(w.resetsAt ?? w.resets_at, fmtDateFn)
+    meters.push({
+      label: [prefix, fmtDuration(w.windowDurationMins ?? w.window_duration_mins) || fb]
+        .filter(Boolean)
+        .join(' · '),
+      pct: rem,
+      remainingPct: rem,
+      displayText: trFn('剩余 {0}%', rem),
+      resetText: rst ? trFn('重置于 {0}', rst) : undefined,
+    })
+  }
+
+  const visit = (o: Rec, fb = '') => {
+    const name =
+      typeof o.limitName === 'string'
+        ? o.limitName
+        : typeof o.limit_name === 'string'
+          ? o.limit_name
+          : fb
+    const plan = o.planType ?? o.plan_type ?? o.plan
+    if (typeof plan === 'string' && plan) notes.push([name, trFn('方案 {0}', plan)].filter(Boolean).join(': '))
+    if (isObj(o.primary)) pushWin(o.primary, name, '5h')
+    if (isObj(o.secondary)) pushWin(o.secondary, name, '7d')
+    if (isObj(o.credits)) {
+      if (o.credits.unlimited === true) notes.push(trFn('无限额度'))
+      else if (o.credits.balance != null) notes.push(trFn('余额 {0}', String(o.credits.balance)))
+    }
+    if (!isObj(o.primary) && !isObj(o.secondary)) pushWin(o, name, '')
+  }
+
+  const primary = isObj(usage.rateLimits) ? usage.rateLimits : undefined
+  const pid = primary && typeof primary.limitId === 'string' ? primary.limitId : undefined
+  if (primary) visit(primary)
+  if (isObj(usage.rateLimitsByLimitId)) {
+    for (const [id, v] of Object.entries(usage.rateLimitsByLimitId)) {
+      if (!(id === pid && primary) && isObj(v)) visit(v, id)
+    }
+  }
+  return { meters, notes: [...new Set(notes)] }
+}
+
+export function countQuotaMeters(usage: unknown): number {
+  return extractQuotaMeters(usage).meters.length
+}
+
+export function normalizeIdentity(value?: string): string {
+  return (value ?? '').trim().toLowerCase()
+}
+
+function statusRank(status?: LoginStatus): number {
+  if (status === 'confirmed') return 2
+  if (status === 'quota_only') return 1
+  return 0
+}
+
+function compareWinner(a: QuotaEntry, b: QuotaEntry): number {
+  const aMeters = countQuotaMeters(a.usage)
+  const bMeters = countQuotaMeters(b.usage)
+  const aHas = aMeters > 0 ? 1 : 0
+  const bHas = bMeters > 0 ? 1 : 0
+  if (aHas !== bHas) return bHas - aHas
+  const aOnline = a.online ? 1 : 0
+  const bOnline = b.online ? 1 : 0
+  if (aOnline !== bOnline) return bOnline - aOnline
+  const aRank = statusRank(a.status)
+  const bRank = statusRank(b.status)
+  if (aRank !== bRank) return bRank - aRank
+  const aUpdated = a.updatedAt ?? 0
+  const bUpdated = b.updatedAt ?? 0
+  if (aUpdated !== bUpdated) return bUpdated - aUpdated
+  if (aMeters !== bMeters) return bMeters - aMeters
+  return a.nodeName.localeCompare(b.nodeName)
+}
+
+function isQuotaEligible(q: QuotaEntry): boolean {
+  return Boolean(q.plan || (q.usage && Object.keys(q.usage).length > 0))
+}
+
+export function dedupeQuotaEntries(
+  items: ReadonlyArray<QuotaEntry>,
+  nodes?: ReadonlyArray<NodeLookup>,
+): DeduplicatedQuotaCard[] {
+  const nodeMap = nodes ? new Map(nodes.map((n) => [n.id, n])) : null
+  const buckets = new Map<string, { identified: boolean; entries: QuotaEntry[] }>()
+
+  for (const raw of items) {
+    if (!isQuotaEligible(raw)) continue
+    const liveNode = nodeMap?.get(raw.node)
+    const entry: QuotaEntry = liveNode
+      ? {
+          ...raw,
+          nodeName: raw.nodeName || liveNode.name,
+          online: liveNode.online,
+        }
+      : raw
+    const driverKey = (entry.adapter || entry.driver || '').trim().toLowerCase()
+    const identityKey = normalizeIdentity(entry.identity || entry.account)
+    const identified = Boolean(identityKey)
+    const groupKey = identified
+      ? `acct::${driverKey}::${identityKey}`
+      : `node::${driverKey}::${entry.node}::${entry.driver}`
+    const bucket = buckets.get(groupKey)
+    if (bucket) bucket.entries.push(entry)
+    else buckets.set(groupKey, { identified, entries: [entry] })
+  }
+
+  const cards: DeduplicatedQuotaCard[] = []
+  for (const [groupKey, bucket] of buckets) {
+    const sorted = [...bucket.entries].sort(compareWinner)
+    const best = sorted[0]!
+    const fallbackPlan = best.plan || sorted.find((e) => e.plan)?.plan
+    const fallbackAccount = best.account || sorted.find((e) => e.account)?.account
+    const winner: QuotaEntry = {
+      ...best,
+      ...(fallbackPlan ? { plan: fallbackPlan } : {}),
+      ...(fallbackAccount ? { account: fallbackAccount } : {}),
+    }
+
+    const byNode = new Map<string, QuotaMemberMachine>()
+    for (const e of sorted) {
+      const prev = byNode.get(e.node)
+      if (
+        !prev ||
+        (e.online && !prev.online) ||
+        (e.updatedAt ?? 0) > (prev.updatedAt ?? 0)
+      ) {
+        byNode.set(e.node, {
+          node: e.node,
+          nodeName: e.nodeName,
+          online: e.online,
+          status: e.status,
+          updatedAt: e.updatedAt,
+        })
+      }
+    }
+
+    const members = [...byNode.values()].sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1
+      return a.nodeName.localeCompare(b.nodeName)
+    })
+
+    cards.push({
+      groupKey,
+      identified: bucket.identified,
+      winner,
+      members,
+      sharedNodes: members,
+    })
+  }
+
+  cards.sort((a, b) => {
+    const aDriver = a.winner.label || a.winner.driver
+    const bDriver = b.winner.label || b.winner.driver
+    const byDriver = aDriver.localeCompare(bDriver)
+    if (byDriver !== 0) return byDriver
+    const aName = a.winner.account || a.winner.nodeName
+    const bName = b.winner.account || b.winner.nodeName
+    return aName.localeCompare(bName)
+  })
+
+  return cards
 }

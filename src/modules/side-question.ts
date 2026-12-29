@@ -8,6 +8,7 @@ import type { SideQuestionNodeError, SideQuestionNodePayload } from '../contract
 import type { Route } from '../host/server.ts'
 import type { Store } from '../store/store.ts'
 import { truncateUtf16 } from './continuity.ts'
+import { resolveManagedAuth } from './identity/managed.ts'
 
 export const MAX_SIDE_QUESTION_CHARS = 16_000
 export const MAX_SIDE_QUOTE_CHARS = 12_000
@@ -110,7 +111,7 @@ export function buildReadOnlyExcerpt(
   return { turns: selected, truncated }
 }
 
-export const route: Route = async ({ method, url, body, hub, store, login, req, res }) => {
+export const route: Route = async ({ method, url, body, hub, store, login, data, req, res }) => {
   if (method !== 'POST') return
 
   if (url.pathname === '/api/side-question/cancel') {
@@ -180,9 +181,20 @@ export const route: Route = async ({ method, url, body, hub, store, login, req, 
   hub.allowed(project, node, { requireChat: true })
   const machine = store.needMachine(node)
   ensure(machine.folders.includes(cwd), '请选择已登记的目录', 403, 'CWD_NOT_REGISTERED')
-  ensure(machine.drivers.some((d) => d.id === driver), '机器没有该工具', 404, 'DRIVER_NOT_FOUND')
+  const driverObj = machine.drivers.find((d) => d.id === driver)
+  ensure(driverObj, '机器没有该工具', 404, 'DRIVER_NOT_FOUND')
   ensure(hub.live.has(node), '目标机器离线', 409, 'NODE_OFFLINE')
   ensure(!activeRequests.has(cancelId), '重复的侧边追问请求编号', 409, 'DUPLICATE_REQUEST')
+
+  const explicitAccount = optionalString(body?.managedAccountId ?? body?.accountId, '托管账号', 160)
+  const managedAuth = resolveManagedAuth(store, data, {
+    accountKey: explicitAccount ?? topic?.managedAccountId,
+    adapter: driverObj.adapter ?? driverObj.id,
+    nodeId: node,
+    projectId: project.id,
+    topicSettings: topic?.settings,
+    projectSettings: project.settings,
+  })
 
   const threadId =
     topic && topic.node === node && topic.driver === driver && topic.cwd === cwd && topic.thread
@@ -230,7 +242,12 @@ export const route: Route = async ({ method, url, body, hub, store, login, req, 
   req.on('close', onReqClose)
 
   try {
-    const raw = (await hub.query(node, 'side_question', JSON.stringify(payload))) as
+    const raw = (await hub.query(
+      node,
+      'side_question',
+      JSON.stringify(payload),
+      managedAuth ? { managedAuth } : undefined,
+    )) as
       | SideQuestionResult
       | SideQuestionNodeError
       | undefined

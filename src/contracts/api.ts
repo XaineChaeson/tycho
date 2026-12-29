@@ -15,7 +15,18 @@ export type {
   DiscoverResult,
   DriverUpdatePlan,
   FileRef,
+  FolderOpRequest,
+  FolderOpResult,
   GatewaySpec,
+  ImTestRequest,
+  ImTestResult,
+  JoinAdmissionSummary,
+  JoinInfo,
+  ManagedAccount,
+  ManagedAccountTestRequest,
+  ManagedAccountTestResult,
+  ManagedApiProtocol,
+  ManagedAuthMode,
   NativeCommand,
   NativeEvent,
   Option,
@@ -55,6 +66,7 @@ export type Project = {
   chat?: boolean
   machines?: string[]
   contacts?: string[]
+  managedAccountId?: string
   settings?: Record<string, string>
 }
 
@@ -87,6 +99,7 @@ export type Driver = {
   controls?: Control[]
   commands?: NativeCommand[]
   canSignIn?: boolean
+  canSignOut?: boolean
   updatePlan?: DriverUpdatePlan
   probeStatus?: ProbeStatus
   probeError?: string
@@ -115,6 +128,7 @@ export type Topic = {
   driver: string
   cwd: string
   thread?: string
+  managedAccountId?: string
   settings: Record<string, string>
   updated: number
   archived?: boolean

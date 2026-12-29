@@ -1,6 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BellRing, Eye, EyeOff, MessageSquare, Plus, RefreshCw, Smartphone } from 'lucide-react'
+import {
+  BellRing, Eye, EyeOff, Loader2, MessageSquare, Plus, RefreshCw, Send, Smartphone,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ImTestResult } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject, navigateSettings } from '../../lib/router.ts'
@@ -33,6 +36,7 @@ type ImStatus = {
   toggles?: { wecom?: Toggles; weixin?: Toggles }
   bindings: Binding[]
 }
+type TestFeedback = { ok: boolean; at: number; detail?: string }
 
 const imDotTone = (s: string): StatusDotTone =>
   ['ready', 'sent', 'completed', 'delivered'].includes(s)
@@ -44,6 +48,15 @@ const imDotTone = (s: string): StatusDotTone =>
         : ['failed', 'rejected', 'storage'].includes(s)
           ? 'danger'
           : 'muted'
+
+function fmtTime(at: number, lang: string): string {
+  return new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(new Date(at))
+}
 
 function WeixinQrDialog({
   open,
@@ -217,7 +230,7 @@ function WeixinQrDialog({
 }
 
 export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
-  const { tr } = useLocale()
+  const { tr, lang } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
@@ -235,6 +248,10 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
   const [bindOpen, setBindOpen] = useState(false)
   const [bindBusy, setBindBusy] = useState(false)
   const [bindErr, setBindErr] = useState<string | null>(null)
+  const [testingBindingId, setTestingBindingId] = useState<string | null>(null)
+  const [testingChannel, setTestingChannel] = useState<'wecom' | 'weixin' | null>(null)
+  const [testFeedback, setTestFeedback] = useState<Record<string, TestFeedback>>({})
+  const [channelFeedback, setChannelFeedback] = useState<Partial<Record<'wecom' | 'weixin', TestFeedback>>>({})
   const [bind, setBind] = useState({
     topic: '',
     kind: 'single' as 'single' | 'group',
@@ -273,6 +290,41 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
       await refresh()
     } catch (e) {
       toast(e as Error)
+    }
+  }
+
+  const sendTestNotify = async (b: Binding) => {
+    setTestingBindingId(b.id)
+    try {
+      const res = await api<ImTestResult>('/api/im/test', {
+        binding: b.id,
+        channel: b.channel === 'weixin' ? 'weixin' : 'wecom',
+      })
+      const at = res.deliveredAt ?? res.at ?? Date.now()
+      setTestFeedback((prev) => ({ ...prev, [b.id]: { ok: true, at, detail: res.detail } }))
+      toast({ title: tr('测试通知已发送'), tone: 'success' })
+    } catch (err) {
+      const msg = (err as Error).message
+      setTestFeedback((prev) => ({ ...prev, [b.id]: { ok: false, at: Date.now(), detail: msg } }))
+      toast({ title: msg, tone: 'danger' })
+    } finally {
+      setTestingBindingId(null)
+    }
+  }
+
+  const sendChannelTest = async (channel: 'wecom' | 'weixin') => {
+    setTestingChannel(channel)
+    try {
+      const res = await api<ImTestResult>('/api/im/test', { channel })
+      const at = res.deliveredAt ?? res.at ?? Date.now()
+      setChannelFeedback((prev) => ({ ...prev, [channel]: { ok: true, at, detail: res.detail } }))
+      toast({ title: tr('测试通知已发送'), tone: 'success' })
+    } catch (err) {
+      const msg = (err as Error).message
+      setChannelFeedback((prev) => ({ ...prev, [channel]: { ok: false, at: Date.now(), detail: msg } }))
+      toast({ title: msg, tone: 'danger' })
+    } finally {
+      setTestingChannel(null)
     }
   }
 
@@ -465,6 +517,21 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
               }
               actions={
                 <>
+                  {data.personal.id && data.personal.status === 'ready' && (
+                    <Button
+                      size="sm"
+                      disabled={testingChannel === 'weixin'}
+                      title={tr('发送一条测试通知验证消息可达性')}
+                      onClick={() => void sendChannelTest('weixin')}
+                    >
+                      {testingChannel === 'weixin' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{tr('发送测试通知')}</span>
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant={data.personal.id ? 'secondary' : 'primary'}
@@ -502,6 +569,20 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                   {tr('当前渠道尚未配置。')}
                 </div>
               )}
+              {channelFeedback.weixin && (
+                <div className="px-4 py-2.5">
+                  {channelFeedback.weixin.ok ? (
+                    <StatusDot
+                      tone="ok"
+                      label={tr('测试已送达 · {0}', fmtTime(channelFeedback.weixin.at, lang))}
+                    />
+                  ) : (
+                    <span role="alert" className="block text-caption text-status-danger-fg">
+                      {channelFeedback.weixin.detail}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="bg-rail/50 px-4 py-3 text-caption text-content-secondary">
                 {tr('在微信私聊发送“我想换个项目”，回复序号选择话题。需要固定时发送“固定当前项目”。')}
               </div>
@@ -533,6 +614,10 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
               ]}
               rows={visibleBindings.map((b) => {
                 const topicObj = state.topics.find((t) => t.id === b.topic)
+                const chReady = b.channel === 'weixin' ? data.personal.status === 'ready' : data.connection === 'ready'
+                const fb = testFeedback[b.id]
+                const testingRow = testingBindingId === b.id
+
                 return {
                   key: b.id,
                   cells: [
@@ -550,45 +635,75 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                     ) : (
                       <span className="font-medium text-content">{topicName(b.topic)}</span>
                     ),
-                    <span className="inline-flex flex-wrap items-center gap-1.5">
-                      <Lozenge tone="info">
-                        {b.channel === 'weixin'
-                          ? tr('个人微信私聊')
-                          : b.group
-                            ? tr('群聊')
-                            : tr('私聊')}
-                      </Lozenge>
-                      {b.chat &&
-                        (looksOpaqueId(b.chat) ? (
-                          <IdChip id={b.chat} />
+                    <div className="flex flex-col gap-1">
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <Lozenge tone="info">
+                          {b.channel === 'weixin'
+                            ? tr('个人微信私聊')
+                            : b.group
+                              ? tr('群聊')
+                              : tr('私聊')}
+                        </Lozenge>
+                        {b.chat &&
+                          (looksOpaqueId(b.chat) ? (
+                            <IdChip id={b.chat} />
+                          ) : (
+                            <code translate="no" className="font-code text-caption">{b.chat}</code>
+                          ))}
+                        {b.actor && b.actor !== b.chat &&
+                          (looksOpaqueId(b.actor) ? (
+                            <IdChip id={b.actor} />
+                          ) : (
+                            <code translate="no" className="font-code text-caption">{b.actor}</code>
+                          ))}
+                      </span>
+                      {fb && (
+                        fb.ok ? (
+                          <StatusDot tone="ok" label={tr('测试已送达 · {0}', fmtTime(fb.at, lang))} />
                         ) : (
-                          <code translate="no" className="font-code text-caption">{b.chat}</code>
-                        ))}
-                      {b.actor &&
-                        (looksOpaqueId(b.actor) ? (
-                          <IdChip id={b.actor} />
+                          <span role="alert" className="block text-caption text-status-danger-fg">
+                            {fb.detail}
+                          </span>
+                        )
+                      )}
+                    </div>,
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        size="sm"
+                        disabled={!chReady || testingRow}
+                        title={
+                          !chReady
+                            ? tr('渠道未连接，无法发送测试通知')
+                            : tr('发送一条测试通知验证消息可达性')
+                        }
+                        onClick={() => void sendTestNotify(b)}
+                      >
+                        {testingRow ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                         ) : (
-                          <code translate="no" className="font-code text-caption">{b.actor}</code>
-                        ))}
-                    </span>,
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      onClick={() =>
-                        ask({
-                          title: tr('解除绑定'),
-                          desc: tr('解除绑定会撤销关联的来源及其签名密钥。原报警的反馈将无法再投递。确认解除？'),
-                          label: tr('解除绑定'),
-                          danger: true,
-                          run: async () => {
-                            await api('/api/im/unbind', { id: b.id })
-                            await refresh()
-                          },
-                        })
-                      }
-                    >
-                      {tr('解除绑定')}
-                    </Button>,
+                          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{tr('发送测试通知')}</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() =>
+                          ask({
+                            title: tr('解除绑定'),
+                            desc: tr('解除绑定会撤销关联的来源及其签名密钥。原报警的反馈将无法再投递。确认解除？'),
+                            label: tr('解除绑定'),
+                            danger: true,
+                            run: async () => {
+                              await api('/api/im/unbind', { id: b.id })
+                              await refresh()
+                            },
+                          })
+                        }
+                      >
+                        {tr('解除绑定')}
+                      </Button>
+                    </div>,
                   ],
                 }
               })}

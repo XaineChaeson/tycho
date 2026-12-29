@@ -239,7 +239,8 @@ test(
 
     await wait('尚未确认送达，可继续发送')
     const unconfirmedTurn = log.getByRole('article').filter({ hasText: '中断前的旧步骤' })
-    assert.notEqual(await unconfirmedTurn.locator('details').first().getAttribute('open'), null)
+    assert.equal(await unconfirmedTurn.locator('details').count(), 0)
+    assert.equal(await unconfirmedTurn.locator('[data-testid="turn-activity"] > button').first().getAttribute('aria-expanded'), 'true')
     assert.ok((await unconfirmedTurn.innerText()).includes('尚未确认送达'))
 
     // === (b) CJK IME guard, segmented multi-part answer, cumulative answer, end.text fold & selection-safe render ===
@@ -253,6 +254,8 @@ test(
     const firstId = sent[0].id
 
     emit({ type: 'progress', turn: firstId, text: '步骤一' })
+    await wait('步骤一')
+    assert.equal(await log.locator('[data-testid="turn-activity"] > button').last().getAttribute('aria-expanded'), 'true')
     emit({ type: 'delta', turn: firstId, text: '第一段草稿' })
     emit({ type: 'answer', turn: firstId, text: '第一段完整答复' })
     emit({ type: 'progress', turn: firstId, text: '步骤二' })
@@ -262,12 +265,12 @@ test(
     await wait('第一段完整答复')
     await wait('第二段完整答复')
     const segTurn = log.getByRole('article').filter({ hasText: '第一段完整答复' })
-    assert.notEqual(await segTurn.locator('details').first().getAttribute('open'), null)
+    assert.equal(await segTurn.locator('details').count(), 0)
     await segTurn.locator('.markdown p').first().evaluate((el) => { ;(el as any).__sameDomNode = true })
 
     emit({ type: 'end', turn: firstId, id: firstId, state: 'completed' })
     await p.getByRole('button', { name: '停止当前回合' }).waitFor({ state: 'hidden' })
-    assert.equal(await segTurn.locator('details').first().getAttribute('open'), null)
+    assert.equal(await segTurn.locator('[data-testid="turn-activity"] > button').first().getAttribute('aria-expanded'), 'false')
     const segText = await segTurn.locator('.markdown').innerText()
     assert.ok(segText.includes('第一段完整答复') && segText.includes('第二段完整答复'))
     assert.equal(await segTurn.locator('.markdown p').first().evaluate((el) => Boolean((el as any).__sameDomNode)), true)
@@ -284,7 +287,7 @@ test(
     const cumTurn = log.getByRole('article').filter({ hasText: '后半段新增内容' })
     const cumText = await cumTurn.locator('.markdown').innerText()
     assert.equal(cumText.split('前半段唯一内容').length - 1, 1, `Cumulative prefix duplicated: ${cumText}`)
-    assert.equal(await cumTurn.locator('details').first().getAttribute('open'), null)
+    assert.equal(await cumTurn.locator('[data-testid="turn-activity"] > button').first().getAttribute('aria-expanded'), 'false')
 
     await editor.fill('第三轮终点文本测试')
     await editor.press('Enter')
@@ -294,7 +297,7 @@ test(
     emit({ type: 'end', turn: thirdId, id: thirdId, state: 'completed', text: '最终总结文本' })
     await wait('最终总结文本')
     const endTextTurn = log.getByRole('article').filter({ hasText: '最终总结文本' })
-    assert.equal(await endTextTurn.locator('details').first().getAttribute('open'), null)
+    assert.equal(await endTextTurn.locator('[data-testid="turn-activity"] > button').first().getAttribute('aria-expanded'), 'false')
 
     // === Native question non-hardcoded option ID + authoritative pendingNativeRequests badge ===
     emit({
@@ -308,7 +311,7 @@ test(
     await p.locator('#sidebar').getByRole('button', { name: /收件箱\s*1/ }).waitFor()
     await p.getByPlaceholder('请输入回答').fill('staging')
     await click('确认提交')
-    await wait('原生请求已处理')
+    await p.getByPlaceholder('请输入回答').waitFor({ state: 'hidden' })
     assert.deepEqual(answered.at(-1), { request: 'custom-opt-req', choice: 'confirm_custom', value: { env: 'staging' } })
 
     emit({
@@ -320,7 +323,7 @@ test(
     })
     await wait('允许取消未填表单')
     await click('拒绝')
-    await wait('原生请求已处理')
+    await p.getByText('允许取消未填表单', { exact: true }).waitFor({ state: 'hidden' })
     assert.deepEqual(answered.at(-1), { request: 'reject-opt-req', choice: 'reject_once', value: undefined })
 
     // === Sequential file upload queue ===

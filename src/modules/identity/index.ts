@@ -1,11 +1,10 @@
 import type { Entry } from '../../contracts/api.ts'
-import { Fault, ensure, required, uid } from '../../contracts/errors.ts'
+import { Fault, ensure, required } from '../../contracts/errors.ts'
 import type { Usage as TurnUsage } from '../../contracts/native.ts'
 import { getAdapter } from '../../drivers/registry.ts'
 import type { Change, Hub } from '../../host/hub.ts'
 import type { Route } from '../../host/server.ts'
 import type { Store } from '../../store/store.ts'
-import { sanitizeGatewayUrl } from './gateway.ts'
 import {
   groups,
   keyOf,
@@ -13,57 +12,62 @@ import {
   provider,
   type Catalog,
   type LedgerAccount,
-  type ManagedAccount,
   type ProjectLoginScope,
   type QuotaEntry,
   type Registration,
   type Usage,
 } from './groups.ts'
-import { deleteAccountSecret, hasAccountSecret, maskSecretPreview, writeAccountSecret } from './secrets.ts'
+import {
+  getManagedAccount,
+  handleManagedAccountsRoute,
+  listManagedAccounts,
+  MANAGED_PREFERRED_PREFIX,
+  stripManagedPrefix,
+} from './managed.ts'
 
-export { discover, signInArgs } from './discover.ts'
+import { encryptLegacyAccountSecrets } from './secrets.ts'
+
+export { discover, signInArgs, signOutArgs } from './discover.ts'
 export { configureGateway, endpoint, sanitizeGatewayUrl } from './gateway.ts'
-export { deleteAccountSecret, hasAccountSecret, maskSecretPreview, writeAccountSecret } from './secrets.ts'
+export {
+  deleteAccountSecret,
+  encryptLegacyAccountSecrets,
+  hasAccountSecret,
+  isEncryptedSecretEnvelope,
+  maskSecretPreview,
+  readAccountSecret,
+  readAccountSecretSync,
+  writeAccountSecret,
+  writeAccountSecretSync,
+} from './secrets.ts'
 export { loginStatusOf } from './groups.ts'
-
-function listManagedAccounts(store: Store, hostDataDir?: string): ManagedAccount[] {
-  const rows = store
-    .stmt("SELECT data_json FROM accounts WHERE kind = 'managed' ORDER BY rowid")
-    .all() as Array<{ data_json: string }>
-  return rows.map((row) => {
-    const item = JSON.parse(row.data_json) as ManagedAccount
-    return {
-      ...item,
-      hasSecret: hostDataDir ? hasAccountSecret(hostDataDir, item.secretRef) : item.hasSecret,
-    }
-  })
-}
-
-function getManagedAccount(store: Store, id: string): ManagedAccount | undefined {
-  const row = store
-    .stmt("SELECT data_json FROM accounts WHERE id = ? AND kind = 'managed'")
-    .get(id) as { data_json: string } | undefined
-  return row ? (JSON.parse(row.data_json) as ManagedAccount) : undefined
-}
-
-function putManagedAccount(store: Store, acc: ManagedAccount): ManagedAccount {
-  store
-    .stmt(
-      `INSERT INTO accounts (id, kind, adapter, identity, name, nodes_json, updated, data_json)
-       VALUES (?, 'managed', ?, NULL, ?, NULL, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         adapter = excluded.adapter,
-         name = excluded.name,
-         updated = excluded.updated,
-         data_json = excluded.data_json`,
-    )
-    .run(acc.id, acc.adapter, acc.name, String(acc.updatedAt), JSON.stringify(acc))
-  return acc
-}
-
-function removeManagedAccount(store: Store, id: string): void {
-  store.stmt("DELETE FROM accounts WHERE id = ? AND kind = 'managed'").run(id)
-}
+export {
+  assertSafeProbeUrl,
+  defaultManagedApi,
+  deleteManagedAccountRefs,
+  getManagedAccount,
+  getManagedAccountDeleteImpact,
+  isManagedAccountId,
+  listManagedAccounts,
+  MANAGED_PREFERRED_PREFIX,
+  normalizeManagedApi,
+  normalizeManagedAuthMode,
+  putManagedAccount,
+  resolveManagedAuth,
+  sanitizeManagedProviderUrl,
+  stripManagedPrefix,
+  testManagedAccount,
+  validateManagedAccountBinding,
+  type ResolveManagedAuthInput,
+} from './managed.ts'
+export {
+  decryptWireAuth,
+  deriveWireKey,
+  encryptWireAuth,
+  generateWireKeyPair,
+  wireAuthAad,
+  type WireKeyPair,
+} from './wire-crypto.ts'
 
 function memberAllowedByList(allowlist: string[] | undefined, groupKey: string, nodeId: string, driverId: string): boolean {
   if (!allowlist?.length) return true
@@ -81,7 +85,11 @@ export function getProjectLoginScope(store: Store, projectId: string): ProjectLo
 export function setProjectLoginScope(
   store: Store,
   projectId: string,
-  input: { allowlist?: string[]; pinned?: { node: string; driver: string } | null },
+  input: {
+    allowlist?: string[]
+    pinned?: { node: string; driver: string } | null
+    managedAccountId?: string | null
+  },
 ): ProjectLoginScope {
   store.needProject(required(projectId, '项目'))
   const existing = getProjectLoginScope(store, projectId)
@@ -100,8 +108,18 @@ export function setProjectLoginScope(
     ensure(machine.drivers.some((d) => d.id === driver), '目标机器没有该工具', 404)
     pinned = { node, driver }
   }
+  let managedAccountId = existing?.managedAccountId
+  if (input.managedAccountId === null || input.managedAccountId === '') {
+    managedAccountId = undefined
+  } else if (input.managedAccountId !== undefined) {
+    const cleanId = stripManagedPrefix(required(input.managedAccountId, '托管账号编号'))
+    const acc = getManagedAccount(store, cleanId)
+    ensure(acc, '托管账号不存在', 404, 'MANAGED_ACCOUNT_NOT_FOUND')
+    managedAccountId = acc.id
+  }
   const next: ProjectLoginScope = {
     projectId,
+    ...(managedAccountId ? { managedAccountId } : {}),
     ...(allowlist?.length ? { allowlist } : {}),
     ...(pinned ? { pinned } : {}),
     updatedAt: Date.now(),
@@ -110,12 +128,41 @@ export function setProjectLoginScope(
   return next
 }
 
+function findNodeForManaged(
+  nodes: ReturnType<Hub['state']>['nodes'],
+  managed: { id: string; adapter: string; nodes?: string[] },
+  nodeFilter?: string,
+  driverFilter?: string,
+) {
+  for (const m of nodes) {
+    if (!m.online) continue
+    if (nodeFilter && m.id !== nodeFilter) continue
+    if (managed.nodes?.length && !managed.nodes.includes(m.id)) continue
+    const d = m.drivers.find(
+      (x) =>
+        x.available !== false &&
+        provider(x).toLowerCase() === managed.adapter.toLowerCase() &&
+        (!driverFilter || x.id === driverFilter),
+    )
+    if (d) return { node: m.id, driver: d.id, managedAccountId: managed.id }
+  }
+  return undefined
+}
+
 export function preferred(hub: Hub, node?: string, driver?: string, projectId?: string) {
   const nodes = hub.state().nodes
   const allGroups = groups(nodes)
   const scope = projectId ? getProjectLoginScope(hub.store, projectId) : undefined
 
-  // 1. Explicit per-project pinned machine+driver takes priority when online & allowed.
+  // 1. Explicit per-project managed account or pinned machine+driver takes priority.
+  if (scope?.managedAccountId) {
+    const managed = getManagedAccount(hub.store, scope.managedAccountId)
+    if (managed) {
+      const hit = findNodeForManaged(nodes, managed, node ?? scope.pinned?.node, driver ?? scope.pinned?.driver)
+      if (hit) return hit
+    }
+  }
+
   if (scope?.pinned) {
     const { node: pinNode, driver: pinDriver } = scope.pinned
     if ((!node || node === pinNode) && (!driver || driver === pinDriver)) {
@@ -130,8 +177,15 @@ export function preferred(hub: Hub, node?: string, driver?: string, projectId?: 
     }
   }
 
-  // 2. Central preferred registration (respecting project allowlist when set).
+  // 2. Central preferred registration or global managed default (respecting project allowlist when set).
   const key = hub.store.getMeta<string>('accounts', 'default')
+  if (key?.startsWith(MANAGED_PREFERRED_PREFIX)) {
+    const managed = getManagedAccount(hub.store, key)
+    if (managed) {
+      const hit = findNodeForManaged(nodes, managed, node, driver)
+      if (hit) return hit
+    }
+  }
   const profile = key ? hub.store.getAccountRegistration<Registration>(key) : undefined
   if (profile) {
     const match = allGroups.find((g) => g.key === key)
@@ -418,70 +472,6 @@ async function handleQuotaRefresh(hub: Hub, store: Store, body: any) {
   return { refreshed, failed, items: buildQuotaView(hub, targetNode) }
 }
 
-async function handleManagedAccounts(hub: Hub, store: Store, data: string, method: string, url: URL, body: any) {
-  if (method === 'GET') {
-    return { items: listManagedAccounts(store, data) }
-  }
-  if (method === 'DELETE' || (method === 'POST' && body?.remove === true)) {
-    const id = required(url.searchParams.get('id') ?? body?.id, '托管账号编号')
-    const existing = getManagedAccount(store, id)
-    ensure(existing, '托管账号不存在', 404)
-    await deleteAccountSecret(data, existing.secretRef)
-    store.write(() => removeManagedAccount(store, id))
-    hub.changed()
-    return { ok: true, id }
-  }
-  ensure(method === 'POST', '请求方法不支持', 405)
-  const existing = body.id ? getManagedAccount(store, required(body.id)) : undefined
-  const id = existing?.id ?? `ma_${uid()}`
-  const secretRef = existing?.secretRef ?? `acct_${uid()}`
-  const adapter = required(body.adapter ?? existing?.adapter, '适配器', 64).trim()
-  const name = required(body.name ?? existing?.name, '账号名称', 120).trim()
-  const providerUrl =
-    body.providerUrl !== undefined
-      ? body.providerUrl
-        ? sanitizeGatewayUrl(required(body.providerUrl, '接口地址', 2048))
-        : undefined
-      : existing?.providerUrl
-  const models =
-    body.models !== undefined
-      ? (ensure(Array.isArray(body.models) && body.models.every((m: unknown) => typeof m === 'string'), '模型列表无效'),
-        body.models.map((m: string) => m.trim()).filter(Boolean))
-      : existing?.models
-  const rawSecret = typeof body.apiKey === 'string' ? body.apiKey : typeof body.secret === 'string' ? body.secret : undefined
-  ensure(existing || (rawSecret && rawSecret.trim().length > 0), '请提供 API Key')
-
-  let preview = existing?.preview
-  let wroteNew = false
-  if (rawSecret && rawSecret.trim()) {
-    await writeAccountSecret(data, secretRef, rawSecret)
-    preview = maskSecretPreview(rawSecret)
-    wroteNew = !existing
-  }
-
-  const now = Date.now()
-  const record: ManagedAccount = {
-    id,
-    name,
-    adapter,
-    ...(providerUrl ? { providerUrl } : {}),
-    ...(models?.length ? { models } : {}),
-    secretRef,
-    hasSecret: hasAccountSecret(data, secretRef),
-    ...(preview ? { preview } : {}),
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  }
-  try {
-    store.write(() => putManagedAccount(store, record))
-  } catch (err) {
-    if (wroteNew) await deleteAccountSecret(data, secretRef).catch(() => {})
-    throw err
-  }
-  hub.changed()
-  return record
-}
-
 export const route: Route = ({ method, url, body, store, hub, data }) => {
   const path = url.pathname
 
@@ -515,14 +505,15 @@ export const route: Route = ({ method, url, body, store, hub, data }) => {
       setProjectLoginScope(store, required(body.project, '项目'), {
         allowlist: body.allowlist,
         pinned: body.pinned,
+        managedAccountId: body.managedAccountId,
       }),
     )
     hub.changed()
     return updated
   }
 
-  if (path === '/api/accounts/managed') {
-    return handleManagedAccounts(hub, store, data, method, url, body)
+  if (path === '/api/accounts/managed' || path === '/api/accounts/managed/test') {
+    return handleManagedAccountsRoute(hub, store, data, method, url, body)
   }
 
   if (path !== '/api/accounts') return
@@ -590,6 +581,7 @@ function collect(hub: Hub, entry: Entry): void {
 }
 
 export function attach(hub: Hub): () => void {
+  if (hub.dataDir) encryptLegacyAccountSecrets(hub.dataDir)
   const { store } = hub
   let last = store.getMeta<number>('accounts', 'seq') ?? 0
   const watch = (change: Change) => {

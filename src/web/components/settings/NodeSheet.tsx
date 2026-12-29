@@ -1,17 +1,21 @@
 import {
-  ArrowUp, ChevronRight, FileText, Folder, FolderGit2, FolderOpen, FolderPlus, Pencil, RefreshCw,
-  Shield, ShieldAlert, ShieldCheck, ShieldOff, Terminal,
+  AlertTriangle, ArrowUp, ChevronRight, FileText, Folder, FolderGit2, FolderOpen, FolderPlus,
+  Loader2, LogOut, Pencil, Plus, RefreshCw, Shield, ShieldAlert, ShieldCheck, ShieldOff, Terminal,
+  Trash2,
 } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import type { Driver, Machine } from '../../../contracts/api.ts'
+import type { Driver, Machine, Project } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
-import { sessionStore } from '../../lib/store.ts'
+import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
   Button, Dialog, LoadingState, Lozenge, RadioCardGroup, SettingRow, SettingsGroup, Sheet,
-  StatusDot, cn, toast, type RadioCardOption,
+  StatusDot, Tooltip, cn, toast, type RadioCardOption,
 } from '../ui/index.ts'
-import { DriverAuthControl, Field, INPUT_CLS, SignInDialog, bytes, loginStateText } from './shared.tsx'
+import {
+  DriverAuthControl, Field, INPUT_CLS, SignInDialog, bytes, loginStateText, useConfirm,
+  type ConfirmSpec,
+} from './shared.tsx'
 
 export type NodeAccessMode = 'default_paired' | 'restricted' | 'none'
 export type PairedNodeUser = {
@@ -37,6 +41,12 @@ type Directory = {
 
 const basePlat = (p?: string) => (p || '').trim().toLowerCase().split(/\s+/)[0] || ''
 
+const normPath = (p: string | undefined, isWin: boolean) => {
+  if (!p) return ''
+  const trimmed = p.replace(/[\\/]+$/, '') || p
+  return isWin ? trimmed.replaceAll('/', '\\').toLowerCase() : trimmed
+}
+
 export function accessMatched(n: Machine, row?: NodeAccessRow): boolean {
   if (!row?.paired) return true
   if (typeof row.matched === 'boolean') return row.matched
@@ -48,6 +58,40 @@ export function accessMatched(n: Machine, row?: NodeAccessRow): boolean {
   return p2 === 'win32'
     ? u1.slice(u1.lastIndexOf('\\') + 1).toLowerCase() === u2.slice(u2.lastIndexOf('\\') + 1).toLowerCase()
     : u1 === u2
+}
+
+export function buildRemoveOfflineNodeConfirm(
+  node: Machine,
+  projects: ReadonlyArray<Project>,
+  tr: (k: any, ...a: Array<string | number>) => string,
+  onRemoved: () => Promise<void> | void,
+): ConfirmSpec {
+  const refProjects = projects.filter((p) => p.node === node.id || p.machines?.includes(node.id))
+  const desc =
+    refProjects.length > 0
+      ? tr(
+          '机器「{0}」当前被 {1} 个项目引用（{2}）。移除后将自动解绑这些项目的默认机器与白名单配置，历史对话保留只读。确认移除？',
+          node.name,
+          refProjects.length,
+          refProjects
+            .slice(0, 4)
+            .map((p) => p.name)
+            .join('、') + (refProjects.length > 4 ? '…' : ''),
+        )
+      : tr('确认从控制台移除离线机器「{0}」？如需再次接入，请使用「接入新机器」重新配对。', node.name)
+
+  return {
+    title: tr('移除离线机器'),
+    desc,
+    label: tr('移除离线机器'),
+    danger: true,
+    run: async () => {
+      await api('/api/machines/remove', { id: node.id, forceUnbind: true })
+      await sessionStore.refresh()
+      await onRemoved()
+      toast({ title: tr('已移除离线机器「{0}」', node.name), tone: 'success' })
+    },
+  }
 }
 
 function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string }> {
@@ -85,6 +129,9 @@ export function NodeSheet({
   onUpdated: () => void
 }) {
   const { tr, fmtDate } = useLocale()
+  const state = useStateSnapshot()
+  const { ask, dialog: confirmDialog } = useConfirm()
+
   const [saving, setSaving] = useState(false)
   const [probing, setProbing] = useState(false)
   const [sheetErr, setSheetErr] = useState<string | null>(null)
@@ -98,12 +145,21 @@ export function NodeSheet({
   const [folderBusy, setFolderBusy] = useState(false)
   const [folderErr, setFolderErr] = useState<string | null>(null)
 
+  const [newFolderPath, setNewFolderPath] = useState('')
+  const [addingFolder, setAddingFolder] = useState(false)
+  const [folderMutBusy, setFolderMutBusy] = useState(false)
+  const [folderOpErr, setFolderOpErr] = useState<string | null>(null)
+
   useEffect(() => {
     setBrowsePath(null)
     setDirData(null)
     setDirErr(null)
     setSheetErr(null)
+    setNewFolderPath('')
+    setFolderOpErr(null)
   }, [node?.id])
+
+  const isWinNode = basePlat(node?.platform) === 'win32'
 
   const loadDir = async (n: Machine, path: string) => {
     setBrowsePath(path)
@@ -149,6 +205,82 @@ export function NodeSheet({
     }
   }
 
+  const addWorkingFolder = async () => {
+    if (!node) return
+    const target = newFolderPath.trim()
+    if (!target) return
+    setAddingFolder(true)
+    setFolderOpErr(null)
+    try {
+      await api('/api/machines/folders', { node: node.id, action: 'add', path: target })
+      setNewFolderPath('')
+      await sessionStore.refresh()
+      onUpdated()
+      toast({ title: tr('已添加工作目录'), tone: 'success' })
+    } catch (e) {
+      setFolderOpErr((e as Error).message)
+    } finally {
+      setAddingFolder(false)
+    }
+  }
+
+  const confirmRemoveFolder = (fp: string, refs: Project[]) => {
+    if (!node) return
+    setFolderOpErr(null)
+    ask({
+      title: tr('移除工作目录'),
+      desc:
+        refs.length > 0
+          ? tr(
+              '项目「{0}」当前使用此目录作为默认工作目录。移除后仅从节点配置解除登记（不会删除磁盘文件），相关项目需重新选择目录。确认移除？',
+              refs.map((p) => p.name).join('、'),
+            )
+          : tr('确认从节点配置移除工作目录「{0}」？此操作不会删除磁盘上的任何文件。', fp),
+      label: tr('移除目录'),
+      danger: true,
+      run: async () => {
+        setFolderMutBusy(true)
+        try {
+          await api('/api/machines/folders', {
+            node: node.id,
+            action: 'remove',
+            path: fp,
+            ...(refs.length > 0 ? { force: true } : {}),
+          })
+          if (browsePath && normPath(browsePath, isWinNode).startsWith(normPath(fp, isWinNode))) {
+            setBrowsePath(null)
+            setDirData(null)
+          }
+          await sessionStore.refresh()
+          onUpdated()
+          toast({ title: tr('已移除工作目录'), tone: 'success' })
+        } finally {
+          setFolderMutBusy(false)
+        }
+      },
+    })
+  }
+
+  const confirmSignOut = (n: Machine, d: Driver) => {
+    ask({
+      title: tr('退出原生 CLI 登录'),
+      desc: tr(
+        '确认退出机器「{0}」上的 {1}（{2}）原生登录？正在运行或排队的对话可能中断。',
+        n.name,
+        d.label,
+        d.account || d.id,
+      ),
+      label: tr('退出登录'),
+      danger: true,
+      run: async () => {
+        await api('/api/sign-out', { node: n.id, driver: d.id })
+        await sessionStore.refresh()
+        onUpdated()
+        toast({ title: tr('已退出登录'), tone: 'success' })
+      },
+    })
+  }
+
   const submitFolder = async () => {
     if (!node || !prompt) return
     const cleaned = folderName.trim()
@@ -183,21 +315,9 @@ export function NodeSheet({
 
   const accessOptions = useMemo<RadioCardOption<NodeAccessMode>[]>(
     () => [
-      {
-        value: 'default_paired',
-        label: tr('默认配对'),
-        icon: <Shield className="h-4 w-4" />,
-      },
-      {
-        value: 'restricted',
-        label: tr('仅项目显式授权'),
-        icon: <ShieldAlert className="h-4 w-4" />,
-      },
-      {
-        value: 'none',
-        label: tr('禁用跨机操作'),
-        icon: <ShieldOff className="h-4 w-4" />,
-      },
+      { value: 'default_paired', label: tr('默认配对'), icon: <Shield className="h-4 w-4" /> },
+      { value: 'restricted', label: tr('仅项目显式授权'), icon: <ShieldAlert className="h-4 w-4" /> },
+      { value: 'none', label: tr('禁用跨机操作'), icon: <ShieldOff className="h-4 w-4" /> },
     ],
     [tr],
   )
@@ -290,6 +410,18 @@ export function NodeSheet({
                       driver={d}
                       onSignIn={(n, drv) => setSignInTarget({ node: n, driver: drv })}
                     />
+                    {d.canSignOut === true && d.login === true && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!node.online}
+                        className="hover:text-status-danger-fg"
+                        onClick={() => confirmSignOut(node, d)}
+                      >
+                        <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{tr('退出登录')}</span>
+                      </Button>
+                    )}
                   </SettingRow>
                 ))
               )}
@@ -301,18 +433,93 @@ export function NodeSheet({
                   {tr('这台机器没有登记工作目录。')}
                 </div>
               ) : (
-                node.folders.map((fp) => (
-                  <SettingRow
-                    key={fp}
-                    label={<code translate="no" className="font-code text-caption text-content break-all">{fp}</code>}
-                  >
-                    <Button size="sm" disabled={!node.online} onClick={() => void loadDir(node, fp)}>
-                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{tr('浏览')}</span>
-                    </Button>
-                  </SettingRow>
-                ))
+                node.folders.map((fp) => {
+                  const fpNorm = normPath(fp, isWinNode)
+                  const refs = state.projects.filter(
+                    (p) => !p.archived && p.node === node.id && normPath(p.cwd, isWinNode) === fpNorm,
+                  )
+                  const isLastFolder = node.folders.length <= 1
+                  const removeDisabled = !node.online || folderMutBusy || isLastFolder
+                  const removeTip = !node.online
+                    ? tr('执行机上线后可管理工作目录')
+                    : isLastFolder
+                      ? tr('至少保留一个工作目录')
+                      : tr('移除目录')
+
+                  return (
+                    <SettingRow
+                      key={fp}
+                      label={<code translate="no" className="font-code text-caption text-content break-all">{fp}</code>}
+                      badge={refs.length > 0 ? <Lozenge tone="neutral">{tr('{0} 个项目使用', refs.length)}</Lozenge> : undefined}
+                    >
+                      <Button size="sm" disabled={!node.online} onClick={() => void loadDir(node, fp)}>
+                        <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{tr('浏览')}</span>
+                      </Button>
+                      <Tooltip content={removeTip}>
+                        <span className="inline-flex">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={tr('移除目录')}
+                            disabled={removeDisabled}
+                            className="text-content-secondary hover:text-status-danger-fg"
+                            onClick={() => confirmRemoveFolder(fp, refs)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        </span>
+                      </Tooltip>
+                    </SettingRow>
+                  )
+                })
               )}
+
+              <div className="bg-rail/40 px-4 py-3">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void addWorkingFolder()
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    value={newFolderPath}
+                    spellCheck={false}
+                    disabled={!node.online || addingFolder}
+                    aria-label={tr('添加工作目录路径')}
+                    placeholder={isWinNode ? 'D:\\code\\workspace' : '/home/user/workspace'}
+                    onChange={(e) => {
+                      setNewFolderPath(e.target.value)
+                      if (folderOpErr) setFolderOpErr(null)
+                    }}
+                    className={cn(INPUT_CLS, 'min-w-0 flex-1 font-code text-caption')}
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="primary"
+                    disabled={!node.online || addingFolder || !newFolderPath.trim()}
+                  >
+                    {addingFolder ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{tr('添加目录')}</span>
+                  </Button>
+                </form>
+                {folderOpErr && (
+                  <p role="alert" className="mt-1.5 mb-0 text-caption text-status-danger-fg">
+                    {folderOpErr}
+                  </p>
+                )}
+                {!node.online && (
+                  <p className="mt-1.5 mb-0 text-caption text-content-tertiary">
+                    {tr('执行机上线后可添加或移除工作目录（需实时校验路径存在）。')}
+                  </p>
+                )}
+              </div>
             </SettingsGroup>
 
             {browsePath && (
@@ -419,6 +626,31 @@ export function NodeSheet({
                 </div>
               </section>
             )}
+
+            {!node.online && (
+              <SettingsGroup tone="danger" icon={<AlertTriangle className="h-4 w-4" />} title={tr('危险操作')}>
+                <SettingRow
+                  label={tr('移除离线机器')}
+                  description={tr('从控制台移除此离线机器记录，并自动解除项目中的机器绑定。历史对话记录与磁盘文件不受影响。')}
+                >
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() =>
+                      ask(
+                        buildRemoveOfflineNodeConfirm(node, state.projects, tr, () => {
+                          onUpdated()
+                          onClose()
+                        }),
+                      )
+                    }
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{tr('移除离线机器')}</span>
+                  </Button>
+                </SettingRow>
+              </SettingsGroup>
+            )}
           </div>
         )}
       </Sheet>
@@ -453,6 +685,8 @@ export function NodeSheet({
           />
         </Field>
       </Dialog>
+
+      {confirmDialog}
     </>
   )
 }

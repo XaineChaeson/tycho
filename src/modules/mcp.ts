@@ -8,12 +8,17 @@ import * as skills from './skills/index.ts'
 import type { Vault } from './wiki/git.ts'
 import * as wiki from './wiki/index.ts'
 import {
-  changeWork,
-  effective,
-  handoffToTycho as workHandoffToTycho,
+  listContactableProjects,
   listMail as workListMail,
   replyMail as workReplyMail,
   sendMail as workSendMail,
+  wakeMailMessage,
+  type MailMessage,
+} from './mail.ts'
+import {
+  changeWork,
+  effective,
+  handoffToTycho as workHandoffToTycho,
   type Work,
 } from './work.ts'
 
@@ -248,10 +253,28 @@ const coreToolProvider: ToolProvider = {
         ),
         def('checkpoint_workspace', '为当前话题工作区保存检查点快照以便离线恢复或跨机移交。', { ...p, files: { type: 'array', items: str } }, [], 'handoff'),
         def('copy_workspace', '将已确认工作区快照复制到项目内另一台已登记机器。', { ...p, node: str, driver: str, cwd: str, id: str, files: { type: 'array', items: str } }, ['node', 'driver', 'cwd'], 'handoff'),
-        def('list_contacts', '列出允许联系的项目。', { ...p }, [], 'mail'),
+        def(
+          'list_contacts',
+          '列出当前项目可联系的项目（自动包含主项目、子项目 Lead、同父兄弟 Lead 以及显式授权的跨项目联系对象），并标注关系 relation。',
+          { ...p },
+          [],
+          'mail',
+        ),
         def('list_mail', '列出收到的协作信息。', { ...p }, [], 'mail'),
-        def('send_mail', '向授权的协作项目寄送工作信息，不会自动执行。', { ...p, target: str, text: str }, ['target', 'text'], 'mail'),
-        def('reply_message', '凭原投递编号 delivery_id 和校验章 seal 向原发信项目回信。', { ...p, delivery_id: str, text: str, seal: str }, ['delivery_id', 'text'], 'mail'),
+        def(
+          'send_mail',
+          '向可联系的协作项目寄送工作信息（主项目、子项目 Lead、同父兄弟 Lead 自动互信；跨项目需白名单）。target 支持项目 ID 或无歧义项目名。默认仅异步入箱不启动模型；传 wake: true 可在对方在线且非 Turbo 模式下主动唤醒处理（带跳数与频控防循环保护）。',
+          { ...p, target: str, text: str, wake: { type: 'boolean' } },
+          ['target', 'text'],
+          'mail',
+        ),
+        def(
+          'reply_message',
+          '凭原投递编号 delivery_id 和校验章 seal 向原发信项目回信。默认仅异步入箱；传 wake: true 可在非 Turbo 模式下主动唤醒原发信项目处理回信（带防循环保护）。',
+          { ...p, delivery_id: str, text: str, seal: str, wake: { type: 'boolean' } },
+          ['delivery_id', 'text'],
+          'mail',
+        ),
       )
     }
     return list
@@ -355,27 +378,48 @@ const coreToolProvider: ToolProvider = {
       throw new Fault('当前未挂载工作区跨机复制处理器', 501)
     }
     if (name === 'list_contacts') {
-      return store
-        .listProjects()
-        .filter((x) => !x.archived && project.contacts?.includes(x.id))
-        .map(({ id, name: n }) => ({ id, name: n }))
+      return listContactableProjects(store, project).map(({ project: x, relation }) => ({
+        id: x.id,
+        name: x.name,
+        relation,
+        ...(x.note ? { note: x.note } : {}),
+        ...(x.parent ? { parent: x.parent } : {}),
+        ...(x.node ? { node: x.node } : {}),
+        ...(x.driver ? { driver: x.driver } : {}),
+      }))
     }
     if (name === 'list_mail') {
       return workListMail(store, project.id).map((m) => ({ ...m, delivery_id: m.deliveryId }))
     }
     if (name === 'send_mail') {
-      const sent = workSendMail(hub, project.id, required(args.target), required(args.text, '内容', 8192))
+      const sent = workSendMail(hub, project.id, required(args.target), required(args.text, '内容', 8192), {
+        wake: args.wake === true,
+        fromTopic: scope.topic?.id,
+      })
       return { ...sent, delivery_id: sent.deliveryId }
     }
     if (name === 'reply_message') {
-      if (callbacks.replyMail) return callbacks.replyMail(ctx, project, args)
+      if (callbacks.replyMail) {
+        const result = await callbacks.replyMail(ctx, project, args)
+        if (
+          args.wake === true &&
+          result &&
+          typeof result === 'object' &&
+          !('woken' in result) &&
+          typeof (result as Partial<MailMessage>).to === 'string' &&
+          typeof (result as Partial<MailMessage>).deliveryId === 'string'
+        ) {
+          return wakeMailMessage(hub, project, result as MailMessage, scope.topic?.id)
+        }
+        return result
+      }
       const deliveryId = required(args.delivery_id, '原投递编号')
       const replied = workReplyMail(
         hub,
         deliveryId,
         required(args.text, '回信内容', 8192),
         required(args.seal, '投递印章'),
-        { fromProject: project.id },
+        { fromProject: project.id, wake: args.wake === true, fromTopic: scope.topic?.id },
       )
       return { ...replied, delivery_id: replied.deliveryId, in_reply_to: replied.replyTo ?? deliveryId }
     }

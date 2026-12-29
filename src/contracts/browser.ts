@@ -146,6 +146,112 @@ export interface DriverUpdatePlan {
 
 export type ProbeStatus = 'ok' | 'provisional' | 'failed'
 
+export type ManagedApiProtocol =
+  | 'openai-responses'
+  | 'openai-completions'
+  | 'anthropic-messages'
+  | 'gemini'
+  | 'agy-gateway'
+  | 'deepseek-official'
+
+export type ManagedAuthMode = 'api-key' | 'bearer'
+
+export type ManagedAccount = {
+  id: string
+  name: string
+  adapter: string
+  api?: ManagedApiProtocol
+  authMode?: ManagedAuthMode
+  providerUrl?: string
+  models?: string[]
+  nodes?: string[]
+  secretRef: string
+  hasSecret: boolean
+  preview?: string
+  lastTestedAt?: number
+  lastTestOk?: boolean
+  lastTestError?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export type ManagedAccountTestRequest = {
+  id?: string
+  adapter?: string
+  providerUrl?: string
+  api?: ManagedApiProtocol
+  authMode?: ManagedAuthMode
+  apiKey?: string
+  secret?: string
+  allowLan?: boolean
+}
+
+export type ManagedAccountTestResult = {
+  ok: boolean
+  httpStatus: number
+  status: number
+  latencyMs: number
+  models: string[]
+  detectedModels?: string[]
+  message: string
+  error?: string
+}
+
+export type JoinAdmissionSummary = {
+  id: string
+  kind: string
+  code?: string
+  name?: string
+  nodeId?: string
+  platform?: string
+  createdAt?: number
+  expiresAt?: number
+  status?: string
+}
+
+export type JoinInfo = {
+  publicUrl: string
+  hostVersion: string
+  commands: {
+    windows: string
+    powershell: string
+    unix: string
+  }
+  pendingAdmissions: JoinAdmissionSummary[]
+}
+
+export type FolderOpRequest = {
+  node: string
+  action: 'add' | 'remove'
+  path: string
+  force?: boolean
+}
+
+export type FolderOpResult = {
+  ok: true
+  folders: string[]
+  path?: string
+  changed: boolean
+}
+
+export type ImTestRequest = {
+  binding?: string
+  channel?: 'wecom' | 'weixin'
+  message?: string
+}
+
+export type ImTestResult = {
+  ok: true
+  channel: 'wecom' | 'weixin'
+  binding?: string
+  state: 'sent' | 'unconfirmed'
+  notifyDisabled?: boolean
+  latencyMs: number
+  at: number
+  deliveredAt?: number
+  detail?: string
+}
+
 export type DiscoverResult = {
   available: boolean
   version?: string
@@ -158,6 +264,7 @@ export type DiscoverResult = {
   controls?: Control[]
   commands?: NativeCommand[]
   canSignIn?: boolean
+  canSignOut?: boolean
   updatePlan?: DriverUpdatePlan
   probeStatus?: ProbeStatus
   probeError?: string
@@ -196,6 +303,8 @@ export type TopicMutation = {
   thread?: string | null
   from?: string
   settings?: Record<string, string>
+  confirmTurbo?: boolean
+  managedAccountId?: string | null
   archived?: boolean
 }
 

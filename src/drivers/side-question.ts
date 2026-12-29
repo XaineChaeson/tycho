@@ -1,26 +1,30 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import type { SideQuestionMode, SideQuestionQuote, SideQuestionResult, SideQuestionTurn } from '../contracts/browser.ts'
 import { Fault, ensure, required } from '../contracts/errors.ts'
-import type { InstalledDriver, Option, Usage } from '../contracts/native.ts'
+import type { InstalledDriver, ManagedAuthRuntime, Option, Usage } from '../contracts/native.ts'
 import type { SideQuestionNodeError, SideQuestionNodePayload } from '../contracts/protocol.ts'
 import { provider } from '../modules/identity/groups.ts'
 import type { NodeConfig } from '../node/node.ts'
 import { inside } from '../util/path.ts'
 import { cliPrefix, normalizeAcpUsage, parseConfigOptions, probeCli } from './acp.ts'
-import { AGY_TURBO_FLAG, normalizeAgyUsage } from './agy.ts'
+import { AGY_TURBO_FLAG, buildAgyManagedLaunch, normalizeAgyUsage } from './agy.ts'
+import { buildClaudeManagedEnv } from './claude-probe.ts'
 import { normalizeClaudeUsage } from './claude.ts'
 import { connect as connectCodex, Rejected } from './codex-rpc.ts'
 import { normalizeCodexUsage } from './codex.ts'
-import { dshCommand } from './dsh.ts'
-import { pipe, resolveSpawn, type Row } from './stdio.ts'
+import { buildDshManagedEnv, createTempDshManagedPatch } from './dsh-headless.ts'
+import { copyMinimalDshConfig, dshCommand } from './dsh.ts'
+import { pipe, resolveSpawn, scrubSecrets, type Row } from './stdio.ts'
+
+export { copyMinimalDshConfig }
 
 export const SIDE_QUESTION_INSTRUCTIONS =
   'You are answering an ephemeral, strictly read-only side question (/btw) about the ongoing conversation. ' +
@@ -30,14 +34,13 @@ export const SIDE_QUESTION_INSTRUCTIONS =
 const MAX_CONCURRENT = 3
 const DEFAULT_TIMEOUT_MS = 90_000
 const CLAUDE_HELP_CACHE_TTL_MS = 300_000
-const MAX_DSH_CONFIG_FILE_BYTES = 1024 * 1024
 const DSH_APPROVAL_EVENTS = new Set(['approval_request', 'permission_request', 'request_permission', 'user_approval', 'question'])
 const DSH_APPROVAL_REASONS = new Set(['approval_required', 'permission_denied', 'approval_denied'])
 
 export type SideQuestionRunParams = {
   driver: InstalledDriver; cwd: string; question: string; threadId?: string
   quote?: SideQuestionQuote; history?: SideQuestionTurn[]; excerpt?: SideQuestionTurn[]; excerptTruncated?: boolean
-  model?: string; effort?: string
+  model?: string; effort?: string; auth?: ManagedAuthRuntime
 }
 
 type ClaudeHelpCaps = {
@@ -78,36 +81,6 @@ export function buildSideQuestionPrompt(opts: {
   if (opts.history?.length) sections.push(`<prior_side_questions>\n${formatTurns(opts.history)}\n</prior_side_questions>`)
   sections.push(`<question>\n${opts.question}\n</question>`)
   return sections.join('\n\n')
-}
-
-export function copyMinimalDshConfig(realHome: string, tempHome: string): boolean {
-  let copied = false
-  const copyFileSafe = (src: string, dst: string) => {
-    try {
-      const st = lstatSync(src)
-      if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_DSH_CONFIG_FILE_BYTES) return
-      mkdirSync(dirname(dst), { recursive: true })
-      copyFileSync(src, dst)
-      copied = true
-    } catch { /* ignore */ }
-  }
-  for (const name of ['.credentials.yaml', 'config.yaml', 'config.yml']) copyFileSafe(join(realHome, name), join(tempHome, name))
-  const copyProfiles = (srcDir: string, dstDir: string, depth: number) => {
-    if (depth > 3) return
-    try {
-      const st = lstatSync(srcDir)
-      if (!st.isDirectory() || st.isSymbolicLink()) return
-      for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-        if (entry.isSymbolicLink() || entry.name === 'sessions' || entry.name === 'storages') continue
-        const s = join(srcDir, entry.name)
-        const d = join(dstDir, entry.name)
-        if (entry.isDirectory()) copyProfiles(s, d, depth + 1)
-        else if (entry.isFile() && /\.(?:ya?ml|json)$/i.test(entry.name)) copyFileSafe(s, d)
-      }
-    } catch { /* ignore */ }
-  }
-  copyProfiles(join(realHome, 'profiles'), join(tempHome, 'profiles'), 0)
-  return copied
 }
 
 function makeResult(opts: {
@@ -220,7 +193,7 @@ async function runCodexSideQuestion(params: SideQuestionRunParams, signal: Abort
 
   try {
     client = await connectCodex(
-      { command: driver.command, args: driver.args, env: driver.env, cwd, signal },
+      { command: driver.command, args: driver.args, env: driver.env, auth: params.auth, cwd, signal },
       (method, p, id) => {
         if (id != null) {
           if (p.threadId && sid && p.threadId !== sid) client!.write({ id, error: { code: -32602, message: 'Different thread' } })
@@ -372,8 +345,12 @@ async function invokeClaudeOnce(
   const onAbort = () => { const err = isAbortError(signal); initWait.reject(err); resultWait.reject(err) }
   signal.addEventListener('abort', onAbort, { once: true })
 
+  const redact = params.auth ? [params.auth.secret] : undefined
   try {
-    child = pipe({ command: driver.command, env: runtimeEnvOf(driver), cwd, signal }, args, (e) => {
+    child = pipe(
+      { command: driver.command, env: buildClaudeManagedEnv(driver.env, params.auth), redactSecrets: redact, cwd, signal },
+      args,
+      (e) => {
         if (typeof e.session_id === 'string' && e.session_id) observedSessionId = e.session_id
         if (e.type === 'control_response' && e.response?.request_id === initId) {
           if (e.response.subtype === 'success') initWait.resolve(e.response.response ?? {})
@@ -427,7 +404,7 @@ async function invokeClaudeOnce(
     const resText = typeof result.result === 'string' ? result.result : ''
     if (result.is_error || result.subtype !== 'success') {
       const errMsg = Array.isArray(result.errors) && result.errors.length ? result.errors.join('\n') : resText || assembled
-      throw new Fault(errMsg || 'Claude 侧边追问失败', 502, 'SIDE_QUESTION_FAILED')
+      throw new Fault(scrubSecrets(errMsg || 'Claude 侧边追问失败', redact), 502, 'SIDE_QUESTION_FAILED')
     }
     const answer = (!assembled
       ? resText
@@ -472,9 +449,9 @@ async function runClaudeSideQuestion(params: SideQuestionRunParams, signal: Abor
   })
 }
 
-function isAgyEnvOrGatewayAuth(driver: InstalledDriver): boolean {
-  if (driver.gateway) return true
-  const keys = ['GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTIGRAVITY_API_KEY'] as const
+function isAgyEnvOrGatewayAuth(driver: InstalledDriver, auth?: ManagedAuthRuntime): boolean {
+  if (auth || driver.gateway) return true
+  const keys = ['GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTIGRAVITY_API_KEY', 'AGY_ACP_ENABLE_GATEWAY_AUTH'] as const
   if (driver.env) return keys.some((k) => Boolean(driver.env![k]?.trim()))
   if (driver.identity) return false
   return keys.some((k) => Boolean(process.env[k]?.trim()))
@@ -509,6 +486,8 @@ function extractAcpFields(session: Row): Map<string, AcpFieldEntry> {
 async function runAcpSideSession(opts: {
   params: SideQuestionRunParams
   acpArgs: string[]
+  envOverride?: NodeJS.ProcessEnv
+  authenticateMethodId?: string
   useFork: boolean
   forbidSessionNew: boolean
   normalizeUsage: (raw: unknown, fallbackDurationMs?: number) => Usage | undefined
@@ -516,8 +495,9 @@ async function runAcpSideSession(opts: {
   signal: AbortSignal
 }): Promise<SideQuestionResult> {
   const startedAt = Date.now()
-  const { params, acpArgs, useFork, forbidSessionNew, normalizeUsage, onForkedCleanup, signal } = opts
+  const { params, acpArgs, envOverride, authenticateMethodId, useFork, forbidSessionNew, normalizeUsage, onForkedCleanup, signal } = opts
   const { driver, cwd, threadId, question, quote, history, excerpt, excerptTruncated, model, effort } = params
+  const redact = params.auth ? [params.auth.secret] : undefined
   if (acpArgs.includes(AGY_TURBO_FLAG)) throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
 
   const pending = new Map<number, { resolve: (r: Row) => void; reject: (e: Error) => void }>()
@@ -538,12 +518,12 @@ async function runAcpSideSession(opts: {
   }
 
   try {
-    child = pipe({ command: driver.command, env: runtimeEnvOf(driver), cwd, signal }, acpArgs, (msg) => {
+    child = pipe({ command: driver.command, env: envOverride ?? runtimeEnvOf(driver), redactSecrets: redact, cwd, signal }, acpArgs, (msg) => {
         if (!msg.method && msg.id != null) {
           const req = pending.get(msg.id)
           if (!req) return
           pending.delete(msg.id)
-          if (msg.error) req.reject(new Fault(String(msg.error.message ?? msg.error.code), 502, 'ACP_RPC_ERROR'))
+          if (msg.error) req.reject(new Fault(scrubSecrets(String(msg.error.message ?? msg.error.code), redact), 502, 'ACP_RPC_ERROR'))
           else req.resolve(msg.result ?? {})
         } else if (msg.id != null) {
           child?.write(
@@ -563,6 +543,7 @@ async function runAcpSideSession(opts: {
 
     const init = await rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'tycho', version: '3' }, clientCapabilities: {} })
     const caps = (init.agentCapabilities ?? {}) as Row
+    if (authenticateMethodId) await rpc('authenticate', { methodId: authenticateMethodId })
     const supportsFork = Boolean(caps.sessionCapabilities?.fork || caps.session_capabilities?.fork)
 
     let mode: SideQuestionMode, session: Row
@@ -627,20 +608,28 @@ async function runAcpSideSession(opts: {
 }
 
 async function runAgySideQuestion(params: SideQuestionRunParams, signal: AbortSignal): Promise<SideQuestionResult> {
-  const { driver, cwd, threadId } = params
+  const { driver, cwd, threadId, auth } = params
   if (driver.args?.includes(AGY_TURBO_FLAG)) throw new Fault('只读侧边追问禁止使用跳过权限参数', 403, 'FORBIDDEN_DRIVER_ARGS')
   const prefix = cliPrefix(driver.args)
 
-  if (isAgyEnvOrGatewayAuth(driver)) {
-    return withTempDir('tycho-agy-sideq-', (tempDir) => {
-      const geminiDir = join(tempDir, '.gemini')
-      mkdirSync(geminiDir, { recursive: true })
-      return runAcpSideSession({
+  if (isAgyEnvOrGatewayAuth(driver, auth)) {
+    const managed = buildAgyManagedLaunch(driver.env, auth)
+    return withTempDir('tycho-agy-sideq-', (tempDir) =>
+      runAcpSideSession({
         params,
-        acpArgs: [...prefix, 'acp', '--stdio', '--sandbox', '--app-data-dir', tempDir, '--gemini-dir', geminiDir],
+        acpArgs: [...prefix, 'acp', '--stdio', '--sandbox', '--app-data-dir', 'antigravity-probe'],
+        envOverride: {
+          ...process.env,
+          ...(managed.env ?? {}),
+          HOME: tempDir,
+          USERPROFILE: tempDir,
+          XDG_CONFIG_HOME: join(tempDir, '.config'),
+          XDG_DATA_HOME: join(tempDir, '.local', 'share'),
+        },
+        authenticateMethodId: managed.authenticateMethodId,
         useFork: false, forbidSessionNew: false, normalizeUsage: normalizeAgyUsage, signal,
-      })
-    })
+      }),
+    )
   }
 
   if (!threadId) {
@@ -658,23 +647,29 @@ async function runAgySideQuestion(params: SideQuestionRunParams, signal: AbortSi
 
 async function runDshSideQuestion(params: SideQuestionRunParams, signal: AbortSignal): Promise<SideQuestionResult> {
   const startedAt = Date.now()
-  const { driver, cwd, question, quote, history, excerpt, excerptTruncated, model } = params
+  const { driver, cwd, question, quote, history, excerpt, excerptTruncated, model, auth } = params
+  const redact = auth ? [auth.secret] : undefined
   const realHome = driver.env?.DSH_HOME ||
     join(driver.env?.HOME ?? driver.env?.USERPROFILE ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir(), '.dsh')
   const resolved = dshCommand({ command: driver.command, args: cliPrefix(driver.args), env: driver.env, cwd, signal })
   return withTempDir('tycho-dsh-sideq-', async (tempHome) => {
     let child: ChildProcess | undefined
+    let managedPatch: Awaited<ReturnType<typeof createTempDshManagedPatch>> | undefined
     const onAbort = () => killChildTree(child)
     signal.addEventListener('abort', onAbort, { once: true })
     try {
       signal.throwIfAborted()
       copyMinimalDshConfig(realHome, tempHome)
-      const args = [...(resolved.args ?? []), 'headless', '--json', '--permission-mode', 'read-only', '--approval-policy', 'ask', '-']
+      const args = [...(resolved.args ?? []), 'headless']
+      let childEnv: NodeJS.ProcessEnv = { ...process.env, ...(resolved.env ?? {}), DSH_HOME: tempHome }
+      if (auth) {
+        managedPatch = await createTempDshManagedPatch(auth)
+        args.push('--patch', managedPatch.patchPath)
+        childEnv = buildDshManagedEnv(childEnv, auth, managedPatch.secretEnv)
+      }
+      args.push('--json', '--permission-mode', 'read-only', '--approval-policy', 'ask', '-')
       const target = resolveSpawn(resolved.command, args)
-      child = spawn(target.file, target.args, {
-        cwd, env: { ...process.env, ...(resolved.env ?? {}), DSH_HOME: tempHome },
-        stdio: 'pipe', windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments,
-      })
+      child = spawn(target.file, target.args, { cwd, env: childEnv, stdio: 'pipe', windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments })
 
       let deltaText = '', finalEvent: Row | undefined, problem: string | undefined, approvalBlocked = false, stderrTail = ''
       child.stderr?.on('data', (chunk: Buffer | string) => { stderrTail = (stderrTail + chunk.toString()).slice(-2048) })
@@ -705,7 +700,7 @@ async function runDshSideQuestion(params: SideQuestionRunParams, signal: AbortSi
         throw new Fault(problem ?? 'DSH 只读侧边追问触发了权限审批请求，已自动拒绝', 403, 'SIDE_QUESTION_APPROVAL_BLOCKED')
       }
       if (code !== 0 || (reasonKind && reasonKind !== 'completed')) {
-        const detail = stripVTControlCharacters(String(finalEvent?.reason?.error?.message ?? problem ?? stderrTail.trim().slice(-300)))
+        const detail = scrubSecrets(stripVTControlCharacters(String(finalEvent?.reason?.error?.message ?? problem ?? stderrTail.trim().slice(-300))), redact)
         throw new Fault(detail || `DSH 侧边追问退出异常 (${code ?? 'signal'})`, 502, 'SIDE_QUESTION_FAILED')
       }
       const answer = String(finalEvent?.text || deltaText).trim()
@@ -718,6 +713,7 @@ async function runDshSideQuestion(params: SideQuestionRunParams, signal: AbortSi
     } finally {
       signal.removeEventListener('abort', onAbort)
       killChildTree(child)
+      await managedPatch?.cleanup().catch(() => {})
     }
   })
 }
@@ -753,7 +749,9 @@ async function resolveAllowedCwd(folders: string[], rawCwd: string): Promise<str
 export async function runSideQuestionInspect(
   cfg: NodeConfig,
   rawArg: string,
+  auth?: ManagedAuthRuntime,
 ): Promise<SideQuestionResult | SideQuestionNodeError | { ok: true; cancelled: boolean; cancelId: string }> {
+  const redact = auth ? [auth.secret] : undefined
   let parsed: Record<string, unknown>
   try { parsed = JSON.parse(rawArg) as Record<string, unknown> } catch {
     return { ok: false, status: 400, code: 'INVALID_ARGUMENT', error: '侧边追问参数无效' }
@@ -788,12 +786,12 @@ export async function runSideQuestionInspect(
       driver: { ...installed, env: runtimeEnvOf(installed) }, cwd: canonicalCwd, question,
       threadId: trimOpt(payload.threadId), quote: payload.quote, history: payload.history,
       excerpt: payload.excerpt, excerptTruncated: payload.excerptTruncated,
-      model: trimOpt(payload.model), effort: trimOpt(payload.effort),
+      model: trimOpt(payload.model), effort: trimOpt(payload.effort), auth,
     }, signal)
   } catch (err) {
     if (controller?.signal.aborted) return { ok: false, status: 499, code: 'SIDE_QUESTION_CANCELLED', error: '侧边追问已取消' }
-    if (err instanceof Fault) return { ok: false, status: err.status, code: err.code ?? 'SIDE_QUESTION_FAILED', error: err.message }
-    return { ok: false, status: 502, code: 'SIDE_QUESTION_FAILED', error: err instanceof Error ? err.message : '侧边追问执行失败' }
+    if (err instanceof Fault) return { ok: false, status: err.status, code: err.code ?? 'SIDE_QUESTION_FAILED', error: scrubSecrets(err.message, redact) }
+    return { ok: false, status: 502, code: 'SIDE_QUESTION_FAILED', error: scrubSecrets(err instanceof Error ? err.message : '侧边追问执行失败', redact) }
   } finally {
     if (controller && activeControllers.get(cancelId) === controller) activeControllers.delete(cancelId)
   }

@@ -15,15 +15,8 @@ export const LOC_GATES = {
 // Shrinking ratchet allowlist for existing oversized src/ code modules (> 800 LOC).
 // Entries may only move down as files are decomposed; growing above the cap fails --strict.
 export const OVERSIZED_SRC_RATCHET: Record<string, number> = {
-  'src/host/hub.ts': 1254,
-  'src/drivers/codex.ts': 1161,
   'src/modules/handoff.ts': 1114,
   'src/modules/work.ts': 1041,
-  'src/modules/im/index.ts': 985,
-  'src/store/store.ts': 981,
-  'src/node/node.ts': 943,
-  'src/drivers/claude.ts': 935,
-  'src/host/server.ts': 921,
   'src/migration/delta.ts': 829,
 }
 

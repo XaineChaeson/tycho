@@ -109,6 +109,7 @@ async function restrictWindowsAcl(filePath: string): Promise<void> {
 export class AuthManager {
   private readonly consoleSecret: string
   private readonly authorizedNodes = new Map<string, string>()
+  private readonly staticNodeIds = new Set<string>()
   private readonly dataDir?: string
   private readonly publicOrigin?: string
   private readonly trustProxy: boolean
@@ -138,6 +139,7 @@ export class AuthManager {
         'INVALID_NODE_SECRET',
       )
       this.authorizedNodes.set(digest, nodeId)
+      this.staticNodeIds.add(nodeId)
     }
   }
 
@@ -212,6 +214,38 @@ export class AuthManager {
       secretHash: hash,
       pairedAt: Date.now(),
     })
+  }
+
+  isStaticNode(nodeId: string): boolean {
+    return this.staticNodeIds.has(nodeId)
+  }
+
+  revokePairedNode(nodeId: string, store?: Store): { revoked: boolean; staticConfigWarning: boolean } {
+    let revoked = false
+    for (const [digest, mappedId] of [...this.authorizedNodes.entries()]) {
+      if (mappedId === nodeId) {
+        this.authorizedNodes.delete(digest)
+        revoked = true
+      }
+    }
+    if (store) {
+      store.removeMeta('paired-node-auth', nodeId)
+      const rows = store
+        .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'admission'")
+        .all() as Array<{ key: string; value_json: string }>
+      for (const row of rows) {
+        try {
+          const rec = JSON.parse(row.value_json) as AdmissionRecord
+          if (rec.issuedNodeId === nodeId) {
+            this.pendingNodeSecrets.delete(row.key)
+            store.removeMeta('admission', row.key)
+          }
+        } catch {
+          // ignore malformed admission
+        }
+      }
+    }
+    return { revoked, staticConfigWarning: this.staticNodeIds.has(nodeId) }
   }
 
   verifyConsoleSecret(candidate: unknown): void {

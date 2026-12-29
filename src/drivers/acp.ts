@@ -20,12 +20,13 @@ import type {
   ThreadSummary,
   Usage,
 } from '../contracts/native.ts'
-import { menuOrder, pipe, resolveSpawn, turns, type Row } from './stdio.ts'
+import { menuOrder, mergeAuthModelsControl, pipe, resolveSpawn, scrubSecrets, secretsFromConfig, turns, type Row } from './stdio.ts'
 
 export type ProbeOutput = { out: string; err: string; exit: number | null }
 export type AcpHooks = {
   decorateControls?: (controls: Control[], ctx: { processMode?: string }) => Control[]
   normalizeUsage?: (raw: unknown) => Usage | undefined
+  authenticateMethodId?: string
 }
 export type AcpSession = Native & {
   configure(settings: Record<string, string>): Promise<void>
@@ -240,6 +241,7 @@ export async function openACP(
   let child: ReturnType<typeof pipe> | undefined
   let sequence = 0, answer = '', turnUsage: unknown, caps: Row = {}
   let loading = false, passiveSeq = 0, passiveTurn: string | undefined, passiveUser = '', passiveAnswer = '', passiveStarted = false
+  const redact = secretsFromConfig(cfg)
 
   const actor = turns(emit)
   const pending = new Map<number, { resolve: (r: Row) => void; reject: (e: Error) => void }>()
@@ -275,7 +277,7 @@ export async function openACP(
         actual: processMode ?? base?.actual ?? base?.current,
       })
     }
-    const rawControls = [...display.values()]
+    const rawControls = mergeAuthModelsControl([...display.values()], cfg.auth?.models)
     emit({ type: 'controls', thread, controls: hooks?.decorateControls ? hooks.decorateControls(rawControls, { processMode }) : rawControls })
   }
 
@@ -356,7 +358,7 @@ export async function openACP(
       const req = pending.get(id)
       if (!req) return
       pending.delete(id)
-      if (msg.error) req.reject(Error(String(msg.error.message ?? msg.error.code)))
+      if (msg.error) req.reject(Error(scrubSecrets(String(msg.error.message ?? msg.error.code), redact)))
       else { try { ingest(msg.result ?? {}); req.resolve(msg.result ?? {}) } catch (e) { req.reject(e as Error) } }
       return
     }
@@ -436,12 +438,15 @@ export async function openACP(
     fields.clear()
     processMode = mode
     const { args, env } = launch(mode)
-    const owner = pipe({ ...cfg, env: env ?? cfg.env }, args, receive)
+    const owner = pipe({ ...cfg, env: env ?? cfg.env, redactSecrets: redact }, args, receive)
     child = owner
     owner.done.then((reason) => { if (owner === child) { child = undefined; for (const w of pending.values()) w.reject(reason) } })
     try {
       const info = await call('initialize', { protocolVersion: 1, clientInfo: { name: 'tycho', version: '3' }, clientCapabilities: {} })
       caps = info.agentCapabilities ?? {}
+      if (hooks?.authenticateMethodId) {
+        await call('authenticate', { methodId: hooks.authenticateMethodId })
+      }
       const method = !thread ? 'new' : caps.sessionCapabilities?.resume ? 'resume' : 'load'
       const mcpServers = (cfg.mcp ?? []).map((s) => ({ ...s, env: Object.entries(s.env).map(([name, value]) => ({ name, value })) }))
       if (method === 'load') loading = true
@@ -572,7 +577,7 @@ async function withAcpRpc<T>(
       const req = pending.get(msg.id)
       if (!req) return
       pending.delete(msg.id)
-      if (msg.error) req.reject(Error(String(msg.error.message ?? msg.error.code)))
+      if (msg.error) req.reject(Error(scrubSecrets(String(msg.error.message ?? msg.error.code))))
       else req.resolve(msg.result ?? {})
     } else if (msg.method) onNotify?.(msg)
   })
@@ -654,7 +659,7 @@ export const acpAdapter: HarnessAdapter = {
     const { out, err, exit } = await probeCli(installed.command, [...cliPrefix(installed.args), '--version'], installed.env, AbortSignal.timeout(7000))
     const version = exit === 0 ? extractSemver(`${out}\n${err}`) : undefined
     const note = exit !== 0 ? err.trim().slice(-240) || undefined : undefined
-    return { available: exit === 0, version, ...(note ? { note } : {}) }
+    return { available: exit === 0, version, canSignOut: false, ...(note ? { note } : {}) }
   },
   listThreads(installed, cwd, limit = 20) {
     const base = [...(installed.args ?? [])]

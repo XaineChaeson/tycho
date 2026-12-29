@@ -409,6 +409,7 @@ test(
       assert.ok(!timelineText.includes('正在处理…'), `Migrated completed turn must NOT be stuck on "正在处理…"; got: ${timelineText}`)
       const migratedTurn = log.getByRole('article').filter({ hasText: legacyAnswer })
       assert.equal(await migratedTurn.locator('details').count(), 0, 'Migrated completed turn without steps should hide empty details')
+      assert.equal(await migratedTurn.getByTestId('turn-activity').count(), 0, 'Migrated completed turn without steps should hide empty activity rail')
       assert.equal(await migratedTurn.getByRole('button', { name: '复制' }).count(), 1, 'Migrated answer should show copy action')
       assert.equal(await migratedTurn.getByRole('button', { name: '引用' }).count(), 1, 'Migrated answer should show quote action')
       assert.equal(await migratedTurn.locator('time').count(), 1, 'Migrated answer should show timestamp')
@@ -444,8 +445,9 @@ test(
 
     if (page) {
       await page.getByText('正在核对第 2 轮').first().waitFor()
-      // Native turn 2 is still running -> steps disclosure must stay OPEN
-      assert.equal(await page.locator('details').last().getAttribute('open'), '')
+      // Native turn 2 is still running without answer text -> TurnActivity stays OPEN (zero raw <details>)
+      assert.equal(await page.locator('details').count(), 0)
+      assert.equal(await page.locator('[data-testid="turn-activity"] > button').last().getAttribute('aria-expanded'), 'true')
     }
 
     releaseTurn2()
@@ -456,8 +458,11 @@ test(
 
     if (page) {
       await page.getByText('已完成第 2 轮', { exact: true }).first().waitFor()
-      // Native turn 2 completed with final answer -> steps disclosure folds automatically
-      await until(async () => (await page!.locator('details').last().getAttribute('open')) === null, 5_000)
+      // Native turn 2 completed with final answer -> TurnActivity folds automatically
+      await until(
+        async () => (await page!.locator('[data-testid="turn-activity"] > button').last().getAttribute('aria-expanded')) === 'false',
+        5_000,
+      )
       await browser!.close()
       browser = undefined
       page = undefined

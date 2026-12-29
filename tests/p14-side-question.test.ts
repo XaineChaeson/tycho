@@ -331,7 +331,13 @@ if (args[0] === 'conversations' && args[1] === 'clean') {
 }
 const appDataIdx = args.indexOf('--app-data-dir');
 if (appDataIdx >= 0 && args[appDataIdx + 1]) {
-  fs.writeFileSync(path.join(args[appDataIdx + 1], 'ephemeral.db'), 'temp');
+  const homeDir = process.env.HOME || process.env.USERPROFILE;
+  const targetDir = path.isAbsolute(args[appDataIdx + 1])
+    ? args[appDataIdx + 1]
+    : path.join(homeDir, '.gemini', args[appDataIdx + 1]);
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.writeFileSync(path.join(targetDir, 'ephemeral.db'), 'temp');
+  log({ isolatedHome: homeDir, appDataDir: args[appDataIdx + 1] });
 }
 const send = (m) => console.log(JSON.stringify(m));
 const rl = require('node:readline').createInterface({ input: process.stdin });
@@ -446,9 +452,11 @@ let promptReqId = null;
   const gwLogs = readJsonl(logFile)
   const gwArgv = gwLogs.find((r) => Array.isArray(r.argv))?.argv as string[]
   assert.ok(gwArgv.includes('--sandbox'))
-  const tempAppDir = gwArgv[gwArgv.indexOf('--app-data-dir') + 1]!
-  assert.ok(tempAppDir)
-  assert.equal(existsSync(tempAppDir), false, 'isolated temp --app-data-dir must be wiped in finally')
+  const appDataVal = gwArgv[gwArgv.indexOf('--app-data-dir') + 1]!
+  assert.equal(appDataVal, 'antigravity-probe', 'AGY 1.6.5 requires relative --app-data-dir name')
+  const isoHome = gwLogs.find((r) => typeof r.isolatedHome === 'string')?.isolatedHome as string
+  assert.ok(isoHome)
+  assert.equal(existsSync(isoHome), false, 'isolated temp HOME for --app-data-dir must be wiped in finally')
 })
 
 test('DSH side question: isolated temp DSH_HOME copy + read-only headless + cleanup + approval fail-closed', async (t) => {

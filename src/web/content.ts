@@ -33,12 +33,19 @@ const ICO_CODE = 'm18 16 4-4-4-4|m6 8-4 4 4 4|m14.5 4-5 16'
 const ICO_MAX = 'M15 3h6v6|M9 21H3v-6|M21 3l-7 7|M3 21l7-7'
 const ICO_MIN = 'M4 14h6v6|M20 10h-6V4|M14 10l7-7|M3 21l7-7'
 
-function makeCopyBtn(getText: () => string, cls = '') {
-  const b = el('button', cls, glyph(ICO_COPY))
-  b.type = 'button'; b.title = tr('复制'); b.setAttribute('aria-label', tr('复制'))
+function makeCopyBtn(getText: () => string, cls = '', withLabel = false) {
+  const mkIdle = (): Node[] => (withLabel ? [glyph(ICO_COPY), el('span', '', tr('复制'))] : [glyph(ICO_COPY)])
+  const mkDone = (): Node[] => (withLabel ? [glyph(ICO_CHECK), el('span', '', tr('已复制'))] : [glyph(ICO_CHECK)])
+  const b = el('button', cls, ...mkIdle())
+  b.type = 'button'
+  b.title = tr('复制')
+  b.setAttribute('aria-label', tr('复制'))
   b.onclick = async () => {
-    try { await navigator.clipboard.writeText(getText()); b.replaceChildren(glyph(ICO_CHECK)); setTimeout(() => b.replaceChildren(glyph(ICO_COPY)), 1500) }
-    catch {}
+    try {
+      await navigator.clipboard.writeText(getText())
+      b.replaceChildren(...mkDone())
+      setTimeout(() => b.replaceChildren(...mkIdle()), 1500)
+    } catch { /* clipboard unavailable */ }
   }
   return b
 }
@@ -371,7 +378,9 @@ export function markdown(host: HTMLElement, text: string, opts?: MarkdownOptions
     ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
   })
   if (!fragment) { host.textContent = text; return }
-  for (const node of fragment.querySelectorAll('[class]')) if (node.tagName !== 'CODE' || !/^language-[\w-]+$/.test(node.className)) node.removeAttribute('class')
+  for (const node of fragment.querySelectorAll('[class]')) {
+    if (node.tagName !== 'CODE' || !/^language-[\w+-]+$/.test(node.className)) node.removeAttribute('class')
+  }
   for (const a of fragment.querySelectorAll('a')) {
     const href = (a.getAttribute('href') || '').trim()
     if (/^(https?:\/\/|mailto:)/i.test(href)) { a.rel = 'noopener noreferrer'; a.target = '_blank' }
@@ -379,11 +388,20 @@ export function markdown(host: HTMLElement, text: string, opts?: MarkdownOptions
     else a.removeAttribute('href')
   }
   for (const pre of [...fragment.querySelectorAll('pre')]) {
-    const code = pre.querySelector('code.language-mermaid')
-    if (code) { pre.replaceWith(renderMermaidCard(code.textContent || '')); continue }
+    const mermaidCode = pre.querySelector('code.language-mermaid')
+    if (mermaidCode) { pre.replaceWith(renderMermaidCard(mermaidCode.textContent || '')); continue }
+    const codeEl = pre.querySelector('code')
+    const langMatch = codeEl?.className.match(/^language-([\w+-]+)$/)
+    const langLabel = langMatch?.[1] || 'code'
+    const head = el(
+      'div',
+      'code-block-head',
+      el('span', 'code-lang', langLabel),
+      makeCopyBtn(() => codeEl?.textContent ?? pre.textContent ?? '', 'code-copy', true),
+    )
     const wrap = el('div', 'code-block')
     pre.replaceWith(wrap)
-    wrap.append(pre, makeCopyBtn(() => pre.querySelector('code')?.textContent ?? pre.textContent ?? '', 'code-copy'))
+    wrap.append(head, pre)
   }
   for (const table of fragment.querySelectorAll('table')) { const wrap = el('div', 'table-wrap'); table.replaceWith(wrap); wrap.append(table) }
   if (tokens.length) {

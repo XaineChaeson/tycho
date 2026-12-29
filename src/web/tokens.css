@@ -7,9 +7,9 @@
   --space-sm: 8px; --space-md-nudge: 10px; --space-md: 12px; --space-lg: 16px;
   --space-xl: 20px; --space-2xl: 24px; --space-3xl: 32px;
 
-  /* 2. Corner Radius (5 locked Fluent 2 steps + none & full) */
+  /* 2. Corner Radius (5 locked Fluent 2 steps + 2xl composer + none & full) */
   --radius-none: 0px; --radius-xs: 2px; --radius-sm: 4px; --radius-md: 6px;
-  --radius-lg: 8px; --radius-xl: 12px; --radius-full: 9999px;
+  --radius-lg: 8px; --radius-xl: 12px; --radius-2xl: 16px; --radius-full: 9999px;
 
   /* 3. Typography (Native CJK+Latin sans, fixed rem ramp, 400/500/600 weights) */
   --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -26,7 +26,7 @@
   /* 4. Control Heights, Layout Dimensions & Z-Index */
   --control-sm: 28px; --control-md: 32px; --control-lg: 36px; --control-touch: 44px;
   --sidebar-width: 256px; --sidebar-width-compact: 224px; --subnav-width: 200px; --topbar-height: 48px;
-  --content-max-chat: 920px; --content-max-module: 1040px; --content-max-wiki: 1200px;
+  --content-max-chat: 780px; --content-max-module: 1040px; --content-max-wiki: 1200px;
   --companion-width: clamp(340px, 34vw, 480px);
   --z-base: 0; --z-sticky: 10; --z-update: 15; --z-drawer-backdrop: 20; --z-drawer: 30;
   --z-popover: 40; --z-modal: 50; --z-select: 60; --z-toast: 70;
@@ -41,6 +41,7 @@
   --surface-rail: light-dark(#f5f7fa, #11141b);
   --surface-code: light-dark(#f6f8fb, #12161f);
   --surface-subtle: light-dark(#eef1f6, #222836);
+  --surface-user-bubble: light-dark(#eef3ff, #222836);
   --surface-card: light-dark(#ffffff, #1c212d);
   --surface-overlay: light-dark(#ffffff, #242a38);
   --surface-input: light-dark(#ffffff, #141821);
@@ -50,6 +51,7 @@
   --surface-backdrop: light-dark(rgba(15, 22, 38, 0.42), rgba(4, 7, 14, 0.64));
 
   --stroke-subtle: light-dark(#e4e8f0, #282f3f);
+  --stroke-user-bubble: light-dark(#d6e1fa, #353e51);
   --stroke-default: light-dark(#d5dce6, #353e51);
   --stroke-strong: light-dark(#8290a6, #697891);
   --stroke-focus: light-dark(#2c4ece, #8ea8ff);
@@ -163,9 +165,9 @@
 @media (forced-colors: active) {
   :root, :root[data-theme="light"], :root[data-theme="dark"] {
     --surface-canvas: Canvas; --surface-ground: Canvas; --surface-rail: Canvas; --surface-code: Canvas;
-    --surface-subtle: Canvas; --surface-card: Canvas; --surface-overlay: Canvas; --surface-input: Field;
+    --surface-subtle: Canvas; --surface-user-bubble: Canvas; --surface-card: Canvas; --surface-overlay: Canvas; --surface-input: Field;
     --surface-hover: Highlight; --surface-selected: Highlight;
-    --stroke-subtle: CanvasText; --stroke-default: ButtonBorder; --stroke-strong: CanvasText; --stroke-focus: Highlight;
+    --stroke-subtle: CanvasText; --stroke-user-bubble: CanvasText; --stroke-default: ButtonBorder; --stroke-strong: CanvasText; --stroke-focus: Highlight;
     --ink-primary: CanvasText; --ink-secondary: CanvasText; --ink-tertiary: CanvasText; --ink-disabled: GrayText;
     --ink-on-accent: HighlightText; --accent: Highlight; --accent-hover: Highlight; --accent-active: Highlight; --accent-stroke: Highlight;
     --diff-add-bg: Canvas; --diff-add-fg: CanvasText; --diff-add-line: Highlight; --diff-add-gutter: Canvas;

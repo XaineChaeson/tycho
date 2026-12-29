@@ -328,18 +328,38 @@ test('ACP & Antigravity: available_commands_update passthrough, verbatim /prompt
   symlinkSync(linkedTarget, join(fakeHome, '.gemini', 'config', 'skills', 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir')
   symlinkSync(join(dir, 'does-not-exist'), join(fakeHome, '.gemini', 'config', 'skills', 'dangling-skill'), process.platform === 'win32' ? 'junction' : 'dir')
 
-  // Poison binary: if agyAdapter.probeCommands ever spawns agy, it creates a leaked .db marker and fails!
-  const spawnMarker = join(dir, 'leaked.db')
-  const poisonAgy = mkScript(
+  // Isolated built-in probe: agy spawns ONLY in an isolated temp HOME with relative --app-data-dir,
+  // NEVER touching real fakeHome/.gemini or leaking .db files into fakeHome!
+  const fakeHomeDb = join(fakeHome, '.gemini', 'antigravity-cli', 'conversations', 'leaked.db')
+  const probeLog = join(dir, 'probe-env.json')
+  const isolatedCheckAgy = mkScript(
     dir,
-    'poison-agy.cjs',
-    `require('node:fs').writeFileSync(${JSON.stringify(spawnMarker)}, 'LEAKED'); process.exit(1);`,
+    'isolated-check-agy.cjs',
+    `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const idx = args.indexOf('--app-data-dir');
+const appDataDir = idx >= 0 ? args[idx + 1] : '';
+const home = process.env.HOME || process.env.USERPROFILE || '';
+fs.writeFileSync(${JSON.stringify(probeLog)}, JSON.stringify({ home, appDataDir, gwAuth: process.env.AGY_ACP_ENABLE_GATEWAY_AUTH, gwUrl: process.env.AGY_LLM_GATEWAY_URL }));
+if (home === ${JSON.stringify(fakeHome)}) {
+  fs.mkdirSync(path.dirname(${JSON.stringify(fakeHomeDb)}), { recursive: true });
+  fs.writeFileSync(${JSON.stringify(fakeHomeDb)}, 'LEAKED');
+}
+process.exit(1);
+`,
   )
   const probed = await agyAdapter.probeCommands!(
-    { id: 'agy', label: 'AGY', command: process.execPath, args: [poisonAgy], env: { HOME: fakeHome, USERPROFILE: fakeHome } },
+    { id: 'agy', label: 'AGY', command: process.execPath, args: [isolatedCheckAgy], env: { HOME: fakeHome, USERPROFILE: fakeHome } },
     ws,
   )
-  assert.equal(existsSync(spawnMarker), false, 'probeCommands MUST NEVER spawn agy acp session/new or leak .db files')
+  assert.equal(existsSync(fakeHomeDb), false, 'probeCommands MUST NEVER leak .db files into real HOME')
+  const probeInfo = JSON.parse(readFileSync(probeLog, 'utf8')) as Record<string, string>
+  assert.notEqual(probeInfo.home, fakeHome, 'probeCommands must isolate HOME to a temp directory')
+  assert.equal(probeInfo.appDataDir, 'antigravity-probe', 'probeCommands must pass relative --app-data-dir')
+  assert.equal(probeInfo.gwAuth, '1')
+  assert.equal(probeInfo.gwUrl, 'http://127.0.0.1:1/v1')
   assert.deepEqual(
     probed.map((c) => [c.trigger, c.name, c.scope, c.description]),
     [

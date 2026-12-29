@@ -1,14 +1,10 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { userInfo } from 'node:os'
-import { basename, join } from 'node:path'
-import { WebSocket } from 'ws'
+import { join } from 'node:path'
+import type { WebSocket } from 'ws'
 import type { Driver, FileRef, Machine } from '../contracts/api.ts'
 import { ensure, uid } from '../contracts/errors.ts'
-import type { Native, NativeEvent, Open } from '../contracts/native.ts'
+import type { ManagedAuthRuntime, NativeEvent, Open } from '../contracts/native.ts'
 import {
-  MAX_UPLOAD,
-  sizeLimit,
   TYCHO_PROTOCOL_VERSION,
   TYCHO_VERSION,
   type Job,
@@ -16,8 +12,20 @@ import {
   type ToHost,
   type ToNode,
 } from '../contracts/protocol.ts'
+import { scrubSecrets } from '../drivers/stdio.ts'
 import { openNodeStore, type NodeStore } from '../store/store.ts'
 import { Inspector } from './inspector.ts'
+import {
+  buildMachineDescriptor,
+  createNodeSession,
+  downloadNodeFile,
+  isSessionBusy,
+  NodeLinkClient,
+  NodeWireAuthSession,
+  sameFolderPath,
+  type ActiveLink,
+  type NodeSession,
+} from './link.ts'
 
 export type Installed = Driver & {
   open: Open
@@ -34,6 +42,7 @@ export type NodeConfig = {
   folders: string[]
   drivers: Installed[]
   saveDriverCommand?: (id: string, previous: string, command: string) => Promise<void>
+  saveFolders?: (nextFolders: string[]) => Promise<void>
   url: string
   secret: string
   transport?: 'auto' | 'ws' | 'http'
@@ -42,35 +51,7 @@ export type NodeConfig = {
   protocolVersion?: number
 }
 
-type ActiveLink = {
-  readonly open: boolean
-  readonly transport: 'ws' | 'http'
-  send: (packet: ToHost) => void
-  close: () => void
-}
-
-type Session = {
-  native?: Native
-  driver?: string
-  cwd?: string
-  thread?: string
-  epoch: number
-  abort: AbortController
-  busy: boolean
-  queue: boolean
-  starting: boolean
-  dead: boolean
-  mcpRefreshNeeded: boolean
-  unobserveAfterTurn: boolean
-  lastUsed: number
-  owned: Set<string>
-  queued: Set<string>
-  pendingRequests: Set<string>
-}
-
 const MCP_CLIENT_PATH = join(import.meta.dirname, '..', 'modules', 'mcp-client.ts')
-const HTTP_LINK_WATCHDOG_MS = 45_000
-const MAX_RECONNECT_MS = 10_000
 
 function runtimeEnv(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
   return overrides ? { ...process.env, ...overrides } : undefined
@@ -79,27 +60,37 @@ function runtimeEnv(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv
 export class AgentNode {
   config: NodeConfig
   store: NodeStore
-  sessions = new Map<string, Session>()
-  ws?: WebSocket
-  link?: ActiveLink
-  activeTransport?: 'ws' | 'http'
+  sessions = new Map<string, NodeSession>()
   hostWelcome?: { version: string; protocolVersion: number; versionMismatch: boolean }
   updatingDrivers = new Set<string>()
   inspector: Inspector
   grants = new Map<string, string>()
+  private managedAuth = new Map<string, ManagedAuthRuntime>()
+  private wireAuth = new NodeWireAuthSession()
   maxSeenJobs = 5000
   maxIdleSessions: number
   stopped = false
-  reconnect?: NodeJS.Timeout
-  private useHttpFallback = false
-  private reconnectDelayMs = 1000
+  private transportLink: NodeLinkClient
 
   constructor(config: NodeConfig) {
     this.config = config
     this.maxIdleSessions = config.maxIdleSessions ?? 4
     this.store = openNodeStore(join(config.data, 'node.db'))
+    this.transportLink = new NodeLinkClient(
+      () => this.config,
+      {
+        isStopped: () => this.stopped,
+        onOpen: (link) => this.sendHelloAndCatchup(link),
+        onMessage: (raw, link) => this.handleHostMessage(raw, link),
+        onDisconnected: () => this.clearReadyWorkOnDisconnect(),
+      },
+    )
     this.inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }), {
       isDriverBusy: (driverId) => this.isDriverBusy(driverId),
+      isFolderBusy: (folderPath) => this.isFolderBusy(folderPath),
+      onFolderRemoved: (folderPath) => {
+        this.store.stmt('DELETE FROM prepared_folders WHERE path = ?').run(folderPath)
+      },
       retireIdleDriverSessions: (driverId) => this.retireIdleDriverSessions(driverId),
       onDriverUpdateStart: (driverId) => {
         this.updatingDrivers.add(driverId)
@@ -140,29 +131,28 @@ export class AgentNode {
     }
   }
 
+  get ws(): WebSocket | undefined {
+    return this.transportLink.ws
+  }
+
+  get link(): ActiveLink | undefined {
+    return this.transportLink.link
+  }
+
+  get activeTransport(): 'ws' | 'http' | undefined {
+    return this.transportLink.activeTransport
+  }
+
+  get reconnect(): NodeJS.Timeout | undefined {
+    return this.transportLink.reconnect
+  }
+
   descriptor(): Machine {
-    const { id, name, folders, drivers } = this.config
-    return {
-      id,
-      name,
-      folders,
-      user: userInfo().username,
-      online: true,
-      platform: process.platform,
-      version: this.config.version ?? TYCHO_VERSION,
-      protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
-      drivers: drivers.map(
-        ({ id, label, adapter, usage, account, identity, login, version, gateway, plan, note, available, controls, commands, canSignIn, updatePlan, probeStatus, probeError }) => ({
-          id, label, adapter, usage, account, identity, login, version,
-          gateway: gateway ? { id: gateway.id ?? gateway.origin, origin: gateway.origin, api: gateway.api, model: gateway.model } : undefined,
-          plan, note, available, controls, commands, canSignIn, updatePlan, probeStatus, probeError,
-        }),
-      ),
-    }
+    return buildMachineDescriptor(this.config)
   }
 
   send(packet: ToHost): void {
-    this.link?.send(packet)
+    this.transportLink.send(packet)
   }
 
   private pruneSeenJobs(): void {
@@ -191,16 +181,8 @@ export class AgentNode {
     }
   }
 
-  private isSessionIdle(topicId: string, session: Session): boolean {
-    return (
-      Boolean(session.native) &&
-      !session.starting &&
-      !session.busy &&
-      session.owned.size === 0 &&
-      session.queued.size === 0 &&
-      session.pendingRequests.size === 0 &&
-      this.store.listActiveWork(topicId).length === 0
-    )
+  private isSessionIdle(topicId: string, session: NodeSession): boolean {
+    return Boolean(session.native) && !isSessionBusy(session, this.store.listActiveWork(topicId).length)
   }
 
   private getTopicBinding(topicId: string): { driver: string; cwd: string } | undefined {
@@ -225,7 +207,7 @@ export class AgentNode {
     this.store.stmt('DELETE FROM topic_threads WHERE topic_id IN (?, ?)').run(topicId, `${topicId}\0binding`)
   }
 
-  private closeSession(topicId: string, session: Session): Promise<void> {
+  private closeSession(topicId: string, session: NodeSession): Promise<void> {
     if (this.sessions.get(topicId) === session) {
       this.sessions.delete(topicId)
     }
@@ -234,22 +216,24 @@ export class AgentNode {
     session.epoch++
     session.dead = false
     session.mcpRefreshNeeded = false
+    session.authRefreshNeeded = false
     session.unobserveAfterTurn = false
     session.abort.abort()
     return handle ? handle.close().catch(() => {}) : Promise.resolve()
   }
 
-  private resetNativeHandle(session: Session): Promise<void> {
+  private resetNativeHandle(session: NodeSession): Promise<void> {
     const handle = session.native
     session.native = undefined
     session.epoch++
     session.dead = false
     session.mcpRefreshNeeded = false
+    session.authRefreshNeeded = false
     session.abort = new AbortController()
     return handle ? handle.close().catch(() => {}) : Promise.resolve()
   }
 
-  private evictDeadNative(session: Session): void {
+  private evictDeadNative(session: NodeSession): void {
     if (!session.dead || session.starting || !session.native) return
     void this.resetNativeHandle(session)
   }
@@ -257,21 +241,24 @@ export class AgentNode {
   isDriverBusy(driverId: string): boolean {
     if (this.updatingDrivers.has(driverId)) return true
     for (const [topicId, session] of this.sessions) {
-      if (session.driver !== driverId) continue
-      if (
-        session.starting ||
-        session.busy ||
-        session.owned.size > 0 ||
-        session.queued.size > 0 ||
-        session.pendingRequests.size > 0 ||
-        this.store.listActiveWork(topicId).length > 0
-      ) {
+      if (session.driver === driverId && isSessionBusy(session, this.store.listActiveWork(topicId).length)) {
         return true
       }
     }
     return this.store
       .listActiveWork()
       .some((work) => work.topic.driver === driverId && (work.phase === 'started' || work.command.op === 'send'))
+  }
+
+  isFolderBusy(folderPath: string): boolean {
+    for (const [topicId, session] of this.sessions) {
+      if (sameFolderPath(session.cwd, folderPath) && isSessionBusy(session, this.store.listActiveWork(topicId).length)) {
+        return true
+      }
+    }
+    return this.store
+      .listActiveWork()
+      .some((work) => sameFolderPath(work.topic.cwd, folderPath) && (work.phase === 'started' || work.command.op === 'send'))
   }
 
   async retireIdleDriverSessions(driverId: string): Promise<void> {
@@ -301,7 +288,7 @@ export class AgentNode {
   /** Evict oldest idle sessions when above `maxIdleSessions`. Never evicts busy/pending/queued sessions. */
   evictIdleSessions(excludeTopicId?: string, reserveSlot = false): void {
     const maxAllowed = Math.max(0, this.maxIdleSessions - (reserveSlot ? 1 : 0))
-    const idle: Array<[string, Session]> = []
+    const idle: Array<[string, NodeSession]> = []
     for (const [topicId, session] of this.sessions) {
       if (topicId === excludeTopicId) continue
       if (this.isSessionIdle(topicId, session)) {
@@ -317,26 +304,31 @@ export class AgentNode {
     }
   }
 
-  private validateBaseUrl(): URL {
-    const url = new URL('/link', this.config.url)
-    ensure(
-      url.protocol === 'https:' ||
-        (url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)),
-      '远程节点需要 HTTPS',
-    )
-    return url
-  }
-
   private sendHelloAndCatchup(link: ActiveLink): void {
+    const pubKey = this.wireAuth.reset()
     link.send({
       type: 'hello',
       machine: this.descriptor(),
       version: this.config.version ?? TYCHO_VERSION,
       protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
+      pubKey,
     })
     for (const packet of this.store.listOutEvents()) {
       link.send({ type: 'event', packet })
     }
+  }
+
+  private clearReadyWorkOnDisconnect(): void {
+    this.wireAuth.clear()
+    this.managedAuth.clear()
+    this.store.write(() => {
+      for (const job of this.store.listActiveWork()) {
+        if (job.phase === 'ready') {
+          this.store.removeActiveWork(job.id)
+          this.store.removeSeenJob(job.id)
+        }
+      }
+    })
   }
 
   private handleHostMessage(raw: string, link: ActiveLink): void {
@@ -344,7 +336,8 @@ export class AgentNode {
     try {
       const msg = JSON.parse(raw) as ToNode
       if (msg.type === 'welcome') {
-        this.reconnectDelayMs = 1000
+        this.transportLink.resetBackoff()
+        this.wireAuth.complete(msg.pubKey, this.config.id)
         this.hostWelcome = {
           version: msg.version,
           protocolVersion: msg.protocolVersion,
@@ -356,7 +349,20 @@ export class AgentNode {
         this.store.removeOutEvent(msg.id)
       }
       if (msg.type === 'inspect') {
-        void this.inspector.run(this.config, msg.op, msg.arg).then(
+        let inspectAuth: ManagedAuthRuntime | undefined
+        if (msg.auth) {
+          try {
+            inspectAuth = this.wireAuth.decrypt(msg.auth, this.config.id, msg.id)
+          } catch (error) {
+            this.send({
+              id: msg.id,
+              type: 'result',
+              error: error instanceof Error ? error.message : '加密凭据解密失败',
+            })
+            return
+          }
+        }
+        void this.inspector.run(this.config, msg.op, msg.arg, inspectAuth).then(
           (value) => {
             if (msg.op === 'prepare' && !this.stopped && value && 'path' in value) {
               this.store.putPreparedFolder(String(value.path), JSON.parse(msg.arg).cwd)
@@ -367,7 +373,10 @@ export class AgentNode {
             this.send({
               id: msg.id,
               type: 'result',
-              error: error instanceof Error ? error.message : '操作失败',
+              error: scrubSecrets(
+                error instanceof Error ? error.message : '操作失败',
+                inspectAuth ? [inspectAuth.secret] : undefined,
+              ),
             }),
         )
       }
@@ -377,13 +386,24 @@ export class AgentNode {
           const prevGrant = this.grants.get(topicId)
           if (msg.grant) this.grants.set(topicId, msg.grant)
           else this.grants.delete(topicId)
-          if (prevGrant !== msg.grant) {
-            const existing = this.sessions.get(topicId)
-            if (existing?.native) {
-              existing.mcpRefreshNeeded = true
-              if (this.isSessionIdle(topicId, existing)) {
-                void this.resetNativeHandle(existing)
-              }
+
+          const prevAuthFp = this.managedAuth.get(topicId)?.fingerprint
+          if (msg.auth) {
+            const decrypted = this.wireAuth.decrypt(msg.auth, this.config.id, msg.job.id)
+            this.managedAuth.set(topicId, decrypted)
+          } else if (msg.job.command.op === 'send' || msg.job.command.op === 'observe') {
+            this.managedAuth.delete(topicId)
+          }
+          const nextAuthFp = this.managedAuth.get(topicId)?.fingerprint
+
+          const existing = this.sessions.get(topicId)
+          if (existing?.native) {
+            if (prevGrant !== msg.grant) existing.mcpRefreshNeeded = true
+            if (prevAuthFp !== nextAuthFp || existing.authFingerprint !== nextAuthFp) {
+              existing.authRefreshNeeded = true
+            }
+            if ((existing.mcpRefreshNeeded || existing.authRefreshNeeded) && this.isSessionIdle(topicId, existing)) {
+              void this.resetNativeHandle(existing)
             }
           }
         }
@@ -394,190 +414,8 @@ export class AgentNode {
     }
   }
 
-  private handleLinkClosed(link: ActiveLink, immediate = false): void {
-    if (this.stopped || link !== this.link) return
-    this.link = undefined
-    if (link.transport === 'ws') this.ws = undefined
-    this.store.write(() => {
-      for (const job of this.store.listActiveWork()) {
-        if (job.phase === 'ready') {
-          this.store.removeActiveWork(job.id)
-          this.store.removeSeenJob(job.id)
-        }
-      }
-    })
-    clearTimeout(this.reconnect)
-    if (immediate) {
-      this.start()
-      return
-    }
-    const delay = this.reconnectDelayMs
-    this.reconnectDelayMs = Math.min(MAX_RECONNECT_MS, Math.round(this.reconnectDelayMs * 1.5))
-    this.reconnect = setTimeout(() => this.start(), delay)
-  }
-
-  private startHttp(): this {
-    const base = this.validateBaseUrl()
-    const streamUrl = new URL('/link/stream', base).toString()
-    const sendUrl = new URL('/link/send', base).toString()
-    const sessionId = uid()
-    const abort = new AbortController()
-    const headers = {
-      authorization: `Bearer ${this.config.secret}`,
-      'x-tycho-node-id': this.config.id,
-      'x-tycho-session': sessionId,
-    }
-
-    let isOpen = false
-    let closed = false
-    let sendChain = Promise.resolve()
-    let watchdog: NodeJS.Timeout | undefined
-
-    const resetWatchdog = () => {
-      clearTimeout(watchdog)
-      if (closed || this.stopped) return
-      watchdog = setTimeout(() => {
-        httpLink.close()
-      }, HTTP_LINK_WATCHDOG_MS)
-      watchdog.unref()
-    }
-
-    const httpLink: ActiveLink = {
-      transport: 'http',
-      get open() {
-        return isOpen && !closed
-      },
-      send: (packet: ToHost) => {
-        if (!isOpen || closed) return
-        const payload = JSON.stringify(packet)
-        sendChain = sendChain.then(async () => {
-          if (!isOpen || closed) return
-          try {
-            const res = await fetch(sendUrl, {
-              method: 'POST',
-              headers: { ...headers, 'content-type': 'application/json' },
-              body: payload,
-              signal: abort.signal,
-            })
-            if (res.status === 410 || res.status === 401 || res.status === 403 || !res.ok) {
-              httpLink.close()
-            }
-          } catch {
-            httpLink.close()
-          }
-        })
-      },
-      close: () => {
-        if (closed) return
-        closed = true
-        isOpen = false
-        clearTimeout(watchdog)
-        abort.abort()
-        this.handleLinkClosed(httpLink)
-      },
-    }
-
-    this.ws = undefined
-    this.link = httpLink
-    this.activeTransport = 'http'
-
-    void (async () => {
-      try {
-        resetWatchdog()
-        const res = await fetch(streamUrl, {
-          method: 'GET',
-          headers: { ...headers, accept: 'text/event-stream' },
-          signal: abort.signal,
-        })
-        const ct = res.headers.get('content-type') ?? ''
-        if (!res.ok || !ct.includes('text/event-stream') || !res.body) {
-          httpLink.close()
-          return
-        }
-        isOpen = true
-        resetWatchdog()
-        this.sendHelloAndCatchup(httpLink)
-
-        const reader = res.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ''
-        while (!closed && !this.stopped) {
-          const { value, done } = await reader.read()
-          if (done) break
-          resetWatchdog()
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split(/\r?\n/)
-          buffer = lines.pop() ?? ''
-          for (const line of lines) {
-            if (!line || line.startsWith(':')) continue
-            if (line.startsWith('data:')) {
-              const data = line.slice(5).trimStart()
-              if (data) this.handleHostMessage(data, httpLink)
-            }
-          }
-        }
-      } catch {
-        // Handled by finally -> httpLink.close()
-      } finally {
-        httpLink.close()
-      }
-    })()
-
-    return this
-  }
-
   start(): this {
-    const url = this.validateBaseUrl()
-    if (this.config.transport === 'http' || (this.config.transport !== 'ws' && this.useHttpFallback)) {
-      return this.startHttp()
-    }
-    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-
-    const ws = (this.ws = new WebSocket(url, {
-      headers: { authorization: `Bearer ${this.config.secret}` },
-      maxPayload: sizeLimit,
-    }))
-    const wsLink: ActiveLink = {
-      transport: 'ws',
-      get open() {
-        return ws.readyState === WebSocket.OPEN
-      },
-      send: (packet: ToHost) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(packet))
-      },
-      close: () => ws.close(1008),
-    }
-    this.link = wsLink
-    this.activeTransport = 'ws'
-
-    ws.on('open', () => {
-      if (this.stopped || this.link !== wsLink) return
-      this.sendHelloAndCatchup(wsLink)
-    })
-
-    ws.on('message', (raw) => {
-      this.handleHostMessage(raw.toString(), wsLink)
-    })
-
-    ws.on('unexpected-response', (_req, res) => {
-      const status = res.statusCode ?? 0
-      res.resume()
-      if (
-        !this.stopped &&
-        this.link === wsLink &&
-        this.config.transport !== 'ws' &&
-        (status === 426 || status === 400 || status === 200 || status === 404)
-      ) {
-        this.useHttpFallback = true
-        this.handleLinkClosed(wsLink, true)
-        ws.terminate()
-        return
-      }
-      ws.terminate()
-    })
-
-    ws.on('error', () => ws.terminate())
-    ws.on('close', () => this.handleLinkClosed(wsLink))
+    this.transportLink.start()
     return this
   }
 
@@ -612,6 +450,7 @@ export class AgentNode {
     try {
       if (command.op === 'unobserve') {
         this.store.removeActiveWork(job.id)
+        this.managedAuth.delete(topic.id)
         const storedBinding = this.getTopicBinding(topic.id)
         const cachedThread = this.store.getTopicThread(topic.id)
         const matchesBinding =
@@ -697,10 +536,11 @@ export class AgentNode {
       }
       if (this.isSessionIdle(topicId, session)) {
         if (session.unobserveAfterTurn) {
+          this.managedAuth.delete(topicId)
           void this.closeSession(topicId, session)
           return
         }
-        if (session.mcpRefreshNeeded) {
+        if (session.mcpRefreshNeeded || session.authRefreshNeeded) {
           void this.resetNativeHandle(session)
         }
         this.evictIdleSessions()
@@ -743,21 +583,7 @@ export class AgentNode {
   }
 
   async file(topicId: string, file: FileRef): Promise<FileRef> {
-    const url = new URL('/node/file', this.config.url)
-    url.search = new URLSearchParams({ id: file.path, topic: topicId }).toString()
-    const res = await fetch(url, {
-      headers: { authorization: `Bearer ${this.config.secret}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-    })
-    ensure(res.ok, '无法读取附件')
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    ensure(bytes.byteLength <= MAX_UPLOAD, '附件太大')
-    const folder = join(this.config.data, 'attachments', uid())
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    const targetPath = join(folder, basename(file.name).replace(/[^\p{L}\d._ -]/gu, '_') || 'file')
-    await writeFile(targetPath, bytes, { flag: 'wx', mode: 0o600 })
-    return { ...file, path: targetPath }
+    return downloadNodeFile(this.config, topicId, file)
   }
 
   async pump(topicId: string): Promise<void> {
@@ -774,20 +600,7 @@ export class AgentNode {
     if (this.updatingDrivers.has(topic.driver)) return
     if (session?.busy && !session.queue) return
     if (!session) {
-      session = {
-        epoch: 0,
-        starting: false,
-        busy: false,
-        queue: false,
-        dead: false,
-        mcpRefreshNeeded: false,
-        unobserveAfterTurn: false,
-        lastUsed: Date.now(),
-        abort: new AbortController(),
-        owned: new Set(),
-        queued: new Set(),
-        pendingRequests: new Set(),
-      }
+      session = createNodeSession()
       this.sessions.set(topicId, session)
     }
     session.starting = true
@@ -820,10 +633,12 @@ export class AgentNode {
         activeSession.thread = undefined
       }
 
+      const activeAuth = this.managedAuth.get(topicId)
+      const nextAuthFp = activeAuth?.fingerprint
       if (activeSession.dead && activeSession.native) {
         await this.resetNativeHandle(activeSession)
       } else if (
-        activeSession.mcpRefreshNeeded &&
+        (activeSession.mcpRefreshNeeded || activeSession.authRefreshNeeded || activeSession.authFingerprint !== nextAuthFp) &&
         activeSession.native &&
         !activeSession.busy &&
         activeSession.owned.size === 0 &&
@@ -852,6 +667,7 @@ export class AgentNode {
         activeSession.driver = topic.driver
         activeSession.cwd = topic.cwd
         activeSession.thread = effectiveThread
+        activeSession.authFingerprint = nextAuthFp
         const handleEpoch = ++activeSession.epoch
         const handleEmit = (event: NativeEvent) => {
           if (this.sessions.get(topicId) === activeSession && activeSession.epoch === handleEpoch) {
@@ -867,11 +683,13 @@ export class AgentNode {
             cwd: topic.cwd,
             thread: effectiveThread,
             settings: topic.settings,
+            ...(activeAuth ? { auth: activeAuth, redactSecrets: [activeAuth.secret] } : {}),
             signal: activeSession.abort.signal,
           },
           handleEmit,
         )
         activeSession.mcpRefreshNeeded = false
+        activeSession.authRefreshNeeded = false
       }
       if (command.op === 'observe') {
         if (this.stopped || this.link !== link || !link.open) return
@@ -893,13 +711,18 @@ export class AgentNode {
       await activeSession.native.send({ ...input, files })
     } catch (err) {
       if (!this.stopped && (attempted || (this.link === link && link.open))) {
+        const activeAuth = this.managedAuth.get(topicId)
+        const safeText = scrubSecrets(
+          err instanceof Error ? err.message : String(err),
+          activeAuth ? [activeAuth.secret] : undefined,
+        )
         this.store.write(() => {
           this.store.removeActiveWork(job.id)
           emit({
             type: 'status',
             id: command.op === 'send' ? command.input.id : undefined,
             state: attempted ? 'unconfirmed' : 'failed',
-            text: err instanceof Error ? err.message : String(err),
+            text: safeText,
           })
         })
         this.send({ type: 'accepted', id: job.id })
@@ -929,9 +752,9 @@ export class AgentNode {
 
   async close(): Promise<void> {
     this.stopped = true
-    clearTimeout(this.reconnect)
-    this.link?.close()
-    this.ws?.close()
+    this.wireAuth.clear()
+    this.managedAuth.clear()
+    this.transportLink.close()
     await Promise.allSettled(
       [...this.sessions.values()].map(async (session) => {
         session.abort.abort()

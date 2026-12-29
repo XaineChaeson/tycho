@@ -226,13 +226,17 @@ test(
     await wait('DSH 权限会被原生端持久记住。')
 
     await p.getByRole('radio', { name: /完全自动 \(Turbo\)/ }).click()
-    const confirmStrip = p.getByRole('alert')
-    await confirmStrip.waitFor()
-    await confirmStrip.getByRole('button', { name: '取消', exact: true }).click()
+    const confirmDlg = p.getByRole('alertdialog')
+    await confirmDlg.waitFor()
+    await confirmDlg.getByRole('button', { name: '取消', exact: true }).click()
+    await confirmDlg.waitFor({ state: 'hidden' })
     assert.equal(host.store.needTopic(topic.id).settings.custom_perm, undefined)
 
+    await permBtn.click()
     await p.getByRole('radio', { name: /完全自动 \(Turbo\)/ }).click()
-    await p.getByRole('alert').getByRole('button', { name: '确认应用', exact: true }).click()
+    await confirmDlg.waitFor()
+    await confirmDlg.getByRole('button', { name: '确认应用', exact: true }).click()
+    await confirmDlg.waitFor({ state: 'hidden' })
     await p.getByRole('button', { name: /权限 · 完全自动 \(Turbo\)/ }).waitFor()
     assert.equal(host.store.needTopic(topic.id).settings.custom_perm, 'turbo')
 
@@ -244,7 +248,7 @@ test(
 
     // === 2. Native thread list, preview & in-place rebind ===
     const topicsCountBefore = host.hub.state().topics.length
-    await p.getByRole('button', { name: /^设备甲 · / }).click()
+    await p.getByRole('button', { name: /^设备甲 · / }).first().click()
     const locSheet = p.getByRole('dialog', { name: '选择执行环境' })
     await locSheet.waitFor()
     await locSheet.getByRole('button', { name: /新线程乙/ }).click()

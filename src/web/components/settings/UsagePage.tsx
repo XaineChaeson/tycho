@@ -1,110 +1,28 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Gauge, RefreshCw } from 'lucide-react'
+import { Gauge, Monitor, RefreshCw } from 'lucide-react'
 import { Suspense, lazy, useMemo, useState } from 'react'
 import type { QuotaEntry, Usage } from '../../../modules/identity/groups.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
+import { dedupeQuotaEntries, extractQuotaMeters } from '../../lib/quota.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
 import {
   Button, EmptyState, ErrorState, FilterBar, KpiStrip, Lozenge, MeterBar, PageHeader,
-  SegmentedControl, Select, Skeleton, SkeletonCard, SkeletonTable, StatusDot, cn, toast,
+  SegmentedControl, Select, Skeleton, SkeletonCard, SkeletonTable, StatusDot, Tooltip, cn, toast,
   type SelectOption, type StatusTone,
 } from '../ui/index.ts'
 import type { UsageDayPoint } from './UsageChart.tsx'
 
 const UsageChart = lazy(() => import('./UsageChart.tsx').then((m) => ({ default: m.UsageChart })))
 
-type Rec = Record<string, unknown>
 type UsageReply = { tz: string; summary: Usage; byRoute: Usage[]; byDay: UsageDayPoint[] }
-type MeterRow = { label: string; pct: number; remainingPct: number; displayText: string; resetText?: string }
 type RangeKey = '7' | '30' | '0'
 
-const isObj = (v: unknown): v is Rec => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 const fmtUsd = (cost: number) => (cost > 0 && cost < 0.01 ? `US$${cost.toFixed(4)}` : `US$${cost.toFixed(2)}`)
-const fmtDur = (m: unknown) =>
-  typeof m !== 'number' || !Number.isFinite(m) || m <= 0
-    ? ''
-    : m % 1440 === 0
-      ? `${m / 1440}d`
-      : m % 60 === 0
-        ? `${m / 60}h`
-        : `${Math.round(m)}m`
 
 const statusBadgeTone = (s?: string): StatusTone =>
   s === 'confirmed' ? 'success' : s === 'quota_only' ? 'info' : s === 'signed_out' ? 'warning' : 'neutral'
-
-function extractMeters(
-  usage: unknown,
-  tr: (k: any, ...a: Array<string | number>) => string,
-  fmtDate: (v: number | string) => string,
-) {
-  const meters: MeterRow[] = []
-  const notes: string[] = []
-  if (!isObj(usage)) return { meters, notes }
-
-  const fmtReset = (v: unknown) =>
-    typeof v === 'number' && v > 0
-      ? fmtDate(v > 1e12 ? v : v > 1e9 ? v * 1000 : v)
-      : typeof v === 'string' && v.trim()
-        ? (Number.isFinite(Date.parse(v)) ? fmtDate(v) : v.trim())
-        : ''
-
-  const pushWin = (w: Rec, prefix: string, fb: string) => {
-    const rRem =
-      typeof w.remainingPercent === 'number'
-        ? w.remainingPercent
-        : typeof w.remaining_percent === 'number'
-          ? w.remaining_percent
-          : typeof w.remaining_fraction === 'number'
-            ? w.remaining_fraction * 100
-            : undefined
-    const rUsed =
-      typeof w.usedPercent === 'number'
-        ? w.usedPercent
-        : typeof w.used_percent === 'number'
-          ? w.used_percent
-          : undefined
-    if (rRem === undefined && rUsed === undefined) return
-    const rem = Math.max(0, Math.min(100, Math.round(rRem ?? 100 - rUsed!)))
-    const rst = fmtReset(w.resetsAt ?? w.resets_at)
-    meters.push({
-      label: [prefix, fmtDur(w.windowDurationMins ?? w.window_duration_mins) || fb].filter(Boolean).join(' · '),
-      pct: rem,
-      remainingPct: rem,
-      displayText: tr('剩余 {0}%', rem),
-      resetText: rst ? tr('重置于 {0}', rst) : undefined,
-    })
-  }
-
-  const visit = (o: Rec, fb = '') => {
-    const name =
-      typeof o.limitName === 'string'
-        ? o.limitName
-        : typeof o.limit_name === 'string'
-          ? o.limit_name
-          : fb
-    const plan = o.planType ?? o.plan_type ?? o.plan
-    if (typeof plan === 'string' && plan) notes.push([name, tr('方案 {0}', plan)].filter(Boolean).join(': '))
-    if (isObj(o.primary)) pushWin(o.primary, name, '5h')
-    if (isObj(o.secondary)) pushWin(o.secondary, name, '7d')
-    if (isObj(o.credits)) {
-      if (o.credits.unlimited === true) notes.push(tr('无限额度'))
-      else if (o.credits.balance != null) notes.push(tr('余额 {0}', String(o.credits.balance)))
-    }
-    if (!isObj(o.primary) && !isObj(o.secondary)) pushWin(o, name, '')
-  }
-
-  const primary = isObj(usage.rateLimits) ? usage.rateLimits : undefined
-  const pid = primary && typeof primary.limitId === 'string' ? primary.limitId : undefined
-  if (primary) visit(primary)
-  if (isObj(usage.rateLimitsByLimitId)) {
-    for (const [id, v] of Object.entries(usage.rateLimitsByLimitId)) {
-      if (!(id === pid && primary) && isObj(v)) visit(v, id)
-    }
-  }
-  return { meters, notes: [...new Set(notes)] }
-}
 
 export function UsagePage() {
   const { tr, fmtDate, lang } = useLocale()
@@ -151,8 +69,8 @@ export function UsagePage() {
   )
 
   const quotaCards = useMemo(
-    () => (quotaQ.data?.items ?? []).filter((q) => q.plan || (q.usage && Object.keys(q.usage).length > 0)),
-    [quotaQ.data?.items],
+    () => dedupeQuotaEntries(quotaQ.data?.items ?? [], state.nodes),
+    [quotaQ.data?.items, state.nodes],
   )
 
   const routes = useMemo(
@@ -340,15 +258,22 @@ export function UsagePage() {
         <EmptyState icon={<Gauge className="h-5 w-5" />} title={tr('未检测到可用额度')} />
       ) : (
         <div className="grid grid-cols-1 items-start gap-3.5 md:grid-cols-2">
-          {quotaCards.map((q) => {
-            const { meters, notes } = extractMeters(q.usage, tr, fmtDate)
+          {quotaCards.map((card) => {
+            const q = card.winner
+            const { meters, notes } = extractQuotaMeters(q.usage, tr, fmtDate)
+            const title = card.identified
+              ? [q.label || q.driver, q.account].filter(Boolean).join(' · ')
+              : [q.nodeName, q.label || q.driver].filter(Boolean).join(' · ')
+            const visibleMembers = card.members.slice(0, 3)
+            const extraMembers = card.members.length - visibleMembers.length
+
             return (
               <article
-                key={`${q.node}:${q.driver}`}
+                key={card.groupKey}
                 className="flex flex-col gap-3.5 rounded-card border border-border bg-card p-4"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex min-w-[min(240px,100%)] flex-1 items-start gap-2.5">
                     <span
                       aria-hidden="true"
                       className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-subtle text-content-secondary"
@@ -356,19 +281,70 @@ export function UsagePage() {
                       <Gauge className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold text-content">
-                        {[q.nodeName, q.label || q.driver, q.account].filter(Boolean).join(' · ')}
+                      <div title={title} className="truncate font-semibold text-content">
+                        {title}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-caption text-content-secondary tabular">
-                        <StatusDot
-                          tone={q.online ? 'online' : 'offline'}
-                          label={q.updatedAt ? tr('更新于 {0}', fmtDate(q.updatedAt)) : q.online ? tr('在线') : tr('离线')}
-                        />
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-content-secondary tabular">
+                        {card.members.length > 1 ? (
+                          <>
+                            {visibleMembers.map((m) => (
+                              <StatusDot
+                                key={m.node}
+                                tone={m.online ? 'online' : 'offline'}
+                                label={m.nodeName}
+                              />
+                            ))}
+                            {extraMembers > 0 && (
+                              <span className="text-content-tertiary">+{extraMembers}</span>
+                            )}
+                            {q.updatedAt && (
+                              <span className="whitespace-nowrap text-content-tertiary">
+                                {tr('更新于 {0}', fmtDate(q.updatedAt))}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <StatusDot tone={q.online ? 'online' : 'offline'} label={q.nodeName} />
+                            {q.updatedAt && (
+                              <span className="whitespace-nowrap text-content-tertiary">
+                                {tr('更新于 {0}', fmtDate(q.updatedAt))}
+                              </span>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {q.plan && <Lozenge tone="info">{q.plan}</Lozenge>}
+                    {card.members.length > 1 && (
+                      <Tooltip
+                        content={
+                          <div className="flex flex-col gap-1">
+                            <div className="font-medium text-content">{tr('共享此账号额度的机器')}</div>
+                            {card.members.map((m) => (
+                              <div key={m.node} className="flex items-center justify-between gap-3 tabular">
+                                <StatusDot tone={m.online ? 'online' : 'offline'} label={m.nodeName} />
+                                {m.updatedAt && (
+                                  <span className="text-content-tertiary">{fmtDate(m.updatedAt)}</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="inline-flex [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center rounded-lozenge focus-visible:outline-2 focus-visible:outline-focus cursor-pointer"
+                        >
+                          <Lozenge tone="neutral">
+                            <Monitor className="h-3 w-3" aria-hidden="true" />
+                            <span>{tr('{0} 台机器共享', card.members.length)}</span>
+                          </Lozenge>
+                        </button>
+                      </Tooltip>
+                    )}
                     {q.status && (
                       <Lozenge tone={statusBadgeTone(q.status)}>
                         {q.status === 'confirmed'

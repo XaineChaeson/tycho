@@ -1,11 +1,10 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
-  AlertTriangle, Archive, ArchiveRestore, ArrowRight, Cpu, FolderCog, KeyRound, Share2, Sliders,
+  AlertTriangle, Archive, ArchiveRestore, ArrowRight, Cpu, FolderCog, Share2, Sliders,
   Sparkles, Trash2, Users, Webhook,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import type { Control, Driver, Machine, Project } from '../../../contracts/api.ts'
-import { groups, type ProjectLoginScope } from '../../../modules/identity/groups.ts'
 import { api } from '../../lib/api.ts'
 import {
   applyModelChange, cleanSettings, effectiveEffortControl, eligibleMachines, isEffortControl,
@@ -17,13 +16,14 @@ import {
 } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
-  Button, Checkbox, ErrorState, LoadingState, Lozenge, PageHeader, Select, SettingRow,
-  SettingsGroup, StatusDot, Switch, TypedDeleteDialog, cn, toast, type SelectOption,
+  Button, Checkbox, Lozenge, PageHeader, Select, SettingRow, SettingsGroup, StatusDot, Switch,
+  TypedDeleteDialog, cn, toast, type SelectOption,
 } from '../ui/index.ts'
 import {
   Callout, DriverAuthControl, Field, INPUT_CLS, SecretDialog, SignInDialog, SimpleTable,
   TEXTAREA_CLS, loginStateText, useConfirm,
 } from '../settings/shared.tsx'
+import { ProjectAccountSection } from './ProjectAccountSection.tsx'
 
 type ImSourceBrief = { id: string; name: string; project?: string; mode?: string; enabled?: boolean }
 type ImStatusBrief = { sources?: ImSourceBrief[] }
@@ -59,11 +59,10 @@ export function ProjectSettings({
 }) {
   const { tr, trLabel } = useLocale()
   const state = useStateSnapshot()
-  const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
 
   const live = state.projects.find((x) => x.id === project.id) ?? project
-  const parent = live.parent ? state.projects.find((q) => q.id === live.parent) : undefined
+  const parent = live.parent ? state.projects.find((q) => q.id === live.parent && !q.archived) : undefined
   const allowedNodes = useMemo(
     () => eligibleMachines({ ...live, machines: undefined }, state.nodes, state.projects),
     [live.parent, state.nodes, state.projects],
@@ -81,17 +80,9 @@ export function ProjectSettings({
   } | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [probed, setProbed] = useState<Control[] | null>(null)
-  const [pinnedLogin, setPinnedLogin] = useState('')
-  const [allowlist, setAllowlist] = useState<string[]>([])
-  const [scopeBusy, setScopeBusy] = useState(false)
 
-  const syncLive = (p: Project) => {
-    setBaseSig(sigOf(p)); setD(toDraft(p)); setDirty(false); setSaveErr(null)
-  }
-
-  const patch = (next: Partial<typeof d>) => {
-    setD((prev) => ({ ...prev, ...next })); setDirty(true); setSaveErr(null)
-  }
+  const syncLive = (p: Project) => { setBaseSig(sigOf(p)); setD(toDraft(p)); setDirty(false); setSaveErr(null) }
+  const patch = (next: Partial<typeof d>) => { setD((prev) => ({ ...prev, ...next })); setDirty(true); setSaveErr(null) }
 
   useEffect(() => { syncLive(live) }, [live.id])
   useEffect(() => { if (!dirty && liveSig !== baseSig) syncLive(live) }, [liveSig, dirty, baseSig])
@@ -102,33 +93,11 @@ export function ProjectSettings({
     return () => window.removeEventListener('beforeunload', onUnload)
   }, [dirty])
 
-  const acctQ = useQuery({
-    queryKey: ['project-accounts', live.id],
-    queryFn: () =>
-      api<{ choice?: { node: string; driver: string; account?: string; label?: string } | null }>(
-        `/api/accounts?project=${encodeURIComponent(live.id)}`,
-      ),
-    enabled: section === 'execution',
-  })
-
-  const scopeQ = useQuery({
-    queryKey: ['project-scope', live.id],
-    queryFn: () =>
-      api<ProjectLoginScope>(`/api/accounts/project-scope?project=${encodeURIComponent(live.id)}`),
-    enabled: section === 'execution',
-  })
-
   const imQ = useQuery({
     queryKey: ['im-status'],
     queryFn: () => api<ImStatusBrief>('/api/im/status').catch(() => null),
     enabled: section === 'collaboration',
   })
-
-  useEffect(() => {
-    if (!scopeQ.data) return
-    setPinnedLogin(scopeQ.data.pinned ? `${scopeQ.data.pinned.node}::${scopeQ.data.pinned.driver}` : '')
-    setAllowlist(scopeQ.data.allowlist ?? [])
-  }, [scopeQ.data])
 
   const eligibleList = d.limited ? allowedNodes.filter((n) => d.machines.includes(n.id)) : allowedNodes
   const activeNode = eligibleList.find((n) => n.id === d.node)
@@ -213,28 +182,6 @@ export function ProjectSettings({
     }
   }
 
-  const saveScope = async () => {
-    setScopeBusy(true)
-    try {
-      await api('/api/accounts/project-scope', {
-        project: live.id,
-        pinned: pinnedLogin
-          ? { node: pinnedLogin.split('::')[0]!, driver: pinnedLogin.split('::')[1]! }
-          : null,
-        allowlist,
-      })
-      toast({ title: tr('已更新项目登录范围'), tone: 'success' })
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['project-scope', live.id] }),
-        qc.invalidateQueries({ queryKey: ['project-accounts', live.id] }),
-      ])
-    } catch (e) {
-      toast(e as Error)
-    } finally {
-      setScopeBusy(false)
-    }
-  }
-
   const leaveProject = () => {
     const next = state.projects.find((x) => !x.archived && x.id !== live.id)
     if (next) navigateProject(next.id, undefined, 'chat')
@@ -283,23 +230,31 @@ export function ProjectSettings({
     })),
   ], [activeNode?.drivers, tr])
 
-  const pinnedOptions = useMemo<SelectOption[]>(() => [
-    { value: '', label: tr('不固定（按全局偏好）') },
-    ...state.nodes.flatMap((n) => n.drivers.map((dr) => ({
-      value: `${n.id}::${dr.id}`,
-      label: dr.account ? `${dr.label} (${dr.account})` : dr.label,
-      group: n.name,
-      statusDot: (n.online ? 'online' : 'offline') as 'online' | 'offline',
-    }))),
-  ], [state.nodes, tr])
-
   const projectWebhooks = useMemo(
     () => (imQ.data?.sources ?? []).filter((s) => s.project === live.id),
     [imQ.data?.sources, live.id],
   )
-  const otherProjects = state.projects.filter((q) => q.id !== live.id && !q.archived)
-  const childProjects = state.projects.filter((q) => q.parent === live.id && !q.archived)
-  const idGroups = useMemo(() => groups(state.nodes), [state.nodes])
+  const childProjects = useMemo(
+    () => state.projects.filter((q) => q.parent === live.id && !q.archived),
+    [state.projects, live.id],
+  )
+  const siblingProjects = useMemo(
+    () => (live.parent ? state.projects.filter((q) => q.parent === live.parent && q.id !== live.id && !q.archived) : []),
+    [state.projects, live.parent, live.id],
+  )
+  const familyIds = useMemo(() => {
+    const set = new Set<string>()
+    if (parent) set.add(parent.id)
+    for (const q of childProjects) set.add(q.id)
+    for (const q of siblingProjects) set.add(q.id)
+    return set
+  }, [parent, childProjects, siblingProjects])
+
+  const externalProjects = useMemo(
+    () => state.projects.filter((q) => q.id !== live.id && !q.archived && !familyIds.has(q.id)),
+    [state.projects, live.id, familyIds],
+  )
+
   const previewGlyph = (d.icon.trim() || d.name.trim() || '?').slice(0, 2)
 
   return (
@@ -497,58 +452,7 @@ export function ProjectSettings({
                   </SettingsGroup>
                 )}
 
-                <SettingsGroup
-                  icon={<KeyRound className="h-4 w-4" />}
-                  title={tr('新对话首选登录')}
-                  description={
-                    acctQ.data?.choice
-                      ? `${state.nodes.find((n) => n.id === acctQ.data!.choice!.node)?.name || ''} · ${acctQ.data.choice.label || acctQ.data.choice.driver}${acctQ.data.choice.account ? ` (${acctQ.data.choice.account})` : ''}`
-                      : tr('按项目限定允许使用的登录账号或固定执行机器与工具。')
-                  }
-                  footer={
-                    !scopeQ.isLoading && !scopeQ.error ? (
-                      <Button size="sm" variant="primary" disabled={scopeBusy} onClick={() => void saveScope()}>
-                        {tr('保存项目范围')}
-                      </Button>
-                    ) : undefined
-                  }
-                >
-                  <div className="flex flex-col gap-3.5 p-4">
-                    {scopeQ.isLoading ? (
-                      <LoadingState />
-                    ) : scopeQ.error ? (
-                      <ErrorState message={(scopeQ.error as Error).message} onRetry={() => void scopeQ.refetch()} />
-                    ) : (
-                      <>
-                        <SelectField label={tr('固定执行机器与工具')}>
-                          <Select
-                            ariaLabel={tr('固定执行机器与工具')}
-                            value={pinnedLogin}
-                            onValueChange={setPinnedLogin}
-                            options={pinnedOptions}
-                          />
-                        </SelectField>
-                        {idGroups.length > 0 && (
-                          <div className="flex flex-col gap-2">
-                            <span className="text-caption font-medium text-content-secondary">
-                              {tr('允许使用的登录（留空表示不限）')}
-                            </span>
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              {idGroups.map((g) => (
-                                <Checkbox
-                                  key={g.key}
-                                  label={`${g.members[0]?.driver.label ?? g.adapter}${g.account ? ` · ${g.account}` : ''}`}
-                                  checked={allowlist.includes(g.key)}
-                                  onCheckedChange={(checked) => setAllowlist((p) => toggleList(p, g.key, checked))}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </SettingsGroup>
+                <ProjectAccountSection project={live} activeNode={activeNode} activeDriver={activeDriver} />
               </>
             )}
 
@@ -585,13 +489,34 @@ export function ProjectSettings({
                 </SettingsGroup>
 
                 <SettingsGroup icon={<Users className="h-4 w-4" />} title={tr('子项目与协作')}>
+                  <div className="px-4 py-3">
+                    <Callout tone="info">
+                      <span className="text-caption">
+                        {tr('同项目树内（主项目 ↔ 子项目/分管 ↔ 同级分管）默认自动互通，无需手动勾选；以下仅用于授权跨项目协作。')}
+                      </span>
+                    </Callout>
+                  </div>
+
                   {parent ? (
-                    <SettingRow label={tr('主项目')}>
-                      <Button size="sm" onClick={() => navigateProject(parent.id, undefined, 'settings')}>
-                        <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{`${tr('主项目 · ')}${parent.name}`}</span>
-                      </Button>
-                    </SettingRow>
+                    <>
+                      <SettingRow label={tr('主项目')} badge={<Lozenge tone="success">{tr('默认互通')}</Lozenge>}>
+                        <Button size="sm" onClick={() => navigateProject(parent.id, undefined, 'settings')}>
+                          <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{`${tr('主项目 · ')}${parent.name}`}</span>
+                        </Button>
+                      </SettingRow>
+                      {siblingProjects.length > 0 && (
+                        <SettingRow label={tr('同级分管')} badge={<Lozenge tone="success">{tr('默认互通')}</Lozenge>}>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {siblingProjects.map((sib) => (
+                              <Button key={sib.id} size="sm" variant="ghost" onClick={() => navigateProject(sib.id, undefined, 'chat')}>
+                                {sib.name}
+                              </Button>
+                            ))}
+                          </div>
+                        </SettingRow>
+                      )}
+                    </>
                   ) : childProjects.length > 0 ? (
                     <SimpleTable
                       flush
@@ -600,7 +525,10 @@ export function ProjectSettings({
                       rows={childProjects.map((q) => ({
                         key: q.id,
                         cells: [
-                          <span className="font-medium text-content">{q.name}</span>,
+                          <span className="inline-flex flex-wrap items-center gap-2 font-medium text-content">
+                            <span>{q.name}</span>
+                            <Lozenge tone="success">{tr('默认互通')}</Lozenge>
+                          </span>,
                           <span className="text-content-secondary">
                             {[state.nodes.find((n) => n.id === q.node)?.name, q.driver].filter(Boolean).join(' · ') || '—'}
                           </span>,
@@ -613,11 +541,12 @@ export function ProjectSettings({
                       {tr('在左侧项目菜单中选择「新建子项目」。')}
                     </div>
                   )}
-                  {otherProjects.length > 0 && (
+
+                  {externalProjects.length > 0 && (
                     <div className="flex flex-col gap-2 p-4">
                       <span className="text-caption font-medium text-content-secondary">{tr('允许联系的项目')}</span>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {otherProjects.map((q) => (
+                        {externalProjects.map((q) => (
                           <Checkbox
                             key={q.id}
                             label={q.parent ? `${state.projects.find((x) => x.id === q.parent)?.name || tr('主项目')} · ${q.name}` : q.name}

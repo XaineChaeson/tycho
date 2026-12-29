@@ -2,11 +2,82 @@ import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Emit, NativeConfig, NativeEvent, Option } from '../contracts/native.ts'
+import type { Control, Emit, NativeConfig, NativeEvent, Option } from '../contracts/native.ts'
 
 export type Row = Record<string, any>
 
 const MAX_STDERR_TAIL = 4096
+
+export function secretsFromConfig(cfg: Pick<NativeConfig, 'auth' | 'redactSecrets'>): string[] {
+  const list: string[] = []
+  if (cfg.auth?.secret) list.push(cfg.auth.secret)
+  if (cfg.redactSecrets?.length) {
+    for (const item of cfg.redactSecrets) {
+      if (item && !list.includes(item)) list.push(item)
+    }
+  }
+  return list
+}
+
+export function scrubSecrets(text: string, secrets?: readonly string[]): string {
+  if (!text) return text
+  let out = text
+  if (secrets?.length) {
+    for (const raw of secrets) {
+      const secret = raw?.trim()
+      if (!secret || secret.length < 4) continue
+      out = out.replaceAll(secret, '[REDACTED]')
+      if (secret.length >= 8) {
+        const encoded = encodeURIComponent(secret)
+        if (encoded !== secret) out = out.replaceAll(encoded, '[REDACTED]')
+        const b64 = Buffer.from(secret, 'utf8').toString('base64')
+        if (b64 !== secret) out = out.replaceAll(b64, '[REDACTED]')
+      }
+    }
+  }
+  return out
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]')
+    .replace(/\bAIza[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]')
+    .replace(/(x-(?:goog-)?api-key\s*[:=]\s*)\S+/gi, '$1[REDACTED]')
+}
+
+export function scrubError(err: unknown, secrets?: readonly string[]): Error {
+  if (err instanceof Error) {
+    const cleaned = scrubSecrets(err.message, secrets)
+    if (cleaned === err.message) return err
+    const copy = new Error(cleaned)
+    copy.name = err.name
+    if ('code' in err && (err as { code?: unknown }).code !== undefined) {
+      ;(copy as { code?: unknown }).code = (err as { code?: unknown }).code
+    }
+    if ('status' in err && (err as { status?: unknown }).status !== undefined) {
+      ;(copy as { status?: unknown }).status = (err as { status?: unknown }).status
+    }
+    return copy
+  }
+  return new Error(scrubSecrets(String(err), secrets))
+}
+
+export function mergeAuthModelsControl(controls: Control[], authModels?: readonly string[]): Control[] {
+  if (!authModels?.length) return controls
+  const extra: Option[] = authModels
+    .map((m) => m.trim())
+    .filter(Boolean)
+    .map((id) => ({ id, label: id }))
+  if (!extra.length) return controls
+  const idx = controls.findIndex((c) => c.id === 'model' || c.category === 'model')
+  if (idx < 0) {
+    return [
+      { id: 'model', label: '模型', category: 'model', scope: 'session', source: 'config', options: extra },
+      ...controls,
+    ]
+  }
+  const existing = controls[idx]!
+  const seen = new Set(extra.map((o) => o.id))
+  const merged = [...extra, ...existing.options.filter((o) => !seen.has(o.id))]
+  return controls.map((c, i) => (i === idx ? { ...c, options: merged } : c))
+}
 
 function quoteCmdArg(arg: string): string {
   if (/[\r\n\0]/.test(arg)) {
@@ -78,11 +149,12 @@ export function pipe(cfg: NativeConfig, args: string[], receive: (msg: Row) => v
   let stopped = false
   let error: Error | undefined
   let stderrTail = ''
+  const redact = secretsFromConfig(cfg)
 
   function fail(err: Error) {
     if (error) return
-    error = err
-    resolve(err)
+    error = scrubError(err, redact)
+    resolve(error)
     void close()
   }
 
@@ -111,7 +183,7 @@ export function pipe(cfg: NativeConfig, args: string[], receive: (msg: Row) => v
   child.once('close', (code, signal) => {
     cfg.signal.removeEventListener('abort', close)
     exits.resolve()
-    const tail = stderrTail.trim()
+    const tail = scrubSecrets(stderrTail.trim(), redact)
     const detail = tail ? `: ${tail.slice(-500)}` : ''
     fail(Error(`原生程序已退出 (${signal ?? code})${detail}`))
   })

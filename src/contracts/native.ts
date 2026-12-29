@@ -6,6 +6,8 @@ import type {
   DriverUpdatePlan,
   GatewaySpec,
   Input,
+  ManagedApiProtocol,
+  ManagedAuthMode,
   NativeCommand,
   NativeEvent,
   ProbeStatus,
@@ -22,6 +24,8 @@ export type {
   FileRef,
   GatewaySpec,
   Input,
+  ManagedApiProtocol,
+  ManagedAuthMode,
   NativeCommand,
   NativeEvent,
   NativeEventType,
@@ -33,6 +37,20 @@ export type {
   ThreadSummary,
   Usage,
 } from './browser.ts'
+
+export type ManagedAuthRuntime = {
+  id: string
+  accountId: string
+  adapter: string
+  api: ManagedApiProtocol
+  authMode?: ManagedAuthMode
+  providerUrl?: string
+  models?: string[]
+  secret: string
+  fingerprint: string
+}
+
+export type ResolvedManagedAuth = ManagedAuthRuntime
 
 export type McpServerConfig = {
   name: string
@@ -49,6 +67,8 @@ export type NativeConfig = {
   mcp?: McpServerConfig[]
   thread?: string
   settings?: Record<string, string>
+  auth?: ManagedAuthRuntime
+  redactSecrets?: readonly string[]
   signal: AbortSignal
 }
 
@@ -90,6 +110,7 @@ export type InstalledDriver = {
   controls?: Control[]
   commands?: NativeCommand[]
   canSignIn?: boolean
+  canSignOut?: boolean
   updatePlan?: DriverUpdatePlan
   probeStatus?: ProbeStatus
   probeError?: string
@@ -108,6 +129,7 @@ export interface HarnessAdapter {
   ): Promise<NativeCommand[]>
   parseStatus?(output: string, exit: number | null): Partial<DiscoverResult>
   signInArgs?(installed: InstalledDriver): string[] | undefined
+  signOutArgs?(installed: InstalledDriver): string[] | undefined
   configureGateway?(installed: InstalledDriver, gateway: GatewaySpec): InstalledDriver
   listThreads?(installed: InstalledDriver, cwd?: string, limit?: number): Promise<ThreadSummary[]>
   previewThread?(

@@ -1,18 +1,29 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import type { AssetManifest, Entry, State, Topic } from '../contracts/api.ts'
+import type { Entry, State } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { NativeEvent } from '../contracts/native.ts'
 import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
+import { handleManagedAccountsRoute } from '../modules/identity/managed.ts'
+import { encryptLegacyAccountSecrets } from '../modules/identity/secrets.ts'
 import { Store, type StoredFile } from '../store/store.ts'
 import { inside } from '../util/path.ts'
+import {
+  applyDefaultResponseHeaders,
+  detectFileMime,
+  resolveHostHttpConfig,
+  resolvePublicUrl,
+  serveStoredFile,
+  StaticAssetServer,
+} from './assets.ts'
 import { AuthManager } from './auth.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
 import { DriverUpdateManager } from './driver-updates.ts'
 import { hasAuthoritativeCatalog, Hub, overlayDriverControls } from './hub.ts'
 import { NodeLinkServer, type NodeVersionMeta } from './node-link.ts'
+import { buildMachineJoinInfo, manageMachineFolders, signOutMachineDriver } from './routes/inspect.ts'
 import { SseBroker } from './sse.ts'
 
 export type Request = {
@@ -45,102 +56,6 @@ export type Config = {
   assets?: string
   routes?: Route[]
   publicRoute?: Route
-}
-
-type ResolvedAssetEntry = {
-  absPath: string
-  mime: string
-  immutable: boolean
-}
-
-const STATIC_ASSETS: Record<string, { path: string; mime: string; immutable: boolean }> = {
-  '/': { path: 'index.html', mime: 'text/html; charset=utf-8', immutable: false },
-  '/index.html': { path: 'index.html', mime: 'text/html; charset=utf-8', immutable: false },
-  '/app.js': { path: 'app.js', mime: 'text/javascript; charset=utf-8', immutable: false },
-  '/app.css': { path: 'app.css', mime: 'text/css; charset=utf-8', immutable: false },
-  '/favicon.svg': { path: 'favicon.svg', mime: 'image/svg+xml', immutable: false },
-  '/manifest.webmanifest': { path: 'manifest.webmanifest', mime: 'application/manifest+json; charset=utf-8', immutable: false },
-  '/sw.js': { path: 'sw.js', mime: 'text/javascript; charset=utf-8', immutable: false },
-  '/icon-192.png': { path: 'icon-192.png', mime: 'image/png', immutable: false },
-  '/icon-512.png': { path: 'icon-512.png', mime: 'image/png', immutable: false },
-}
-
-const ASSET_MANIFEST_FILE = 'asset-manifest.json'
-const FORBIDDEN_RAW_PATH_RE = /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c|\\|\0/i
-
-function isSafeRelativeAssetPath(rel: string): boolean {
-  if (!rel || rel.startsWith('/') || rel.includes('\\') || rel.includes('\0')) return false
-  const lower = rel.toLowerCase()
-  if (lower === ASSET_MANIFEST_FILE || lower.endsWith(`/${ASSET_MANIFEST_FILE}`) || lower.endsWith('.map')) return false
-  const segments = rel.split('/')
-  return segments.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
-}
-
-function isSafeAssetUrlPath(urlPath: string): boolean {
-  if (!urlPath.startsWith('/') || urlPath.includes('\\') || urlPath.includes('\0')) return false
-  const lower = urlPath.toLowerCase()
-  if (lower === `/${ASSET_MANIFEST_FILE}` || lower.endsWith('.map')) return false
-  return !urlPath.split('/').includes('..')
-}
-
-function buildFallbackAllowlist(assetsRoot: string): Map<string, ResolvedAssetEntry> {
-  const out = new Map<string, ResolvedAssetEntry>()
-  for (const [urlPath, entry] of Object.entries(STATIC_ASSETS)) {
-    out.set(urlPath, {
-      absPath: resolve(assetsRoot, entry.path),
-      mime: entry.mime,
-      immutable: false,
-    })
-  }
-  return out
-}
-
-function parseAssetManifest(assetsRoot: string, raw: string): Map<string, ResolvedAssetEntry> {
-  const out = new Map<string, ResolvedAssetEntry>()
-  let parsed: AssetManifest
-  try {
-    parsed = JSON.parse(raw) as AssetManifest
-  } catch {
-    return out
-  }
-  if (!parsed || parsed.version !== 1 || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
-    return out
-  }
-  for (const [urlPath, entry] of Object.entries(parsed.files)) {
-    if (!isSafeAssetUrlPath(urlPath) || !entry || typeof entry !== 'object') continue
-    if (typeof entry.path !== 'string' || !isSafeRelativeAssetPath(entry.path)) continue
-    if (typeof entry.mime !== 'string' || !entry.mime.trim() || /[\r\n]/.test(entry.mime)) continue
-    const absPath = resolve(assetsRoot, ...entry.path.split('/'))
-    if (absPath === assetsRoot || !inside(assetsRoot, absPath)) continue
-    const immutable =
-      entry.immutable === true &&
-      entry.path.startsWith('assets/') &&
-      urlPath !== '/' &&
-      urlPath !== '/index.html' &&
-      urlPath !== '/sw.js'
-    out.set(urlPath, { absPath, mime: entry.mime.trim(), immutable })
-  }
-  return out
-}
-
-const DEFAULT_ASSETS_DIR = join(import.meta.dirname, '..', '..', 'dist')
-
-const CSP_HEADER =
-  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
-
-const SAFE_INLINE_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp'])
-
-function detectFileMime(bytes: Buffer, declaredMime: string | undefined): string {
-  const prefix = bytes.subarray(0, 16).toString('hex')
-  if (prefix.startsWith('89504e470d0a1a0a')) return 'image/png'
-  if (prefix.startsWith('ffd8ff')) return 'image/jpeg'
-  if (/^474946383[79]61/.test(prefix)) return 'image/gif'
-  if (/^52494646.{8}57454250/.test(prefix)) return 'image/webp'
-  if (prefix.startsWith('255044462d')) return 'application/pdf'
-  if (declaredMime && ['application/json', 'text/csv', 'text/markdown', 'text/plain'].includes(declaredMime)) {
-    return declaredMime
-  }
-  return 'application/octet-stream'
 }
 
 export async function content(req: IncomingMessage, limit: number): Promise<Buffer> {
@@ -186,48 +101,6 @@ export function readPagedEntries(store: Store, topicId: string, after: number, b
   }))
 }
 
-function parseMigratedPort(value: unknown): number | undefined {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
-  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined
-}
-
-function parseMigratedPublicUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  if (!trimmed) return undefined
-  try {
-    const parsed = new URL(trimmed)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function resolveHostConfig(config: Config, store: Store): Config {
-  const tunables = store.getMeta<Record<string, unknown>>('settings', 'tunables')
-  const httpMeta = store.getMeta<Record<string, unknown>>('settings', 'http')
-  const publicUrl =
-    config.publicUrl !== undefined
-      ? config.publicUrl
-      : parseMigratedPublicUrl(tunables?.['http.publicUrl'] ?? httpMeta?.publicUrl)
-  const reverseProxyPort =
-    config.reverseProxyPort !== undefined
-      ? config.reverseProxyPort
-      : parseMigratedPort(tunables?.['http.reverseProxyPort'] ?? httpMeta?.reverseProxyPort)
-  const trustProxy =
-    config.trustProxy !== undefined
-      ? config.trustProxy
-      : reverseProxyPort !== undefined
-        ? true
-        : undefined
-  return {
-    ...config,
-    ...(publicUrl !== undefined ? { publicUrl } : {}),
-    ...(reverseProxyPort !== undefined ? { reverseProxyPort } : {}),
-    ...(trustProxy !== undefined ? { trustProxy } : {}),
-  }
-}
-
 export class Host {
   config: Config
   store: Store
@@ -241,12 +114,12 @@ export class Host {
   proxyUrl?: string
   onClose: Array<() => void> = []
   private pulse: NodeJS.Timeout
-  private assetCache?: { root: string; mtimeMs: number; size: number; allowlist: Map<string, ResolvedAssetEntry> }
+  private staticAssets = new StaticAssetServer()
 
   constructor(config: Config) {
     this.store = new Store(join(config.data, 'host.db'))
     try {
-      this.config = resolveHostConfig(config, this.store)
+      this.config = resolveHostHttpConfig(config, this.store)
       this.auth = new AuthManager(this.config.secret, this.config.nodes, {
         dataDir: this.config.data,
         publicUrl: this.config.publicUrl,
@@ -258,9 +131,14 @@ export class Host {
       this.store.close()
       throw err
     }
-    this.hub = new Hub(this.store)
+    this.hub = new Hub(this.store, { dataDir: this.config.data })
+    encryptLegacyAccountSecrets(this.config.data)
     this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub)
     this.hub.onTopicsDeleted = (topicIds) => this.nodeLink.evictGrants(topicIds)
+    this.hub.onNodeRemoved = (nodeId, evictedGrantTopics) => {
+      this.nodeLink.evictGrants(evictedGrantTopics)
+      this.auth.revokePairedNode(nodeId)
+    }
     this.driverUpdates = new DriverUpdateManager(this.hub)
 
     this.server.on('upgrade', (req, socket, head) => {
@@ -332,34 +210,6 @@ export class Host {
     this.store.close()
   }
 
-  private async serveFile(fileId: string, res: ServerResponse, topic?: Topic, inline = false): Promise<void> {
-    const file = this.store.needFile(fileId)
-    ensure(!topic || topic.project === file.project, '附件不属于当前项目', 403)
-    const filesRoot = resolve(this.config.data, 'files')
-    const target = resolve(filesRoot, file.path)
-    ensure(target !== filesRoot && inside(filesRoot, target), '文件路径无效', 400, 'INVALID_FILE_PATH')
-    const bytes = await readFile(target)
-    const verifiedMime = inline ? detectFileMime(bytes, undefined) : 'application/octet-stream'
-    if (inline && SAFE_INLINE_MIMES.has(verifiedMime)) {
-      const asciiName = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_') || 'file'
-      res.setHeader(
-        'Content-Disposition',
-        `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-      )
-      res.setHeader('Content-Type', verifiedMime)
-      res.setHeader(
-        'Content-Security-Policy',
-        verifiedMime === 'application/pdf'
-          ? "script-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
-          : "default-src 'none'; img-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
-      )
-    } else {
-      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`)
-      res.setHeader('Content-Type', 'application/octet-stream')
-    }
-    res.end(bytes)
-  }
-
   private async parseJsonBody(req: IncomingMessage): Promise<any> {
     const bytes = await content(req, 2 * 1024 * 1024)
     try {
@@ -371,59 +221,6 @@ export class Host {
       // handled below
     }
     throw new Fault('请求格式不正确', 400, 'INVALID_JSON')
-  }
-
-  private async loadAssetAllowlist(): Promise<Map<string, ResolvedAssetEntry>> {
-    const assetsRoot = resolve(this.config.assets ?? DEFAULT_ASSETS_DIR)
-    const manifestPath = join(assetsRoot, ASSET_MANIFEST_FILE)
-    const st = await lstat(manifestPath).catch(() => null)
-    if (!st) {
-      if (this.assetCache?.root === assetsRoot && this.assetCache.mtimeMs === -1) {
-        return this.assetCache.allowlist
-      }
-      const fallback = buildFallbackAllowlist(assetsRoot)
-      this.assetCache = { root: assetsRoot, mtimeMs: -1, size: -1, allowlist: fallback }
-      return fallback
-    }
-    if (!st.isFile() || st.isSymbolicLink()) return new Map()
-    if (this.assetCache?.root === assetsRoot && this.assetCache.mtimeMs === st.mtimeMs && this.assetCache.size === st.size) {
-      return this.assetCache.allowlist
-    }
-    const raw = await readFile(manifestPath, 'utf8').catch(() => '')
-    const allowlist = parseAssetManifest(assetsRoot, raw)
-    this.assetCache = { root: assetsRoot, mtimeMs: st.mtimeMs, size: st.size, allowlist }
-    return allowlist
-  }
-
-  private async tryServeStaticAsset(req: IncomingMessage, path: string, res: ServerResponse): Promise<boolean> {
-    const rawTarget = (req.url ?? '/').split('?')[0] ?? '/'
-    const lowerPath = path.toLowerCase()
-    if (
-      FORBIDDEN_RAW_PATH_RE.test(rawTarget) ||
-      lowerPath === `/${ASSET_MANIFEST_FILE}` ||
-      lowerPath.endsWith('.map')
-    ) {
-      throw new Fault('找不到此资源', 404, 'NOT_FOUND')
-    }
-    const allowlist = await this.loadAssetAllowlist()
-    const entry = allowlist.get(path)
-    if (!entry) {
-      if (path === '/assets' || path.startsWith('/assets/')) {
-        throw new Fault('找不到此资源', 404, 'NOT_FOUND')
-      }
-      return false
-    }
-    const assetsRoot = resolve(this.config.assets ?? DEFAULT_ASSETS_DIR)
-    ensure(entry.absPath !== assetsRoot && inside(assetsRoot, entry.absPath), '找不到此资源', 404, 'NOT_FOUND')
-    const st = await lstat(entry.absPath).catch(() => null)
-    ensure(st?.isFile() && !st.isSymbolicLink(), '找不到此资源', 404, 'NOT_FOUND')
-    const bytes = await readFile(entry.absPath).catch(() => {
-      throw new Fault('找不到此资源', 404, 'NOT_FOUND')
-    })
-    res.setHeader('Content-Type', entry.mime)
-    res.setHeader('Cache-Control', entry.immutable ? 'public, max-age=31536000, immutable' : 'no-store')
-    res.end(bytes)
-    return true
   }
 
   private enrichedState(): State {
@@ -460,24 +257,14 @@ export class Host {
     }
   }
 
-  private resolvePublicUrl(req: IncomingMessage): string | undefined {
-    if (this.config.publicUrl) return this.config.publicUrl.replace(/\/+$/, '')
-    const host = req.headers.host?.trim()
-    if (!host) return undefined
-    try {
-      const proto = this.auth.isSecureRequest(req) ? 'https' : 'http'
-      return new URL(`${proto}://${host}`).origin
-    } catch {
-      return undefined
-    }
+  private getPublicUrl(req: IncomingMessage): string | undefined {
+    return resolvePublicUrl(this.config.publicUrl, (r) => this.auth.isSecureRequest(r), req)
   }
 
   private async http(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { config, hub, store } = this
     let writing = false
-    res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Content-Security-Policy', CSP_HEADER)
+    applyDefaultResponseHeaders(res)
 
     try {
       const url = new URL(req.url ?? '/', 'http://localhost')
@@ -493,14 +280,14 @@ export class Host {
         path === '/api/admissions/claim' ||
         path === '/api/desktop/bind' ||
         path === '/link/send'
-      if ((method === 'POST' || method === 'PUT') && !maintenanceBypass) {
+      if ((method === 'POST' || method === 'PUT' || method === 'DELETE') && !maintenanceBypass) {
         ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
         writing = true
         hub.activeWrites++
       }
 
       const param = (key: string) => required(url.searchParams.get(key), key)
-      if (method === 'GET' && (await this.tryServeStaticAsset(req, path, res))) {
+      if (method === 'GET' && (await this.staticAssets.tryServe(req, path, res, config.assets))) {
         return
       }
 
@@ -547,7 +334,7 @@ export class Host {
         store,
         login,
         data: config.data,
-        publicUrl: this.resolvePublicUrl(req),
+        publicUrl: this.getPublicUrl(req),
       }
 
       if (config.publicRoute) {
@@ -574,7 +361,7 @@ export class Host {
       if (path === '/node/file' && method === 'GET') {
         const topic = store.needTopic(param('topic'))
         ensure(this.auth.identifyNode(req, store) === topic.node, '没有该话题的附件访问权', 403)
-        await this.serveFile(param('id'), res, topic)
+        await serveStoredFile(store, config.data, param('id'), res, topic)
         return
       }
 
@@ -595,14 +382,26 @@ export class Host {
             remember: body.remember,
           })
           hub.changed()
-          return json(res, { id: created.id, code: created.code, kind: created.kind, expiresAt: created.expiresAt })
+          return json(res, {
+            id: created.id,
+            code: created.code,
+            kind: created.kind,
+            expiresAt: created.expiresAt,
+            ...(request.publicUrl ? { publicUrl: request.publicUrl } : {}),
+          })
         }
         try {
           const claimed = this.auth.claimAdmission(store, { id: body.id, code: body.code, req })
           if (claimed.state === 'claimed' && claimed.kind === 'browser') {
             this.auth.clearFailures(`admit:${ip}`)
             res.setHeader('Set-Cookie', claimed.cookie)
-            return json(res, { ok: true, state: 'claimed', kind: 'browser', expiresAt: claimed.expiresAt, remember: claimed.remember })
+            return json(res, {
+              ok: true,
+              state: 'claimed',
+              kind: 'browser',
+              expiresAt: claimed.expiresAt,
+              remember: claimed.remember,
+            })
           }
           if (claimed.state === 'claimed') this.auth.clearFailures(`admit:${ip}`)
           return json(res, claimed)
@@ -613,7 +412,8 @@ export class Host {
       }
 
       ensure(
-        method === 'GET' || ((method === 'POST' || method === 'PUT') && req.headers['x-tycho'] === '1'),
+        method === 'GET' ||
+          ((method === 'POST' || method === 'PUT' || method === 'DELETE') && req.headers['x-tycho'] === '1'),
         '请求来源无效',
         403,
       )
@@ -621,6 +421,7 @@ export class Host {
 
       const isPost = method === 'POST'
       const isPut = method === 'PUT'
+      const isDelete = method === 'DELETE'
       if (isPost && path === '/api/login') {
         const ip = this.auth.clientIp(req)
         this.auth.checkRateLimit(`login:${ip}`)
@@ -670,7 +471,7 @@ export class Host {
           remember: Boolean(body.remember),
           label: typeof body.label === 'string' ? body.label : undefined,
         })
-        const base = this.resolvePublicUrl(req) || 'http://127.0.0.1'
+        const base = this.getPublicUrl(req) || 'http://127.0.0.1'
         return json(res, { ...minted, url: `${base}/login?token=${minted.token}` })
       }
 
@@ -721,7 +522,7 @@ export class Host {
       if (!isPost && path === '/api/file') {
         const inlineParam = url.searchParams.get('inline')
         const inline = inlineParam === '1' || inlineParam === 'true'
-        await this.serveFile(param('id'), res, undefined, inline)
+        await serveStoredFile(store, config.data, param('id'), res, undefined, inline)
         return
       }
 
@@ -751,23 +552,41 @@ export class Host {
         this.sse.stream(res, login, after, hub)
         return
       }
-      if (!isPost && !isPut && path === '/api/state') {
+      if (!isPost && !isPut && !isDelete && path === '/api/state') {
         return json(res, this.enrichedState())
       }
-      if (!isPost && !isPut && path === '/api/project/delete-impact') {
+      if (!isPost && !isPut && !isDelete && path === '/api/project/delete-impact') {
         return json(res, hub.getProjectDeleteImpact(param('id')))
+      }
+      if (!isPost && !isPut && !isDelete && path === '/api/machines/join-info') {
+        const publicUrl = this.getPublicUrl(req) || url.origin
+        return json(res, buildMachineJoinInfo(publicUrl, this.auth.listAdmissions(store)))
+      }
+      if (!isPost && !isPut && !isDelete && path === '/api/machines/remove-impact') {
+        const nodeId = required(url.searchParams.get('id') ?? url.searchParams.get('node'), '机器')
+        return json(res, {
+          ...hub.getMachineRemoveImpact(nodeId),
+          staticConfigWarning: this.auth.isStaticNode(nodeId),
+        })
+      }
+      if (path === '/api/accounts/managed' || path === '/api/accounts/managed/test') {
+        const body = isPost || isDelete ? (request.body = await this.parseJsonBody(req)) : undefined
+        return json(res, await handleManagedAccountsRoute(hub, store, config.data, method, url, body))
       }
       if (!isPost && !isPut && path === '/api/drivers/updates') {
         return json(res, await this.driverUpdates.getSnapshot())
       }
       if (!isPost && !isPut && path === '/api/driver/commands') {
         const force = url.searchParams.get('forceReload')
-        return json(res, await hub.driverCommands({
-          node: url.searchParams.get('node') ?? '',
-          driver: url.searchParams.get('driver') ?? '',
-          cwd: url.searchParams.get('cwd') || undefined,
-          forceReload: force === '1' || force === 'true',
-        }))
+        return json(
+          res,
+          await hub.driverCommands({
+            node: url.searchParams.get('node') ?? '',
+            driver: url.searchParams.get('driver') ?? '',
+            cwd: url.searchParams.get('cwd') || undefined,
+            forceReload: force === '1' || force === 'true',
+          }),
+        )
       }
       if (!isPost && !isPut && path === '/api/entries') {
         const topicId = param('topic')
@@ -841,12 +660,15 @@ export class Host {
           return json(res, { controls: overlayDriverControls(store, nodeId, driverId, driverObj.controls) })
         }
         if (path === '/api/driver/commands') {
-          return json(res, await hub.driverCommands({
-            node: body.node,
-            driver: body.driver,
-            cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
-            forceReload: Boolean(body.forceReload),
-          }))
+          return json(
+            res,
+            await hub.driverCommands({
+              node: body.node,
+              driver: body.driver,
+              cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+              forceReload: Boolean(body.forceReload),
+            }),
+          )
         }
         if (path === '/api/drivers/updates/check') {
           return json(res, await this.driverUpdates.checkUpdates({ reprobe: body.reprobe !== false }))
@@ -857,6 +679,18 @@ export class Host {
         }
         if (path === '/api/drivers/updates/policy') {
           return json(res, { policy: this.driverUpdates.setPolicy(body) })
+        }
+        if (path === '/api/sign-out') {
+          return json(res, await signOutMachineDriver(hub, body))
+        }
+        if (path === '/api/machines/remove') {
+          const id = required(body.id ?? body.node, '机器')
+          const staticConfigWarning = this.auth.isStaticNode(id)
+          const removed = hub.removeMachine({ id, forceUnbind: Boolean(body.forceUnbind) })
+          return json(res, { ok: true, ...removed, ...(staticConfigWarning ? { staticConfigWarning: true } : {}) })
+        }
+        if (path === '/api/machines/folders') {
+          return json(res, await manageMachineFolders(hub, body))
         }
         if (path === '/api/observe') return json(res, { observing: hub.observe(required(body.topic)) })
         if (path === '/api/send') {

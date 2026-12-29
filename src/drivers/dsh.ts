@@ -8,9 +8,9 @@ import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDri
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
 import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, parseConfigOptions, previewAcpSession, probeCli } from './acp.ts'
-import { headless } from './dsh-headless.ts'
+import { buildDshManagedEnv, createTempDshManagedPatch, headless } from './dsh-headless.ts'
 import { findGitRoot, scanSkillFrontmatter, type SkillScanRoot } from './skill-frontmatter.ts'
-import { help, pipe, probeCwdOf, type Row } from './stdio.ts'
+import { help, mergeAuthModelsControl, pipe, probeCwdOf, secretsFromConfig, type Row } from './stdio.ts'
 
 export const DSH_STICKY_WARNING =
   'DSH 权限预设会由原生端持久化写入会话文件（session.v4.jsonl.zstd）。一旦切换到高权限（如 danger-full-access），后续留空/继承不会自动回退，必须显式切回安全模式（workspace-write 或 read-only）。'
@@ -181,7 +181,7 @@ function buildDshCatalogControls(dump: string, installed?: InstalledDriver): Con
   ]
 }
 
-function copyMinimalDshConfig(realHome: string, tempHome: string): boolean {
+export function copyMinimalDshConfig(realHome: string, tempHome: string): boolean {
   let copied = false
   const copySafe = (src: string, dst: string) => {
     try {
@@ -313,16 +313,31 @@ export function dshCommand(cfg: NativeConfig): NativeConfig {
 }
 
 export const dsh: Open = async (initial, emit) => {
-  const cfg = dshCommand(initial), prefix = cfg.args ?? []
-  const args = prefix.includes('acp') ? prefix : [...prefix, 'acp']
-  const presets = buildPresetOptions(await help(cfg, [...args.slice(0, args.indexOf('acp')), 'acp', '--dump-default-config']))
+  const baseCfg = dshCommand(initial)
+  const managedPatch = baseCfg.auth ? await createTempDshManagedPatch(baseCfg.auth) : undefined
+  if (managedPatch) {
+    baseCfg.signal.addEventListener('abort', managedPatch.cleanupSync, { once: true })
+  }
+  const redact = secretsFromConfig(baseCfg)
+  const prefix = baseCfg.args ?? []
+  const baseAcpArgs = prefix.includes('acp') ? prefix : [...prefix, 'acp']
+  const args = managedPatch ? [...baseAcpArgs, '--patch', managedPatch.patchPath] : baseAcpArgs
+  const cfg: NativeConfig = {
+    ...baseCfg,
+    args,
+    env: managedPatch ? buildDshManagedEnv(baseCfg.env, baseCfg.auth!, managedPatch.secretEnv) : baseCfg.env,
+    redactSecrets: redact,
+  }
+  const presets = buildPresetOptions(
+    await help(baseCfg, [...baseAcpArgs.slice(0, baseAcpArgs.indexOf('acp')), 'acp', '--dump-default-config']),
+  )
   const dshHome = resolveDshHome(cfg.env)
 
   let thread = cfg.thread, handoff: AbortController | undefined, panel: Control[] = []
   let stickyMode = thread ? readPersistedDshPermission(dshHome, thread, cfg.cwd) : undefined
 
   const show = (current = stickyMode) => {
-    const options = panel.filter((c) => c.id !== 'mode')
+    const options = mergeAuthModelsControl(panel.filter((c) => c.id !== 'mode'), cfg.auth?.models)
     if (presets.length) {
       options.push({
         id: 'mode', label: '权限模式', scope: 'launch', category: 'permission', source: 'cli',
@@ -339,7 +354,16 @@ export const dsh: Open = async (initial, emit) => {
     emit(e)
   }, [], () => ({ args }), { normalizeUsage: normalizeAcpUsage })
 
-  let active: Awaited<ReturnType<typeof connect>> | undefined = await connect()
+  let active: Awaited<ReturnType<typeof connect>> | undefined
+  try {
+    active = await connect()
+  } catch (err) {
+    if (managedPatch) {
+      baseCfg.signal.removeEventListener('abort', managedPatch.cleanupSync)
+      await managedPatch.cleanup().catch(() => {})
+    }
+    throw err
+  }
   return {
     async send(input) {
       if (handoff) throw Error('DSH 仍在工作')
@@ -374,7 +398,14 @@ export const dsh: Open = async (initial, emit) => {
       await active.respond(...respondArgs)
     },
     async cancel() { handoff?.abort(); await active?.cancel() },
-    async close() { handoff?.abort(); await active?.close() },
+    async close() {
+      handoff?.abort()
+      await active?.close()
+      if (managedPatch) {
+        baseCfg.signal.removeEventListener('abort', managedPatch.cleanupSync)
+        await managedPatch.cleanup().catch(() => {})
+      }
+    },
   }
 }
 export const open: Open = dsh
@@ -509,7 +540,7 @@ export const dshAdapter: HarnessAdapter = {
     const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: probeCwd || homedir(), signal })
     const ver = await probeCli(resolved.command, [...(resolved.args ?? []), '--version'], resolved.env, signal)
     const version = ver.exit === 0 ? extractSemver(`${ver.out}\n${ver.err}`) : undefined
-    const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn: false }
+    const result: DiscoverResult = { available: ver.exit === 0, version, canSignIn: false, canSignOut: false }
     if (!result.available) { if (ver.err.trim()) result.note = ver.err.trim().slice(-240); return result }
     const scannedCommands = probeDshCommands(installed, probeCwd)
     if (scannedCommands.length) result.commands = scannedCommands

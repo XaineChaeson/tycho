@@ -1,10 +1,34 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
+import { ensure, required } from '../contracts/errors.ts'
 import type { Driver, Entry, FileRef, Machine, NativeEvent, Project, Topic } from '../contracts/api.ts'
 import type { Job, Packet } from '../contracts/protocol.ts'
+import {
+  countSql,
+  deleteProjectCascade,
+  deleteTopicCascade,
+  faultWithDetail,
+  getProjectDeleteImpact,
+  removeMachineCascade,
+  type DeleteImpactCounts,
+  type MachineRemoveCascadeResult,
+  type MachineRemoveImpact,
+  type ProjectDeleteCascadeResult,
+  type ProjectDeleteImpact,
+  type TopicDeleteCascadeResult,
+} from './cascade.ts'
 import { initHostSchema, initNodeSchema, initOpsSchema } from './schema.ts'
+
+export {
+  faultWithDetail,
+  type DeleteImpactCounts,
+  type MachineRemoveCascadeResult,
+  type MachineRemoveImpact,
+  type ProjectDeleteCascadeResult,
+  type ProjectDeleteImpact,
+  type TopicDeleteCascadeResult,
+}
 
 export type StoredFile = FileRef & { project: string; size: number }
 export type ReceiptRecord = { id: string; topic: string; digest?: string; state: string; at: number }
@@ -17,48 +41,6 @@ export type ChangeEvent = { type: 'entry'; entry: Entry } | { type: 'state'; seq
 export type NodeWorkRecord = Job & { phase: 'ready' | 'started' }
 export type OpsReceiptRecord<T = unknown> = { id: string; digest: string; result: T; at: number }
 
-export type DeleteImpactCounts = {
-  topics: number; files: number; imBindings: number; imSources: number; wikis: number
-  detachedWikis: Array<{ id: string; name: string }>
-  inflight: number; runningOperations: number; unconfirmedTransfers: number
-  blockers: { inflight: number; runningOperations: number; unconfirmedTransfers: number }
-}
-
-export type ProjectDeleteImpact = DeleteImpactCounts & {
-  id: string; name: string; subprojects: Array<{ id: string; name: string }>
-  direct: DeleteImpactCounts; withSubprojects: DeleteImpactCounts
-}
-
-export type ProjectDeleteCascadeResult = {
-  deletedProjects: number; deletedTopics: number; detachedWikis: number; deletedTopicSnapshots: Topic[]
-  filesToUnlink: { files: string[]; imSecrets: string[]; captures: string[]; checkpoints: string[] }
-}
-
-export type TopicDeleteCascadeResult = {
-  topicSnapshot: Topic; unboundWorkItems: number; disabledRules: number
-  filesToUnlink: { imSecrets: string[]; captures: string[]; checkpoints: string[] }
-}
-
-export function faultWithDetail(message: string, status: number, code: string, detail: unknown): Fault {
-  return Object.assign(new Fault(message, status, code), { detail })
-}
-
-const PROJECT_META_NAMESPACES = [
-  'project-pinned', 'project-meta', 'lead-meta', 'project-logins', 'projectNativeMachines',
-  'projectIdentity', 'router-model', 'legacy-entry-grant', 'legacy-node-grant', 'im-dnd',
-  'im-digest', 'im-external-queue', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
-  'schedule-cursor', 'proposal-meta', 'action-card', 'review-queue', 'mail-meta', 'transfer-meta',
-  'checkpoint', 'handoff-copy', 'legacy-usage', 'legacy-front-desk', 'legacy-unassigned-message',
-  'legacy-run', 'legacy-approval', 'taskSource', 'nativeWorkspace', 'nativeWork',
-  'topic-permission', 'topic-permission-report', 'priorThread', 'inbound-state',
-] as const
-
-const TOPIC_META_KEY_NAMESPACES = [
-  'priorThread', 'checkpoint', 'nativeWorkspace', 'nativeWork', 'topic-permission', 'topic-permission-report',
-] as const
-
-const TOPIC_META_SCOPE_NAMESPACES = ['legacy-turn', 'dead-letter'] as const
-
 type SqlRow = Record<string, any>
 
 const placeholders = (count: number) => Array.from({ length: count }, () => '?').join(', ')
@@ -66,19 +48,6 @@ const boolToInt = (value: boolean | undefined): number | null => (value === unde
 const intToBool = (value: unknown): boolean | undefined => (value === null || value === undefined ? undefined : Boolean(value))
 const parseJson = <T>(raw: unknown): T => JSON.parse(String(raw)) as T
 const parseOptionalJson = <T>(raw: unknown): T | undefined => (raw === null || raw === undefined ? undefined : (JSON.parse(String(raw)) as T))
-
-function chunksOf<T>(items: readonly T[], size = 400): T[][] {
-  const out: T[][] = []
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
-  return out
-}
-
-function extractFilePathFromJson(raw: unknown): string | undefined {
-  try {
-    const parsed = JSON.parse(String(raw)) as { filePath?: unknown } | null
-    return typeof parsed?.filePath === 'string' && parsed.filePath ? parsed.filePath : undefined
-  } catch { return undefined }
-}
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   for (const key of Object.keys(obj)) if (obj[key] === undefined) delete obj[key]
@@ -145,26 +114,43 @@ export class SqliteBase {
   close(): void { this.#stmts.clear(); this.db.close() }
 }
 
-const mapProject = (r: SqlRow): Project => stripUndefined<Project>({
-  id: String(r.id), parent: r.parent_id ?? undefined, name: String(r.name), order: r.sort_order ?? undefined,
-  icon: r.icon ?? undefined, group: r.group_name ?? undefined, note: r.note ?? undefined,
-  node: r.node ?? undefined, driver: r.driver ?? undefined, cwd: r.cwd ?? undefined,
-  archived: intToBool(r.archived), mcp: intToBool(r.mcp), chat: intToBool(r.chat),
-  machines: parseOptionalJson<string[]>(r.machines_json), contacts: parseOptionalJson<string[]>(r.contacts_json),
-  settings: parseOptionalJson<Record<string, string>>(r.settings_json),
-})
+const extractManagedId = (settings: Record<string, string> | undefined): string | undefined => {
+  const raw = settings?.managedAccountId ?? settings?.accountId
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (trimmed === 'native' || trimmed === '__native__') return 'native'
+  if (trimmed.startsWith('managed:ma_')) return trimmed.slice('managed:'.length)
+  return trimmed.startsWith('ma_') ? trimmed : undefined
+}
+
+const mapProject = (r: SqlRow): Project => {
+  const settings = parseOptionalJson<Record<string, string>>(r.settings_json)
+  return stripUndefined<Project>({
+    id: String(r.id), parent: r.parent_id ?? undefined, name: String(r.name), order: r.sort_order ?? undefined,
+    icon: r.icon ?? undefined, group: r.group_name ?? undefined, note: r.note ?? undefined,
+    node: r.node ?? undefined, driver: r.driver ?? undefined, cwd: r.cwd ?? undefined,
+    archived: intToBool(r.archived), mcp: intToBool(r.mcp), chat: intToBool(r.chat),
+    machines: parseOptionalJson<string[]>(r.machines_json), contacts: parseOptionalJson<string[]>(r.contacts_json),
+    managedAccountId: extractManagedId(settings),
+    settings,
+  })
+}
 
 const mapMachine = (r: SqlRow): Machine => stripUndefined<Machine>({
   id: String(r.id), user: r.user_name ?? undefined, name: String(r.name), online: Boolean(r.online),
   drivers: parseJson<Driver[]>(r.drivers_json), folders: parseJson<string[]>(r.folders_json), platform: String(r.platform ?? ''),
 })
 
-const mapTopic = (r: SqlRow): Topic => stripUndefined<Topic>({
-  id: String(r.id), project: String(r.project_id), from: r.from_topic_id ?? undefined, revision: r.revision ?? undefined,
-  name: String(r.name), node: String(r.node ?? ''), driver: String(r.driver ?? ''), cwd: String(r.cwd ?? ''),
-  thread: r.thread ?? undefined, settings: parseJson<Record<string, string>>(r.settings_json),
-  updated: Number(r.updated), archived: intToBool(r.archived),
-})
+const mapTopic = (r: SqlRow): Topic => {
+  const settings = parseJson<Record<string, string>>(r.settings_json)
+  return stripUndefined<Topic>({
+    id: String(r.id), project: String(r.project_id), from: r.from_topic_id ?? undefined, revision: r.revision ?? undefined,
+    name: String(r.name), node: String(r.node ?? ''), driver: String(r.driver ?? ''), cwd: String(r.cwd ?? ''),
+    thread: r.thread ?? undefined, managedAccountId: extractManagedId(settings), settings,
+    updated: Number(r.updated), archived: intToBool(r.archived),
+  })
+}
 
 const mapEventEntry = (r: SqlRow): Entry => ({ ...parseJson<NativeEvent>(r.data_json), seq: Number(r.seq), time: Number(r.time), topic: String(r.topic_id) })
 const mapReceipt = (r: SqlRow): ReceiptRecord => stripUndefined<ReceiptRecord>({ id: String(r.id), topic: String(r.topic_id), digest: r.digest ?? undefined, state: String(r.state), at: Number(r.at) })
@@ -605,342 +591,137 @@ export class Store extends SqliteBase {
 
   // --- Permanent Project & Topic Delete Cascade ---
 
-  private collectDescendantProjects(rootId: string): Project[] {
-    const all = this.listProjects()
-    const out: Project[] = []
-    const queue = [rootId]
-    const seen = new Set<string>([rootId])
-    while (queue.length > 0) {
-      const cur = queue.shift()!
-      for (const p of all) {
-        if (p.parent === cur && !seen.has(p.id)) { seen.add(p.id); out.push(p); queue.push(p.id) }
-      }
-    }
-    return out
-  }
-
-  private queryAllByIds<T = SqlRow>(sqlPrefix: string, ids: readonly string[], sqlSuffix = ''): T[] {
-    if (!ids.length) return []
-    const out: T[] = []
-    for (const chunk of chunksOf(ids)) out.push(...(this.db.prepare(`${sqlPrefix} (${placeholders(chunk.length)})${sqlSuffix}`).all(...chunk) as T[]))
-    return out
-  }
-
-  private countByIds(sqlPrefix: string, ids: readonly string[], sqlSuffix = ''): number {
-    return this.queryAllByIds<{ n: number }>(sqlPrefix, ids, sqlSuffix).reduce((acc, r) => acc + Number(r.n), 0)
-  }
-
-  private execByIds(sqlPrefix: string, ids: readonly string[], sqlSuffix = ''): number {
-    if (!ids.length) return 0
-    let total = 0
-    for (const chunk of chunksOf(ids)) total += Number(this.db.prepare(`${sqlPrefix} (${placeholders(chunk.length)})${sqlSuffix}`).run(...chunk).changes)
-    return total
-  }
-
-  private collectImRefs(projectIds: readonly string[], topicIds: readonly string[]) {
-    const bindings = [...new Set<string>([
-      ...this.queryAllByIds<{ id: string }>('SELECT id FROM im_bindings WHERE project_id IN', projectIds).map((r) => String(r.id)),
-      ...this.queryAllByIds<{ id: string }>('SELECT id FROM im_bindings WHERE topic_id IN', topicIds).map((r) => String(r.id)),
-    ])]
-    const sourceMap = new Map<string, string>()
-    for (const [col, ids] of [['project_id', projectIds], ['topic_id', topicIds], ['binding_id', bindings]] as const) {
-      for (const row of this.queryAllByIds<{ id: string; file_path: string }>(`SELECT id, file_path FROM im_sources WHERE ${col} IN`, ids)) {
-        sourceMap.set(String(row.id), String(row.file_path ?? ''))
-      }
-    }
-    return { bindings, sources: [...sourceMap.keys()], sourceFiles: sourceMap }
-  }
-
-  private countUnconfirmedTransfersFor(projectIds: readonly string[], topicIds: readonly string[]): number {
-    const ids = new Set<string>()
-    for (const [col, list] of [['project_id', projectIds], ['topic_id', topicIds], ['target_topic_id', topicIds]] as const) {
-      for (const r of this.queryAllByIds<{ id: string }>(`SELECT id FROM transfers WHERE ${col} IN`, list, " AND state = 'unconfirmed'")) ids.add(String(r.id))
-    }
-    return ids.size
-  }
-
-  private computeImpactForProjects(projectIds: readonly string[]): DeleteImpactCounts {
-    const pSet = new Set(projectIds)
-    const topicIds = this.queryAllByIds<{ id: string }>('SELECT id FROM topics WHERE project_id IN', projectIds).map((r) => String(r.id))
-    const files = this.countByIds('SELECT COUNT(*) AS n FROM files WHERE project_id IN', projectIds)
-    const inflight = this.countByIds('SELECT COUNT(*) AS n FROM inflight WHERE topic_id IN', topicIds)
-    const runningOperations = this.countByIds('SELECT COUNT(*) AS n FROM operations WHERE project_id IN', projectIds, " AND state = 'running'")
-    const unconfirmedTransfers = this.countUnconfirmedTransfersFor(projectIds, topicIds)
-    const { bindings, sources } = this.collectImRefs(projectIds, topicIds)
-    const detachedWikis = this.listVaults<{ id: string; name: string; projects: string[] }>()
-      .filter((v) => v.projects.some((pid) => pSet.has(pid)))
-      .map((v) => ({ id: v.id, name: v.name }))
-    const blockers = { inflight, runningOperations, unconfirmedTransfers }
-    return { topics: topicIds.length, files, imBindings: bindings.length, imSources: sources.length, wikis: detachedWikis.length, detachedWikis, ...blockers, blockers }
-  }
-
   getProjectDeleteImpact(projectId: string): ProjectDeleteImpact {
-    const project = this.needProject(required(projectId, '项目'))
-    const descendants = this.collectDescendantProjects(project.id)
-    const direct = this.computeImpactForProjects([project.id])
-    const withSubprojects = descendants.length ? this.computeImpactForProjects([project.id, ...descendants.map((d) => d.id)]) : direct
-    return { id: project.id, name: project.name, subprojects: descendants.map((d) => ({ id: d.id, name: d.name })), ...withSubprojects, direct, withSubprojects }
+    return getProjectDeleteImpact(this, projectId)
   }
 
-  private scrubImDesks(projectSet: Set<string>, topicSet: Set<string>, bindingSet: Set<string>): void {
-    for (const row of this.stmt('SELECT owner, data_json FROM im_desks').all() as Array<{ owner: string; data_json: string }>) {
-      let desk: Record<string, any>
-      try { desk = JSON.parse(String(row.data_json)) as Record<string, any> } catch { continue }
-      let dirty = false
-      if (typeof desk.current === 'string' && bindingSet.has(desk.current)) { delete desk.current; delete desk.fixed; dirty = true }
-      if (desk.menu && Array.isArray(desk.menu.items)) {
-        const filtered = desk.menu.items.filter((item: unknown) => {
-          if (typeof item === 'string') return !topicSet.has(item)
-          if (item && typeof item === 'object') {
-            const rec = item as { topic?: unknown; project?: unknown }
-            if (typeof rec.topic === 'string' && topicSet.has(rec.topic)) return false
-            if (typeof rec.project === 'string' && projectSet.has(rec.project)) return false
-          }
-          return true
-        })
-        if (filtered.length !== desk.menu.items.length) { desk.menu.items = filtered; dirty = true }
-      }
-      if (dirty) this.putImDesk(String(row.owner), desk)
-    }
-  }
-
-  private scrubSurvivingImSourceMeta(deletedSources: Set<string>, projectSet: Set<string>, topicSet: Set<string>, bindingSet: Set<string>): void {
-    const rows = this.stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'im-source-meta'").all() as Array<{ key: string; scope: string; value_json: string }>
-    for (const row of rows) {
-      const key = String(row.key)
-      if (deletedSources.has(key)) { this.removeMeta('im-source-meta', key); continue }
-      let meta: Record<string, any>
-      try { meta = JSON.parse(String(row.value_json)) as Record<string, any> } catch { continue }
-      let dirty = false
-      if (Array.isArray(meta.projects)) {
-        const next = meta.projects.filter((pid: unknown) => typeof pid !== 'string' || !projectSet.has(pid))
-        if (next.length !== meta.projects.length) { if (next.length) meta.projects = next; else delete meta.projects; dirty = true }
-      }
-      if (meta.leadRoutes && typeof meta.leadRoutes === 'object' && !Array.isArray(meta.leadRoutes)) {
-        const nextRoutes: Record<string, any> = {}
-        let routeChanged = false
-        for (const [k, v] of Object.entries(meta.leadRoutes as Record<string, any>)) {
-          if (v && typeof v === 'object') {
-            if (typeof v.project === 'string' && projectSet.has(v.project)) { routeChanged = true; continue }
-            const copy = { ...v }
-            if (typeof copy.topic === 'string' && topicSet.has(copy.topic)) { delete copy.topic; routeChanged = true }
-            if (typeof copy.binding === 'string' && bindingSet.has(copy.binding)) { delete copy.binding; routeChanged = true }
-            nextRoutes[k] = copy
-          } else nextRoutes[k] = v
-        }
-        if (routeChanged) { if (Object.keys(nextRoutes).length) meta.leadRoutes = nextRoutes; else delete meta.leadRoutes; dirty = true }
-      }
-      if (dirty) {
-        if (Object.keys(meta).length) this.putMeta('im-source-meta', key, meta, String(row.scope ?? ''))
-        else this.removeMeta('im-source-meta', key)
-      }
-    }
-  }
-
-  private scrubTopicScopedMeta(topicSet: Set<string>, bindingSet: Set<string>, sourceSet: Set<string>): void {
-    if (topicSet.size > 0) {
-      for (const row of this.stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'handoff-copy'").all() as Array<{ key: string; value_json: string }>) {
-        const key = String(row.key)
-        const suffix = key.includes(':') ? key.slice(key.lastIndexOf(':') + 1) : ''
-        let matches = topicSet.has(suffix)
-        if (!matches) {
-          try {
-            const val = JSON.parse(String(row.value_json)) as { topicId?: string; copyTopicId?: string }
-            if ((val.topicId && topicSet.has(val.topicId)) || (val.copyTopicId && topicSet.has(val.copyTopicId))) matches = true
-          } catch { /* ignore */ }
-        }
-        if (matches) this.removeMeta('handoff-copy', key)
-      }
-    }
-    for (const row of this.stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'im-digest'").all() as Array<{ key: string; value_json: string }>) {
-      try {
-        const b = JSON.parse(String(row.value_json)) as { topic?: string; binding?: string }
-        if ((b.topic && topicSet.has(b.topic)) || (b.binding && bindingSet.has(b.binding))) this.removeMeta('im-digest', String(row.key))
-      } catch { /* ignore */ }
-    }
-    for (const row of this.stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'im-external-queue'").all() as Array<{ key: string; scope: string; value_json: string }>) {
-      try {
-        const item = JSON.parse(String(row.value_json)) as { source?: string; topic?: string }
-        if (item.source && sourceSet.has(item.source)) this.removeMeta('im-external-queue', String(row.key))
-        else if (item.topic && topicSet.has(item.topic)) {
-          const { topic: _drop, ...rest } = item
-          this.putMeta('im-external-queue', String(row.key), rest, String(row.scope ?? ''))
-        }
-      } catch { /* ignore */ }
-    }
-  }
-
-  private deleteImGraph(projectIds: readonly string[], topicIds: readonly string[], bindings: readonly string[], sources: readonly string[], sourceFiles: Map<string, string>): string[] {
-    const secretPaths: string[] = []
-    for (const [sourceId, filePath] of sourceFiles) {
-      if (filePath) secretPaths.push(filePath)
-      const meta = this.getMeta<{ retiring?: { file?: string } }>('im-source-meta', sourceId)
-      if (meta?.retiring?.file) secretPaths.push(meta.retiring.file)
-    }
-    const codes = [...new Set<string>([
-      ...this.queryAllByIds<{ code: string }>('SELECT code FROM im_notices WHERE project_id IN', projectIds).map((r) => String(r.code)),
-      ...this.queryAllByIds<{ code: string }>('SELECT code FROM im_notices WHERE topic_id IN', topicIds).map((r) => String(r.code)),
-      ...this.queryAllByIds<{ code: string }>('SELECT code FROM im_notices WHERE binding_id IN', bindings).map((r) => String(r.code)),
-    ])]
-    for (const [sql, ids] of [
-      ['DELETE FROM im_ids WHERE notice_code IN', codes],
-      ['DELETE FROM im_quotes WHERE notice_code IN', codes],
-      ['DELETE FROM im_notices WHERE code IN', codes],
-      ['DELETE FROM im_replies WHERE topic_id IN', topicIds],
-      ['DELETE FROM im_replies WHERE binding_id IN', bindings],
-      ['DELETE FROM im_outbox WHERE binding_id IN', bindings],
-      ['DELETE FROM im_fires WHERE project_id IN', projectIds],
-      ['DELETE FROM im_fires WHERE topic_id IN', topicIds],
-      ['DELETE FROM im_fires WHERE source_id IN', sources],
-      ['DELETE FROM im_sources WHERE id IN', sources],
-      ['DELETE FROM im_bindings WHERE id IN', bindings],
-    ] as const) this.execByIds(sql, ids)
-    return secretPaths
-  }
-
-  deleteProjectCascade(opts: { id: string; confirmName?: string; includeSubprojects?: boolean; cascadeIm?: boolean }): ProjectDeleteCascadeResult {
-    const project = this.needProject(required(opts.id, '项目'))
-    ensure(typeof opts.confirmName === 'string' && opts.confirmName === project.name, '请输入准确的项目名称以确认永久删除', 400, 'CONFIRM_MISMATCH')
-
-    const descendants = this.collectDescendantProjects(project.id)
-    if (descendants.length > 0 && !opts.includeSubprojects) {
-      throw faultWithDetail('该项目存在子项目，请确认是否一并删除', 409, 'HAS_SUBPROJECTS', { subprojects: descendants.map((d) => ({ id: d.id, name: d.name })) })
-    }
-
-    const projectIds = [project.id, ...descendants.map((d) => d.id)]
-    const projectSet = new Set(projectIds)
-    const topicSnapshots = this.queryAllByIds<SqlRow>('SELECT * FROM topics WHERE project_id IN', projectIds).map(mapTopic)
-    const topicIds = topicSnapshots.map((t) => t.id)
-    const topicSet = new Set(topicIds)
-
-    ensure(this.countByIds('SELECT COUNT(*) AS n FROM inflight WHERE topic_id IN', topicIds) === 0, '项目下仍有正在执行的对话，请先停止后再删除', 409, 'PROJECT_INFLIGHT')
-    ensure(this.countByIds('SELECT COUNT(*) AS n FROM operations WHERE project_id IN', projectIds, " AND state = 'running'") === 0, '项目下仍有正在执行的操作，请等待完成后再删除', 409, 'OPERATION_RUNNING')
-    ensure(this.countUnconfirmedTransfersFor(projectIds, topicIds) === 0, '项目下仍有未确认的工作区移交，请先完成对账后再删除', 409, 'TRANSFER_UNCONFIRMED')
-
-    const { bindings, sources, sourceFiles } = this.collectImRefs(projectIds, topicIds)
-    if ((bindings.length > 0 || sources.length > 0) && !opts.cascadeIm) {
-      throw faultWithDetail('项目关联了外部聊天绑定或事件来源，请确认一并解除', 409, 'IM_BINDING_ACTIVE', { bindings: bindings.length, sources: sources.length })
-    }
-
-    const filePaths = this.queryAllByIds<{ path: string }>('SELECT path FROM files WHERE project_id IN', projectIds).map((r) => String(r.path))
-    const capturePaths = this.queryAllByIds<{ snapshot_json: string }>('SELECT snapshot_json FROM captures WHERE topic_id IN', topicIds).map((r) => extractFilePathFromJson(r.snapshot_json)).filter((p): p is string => Boolean(p))
-    const checkpointPathSet = new Set<string>([
-      ...this.queryAllByIds<{ value_json: string }>("SELECT value_json FROM meta_kv WHERE namespace = 'checkpoint' AND key IN", topicIds),
-      ...this.queryAllByIds<{ value_json: string }>("SELECT value_json FROM meta_kv WHERE namespace = 'checkpoint' AND scope IN", projectIds),
-    ].map((r) => extractFilePathFromJson(r.value_json)).filter((p): p is string => Boolean(p)))
-
-    for (const sql of [
-      'DELETE FROM events WHERE topic_id IN', 'DELETE FROM receipts WHERE topic_id IN', 'DELETE FROM outbox WHERE topic_id IN',
-      'DELETE FROM pending_requests WHERE topic_id IN', 'DELETE FROM scopes WHERE topic_id IN', 'DELETE FROM captures WHERE topic_id IN',
-      'UPDATE transfers SET target_topic_id = NULL WHERE target_topic_id IN', 'DELETE FROM transfers WHERE topic_id IN',
-      'UPDATE topics SET from_topic_id = NULL WHERE from_topic_id IN', 'DELETE FROM topics WHERE id IN',
-    ]) this.execByIds(sql, topicIds)
-    for (const sql of [
-      'DELETE FROM files WHERE project_id IN', 'DELETE FROM scopes WHERE project_id IN', 'DELETE FROM work_items WHERE project_id IN',
-      'DELETE FROM schedule_rules WHERE project_id IN', 'DELETE FROM schedule_fires WHERE project_id IN', 'DELETE FROM proposals WHERE project_id IN',
-      'DELETE FROM mail_messages WHERE from_project_id IN', 'DELETE FROM mail_messages WHERE to_project_id IN', 'DELETE FROM account_usage WHERE project_id IN',
-      'DELETE FROM operations WHERE project_id IN', 'DELETE FROM transfers WHERE project_id IN', 'DELETE FROM projects WHERE id IN',
-    ]) this.execByIds(sql, projectIds)
-
-    for (const survivor of this.listProjects()) {
-      if (survivor.contacts?.some((cid) => projectSet.has(cid))) {
-        this.putProject({ ...survivor, contacts: survivor.contacts.filter((cid) => !projectSet.has(cid)) })
-      }
-    }
-
-    // DETACH ONLY from wiki_vaults (NEVER delete vault row or Git repo!)
-    let detachedWikis = 0
-    for (const vault of this.listVaults<{ id: string; name: string; branch: string; remote?: string; projects: string[]; writePrefixes?: string[] }>()) {
-      if (vault.projects.some((pid) => projectSet.has(pid))) {
-        this.putVault({ ...vault, projects: vault.projects.filter((pid) => !projectSet.has(pid)) })
-        detachedWikis++
-      }
-    }
-
-    const imSecrets = this.deleteImGraph(projectIds, topicIds, bindings, sources, sourceFiles)
-    const [bindingSet, sourceSet] = [new Set(bindings), new Set(sources)]
-    this.scrubImDesks(projectSet, topicSet, bindingSet)
-    this.scrubSurvivingImSourceMeta(sourceSet, projectSet, topicSet, bindingSet)
-
-    const nsClause = placeholders(PROJECT_META_NAMESPACES.length)
-    for (const chunk of chunksOf(projectIds)) {
-      const pClause = placeholders(chunk.length)
-      this.db.prepare(`DELETE FROM meta_kv WHERE namespace IN (${nsClause}) AND (key IN (${pClause}) OR scope IN (${pClause}))`).run(...PROJECT_META_NAMESPACES, ...chunk, ...chunk)
-    }
-    if (topicIds.length) {
-      const tKeyNs = placeholders(TOPIC_META_KEY_NAMESPACES.length)
-      const tScopeNs = placeholders(TOPIC_META_SCOPE_NAMESPACES.length)
-      for (const chunk of chunksOf(topicIds)) {
-        const tClause = placeholders(chunk.length)
-        this.db.prepare(`DELETE FROM meta_kv WHERE namespace IN (${tKeyNs}) AND key IN (${tClause})`).run(...TOPIC_META_KEY_NAMESPACES, ...chunk)
-        this.db.prepare(`DELETE FROM meta_kv WHERE namespace IN (${tScopeNs}) AND scope IN (${tClause})`).run(...TOPIC_META_SCOPE_NAMESPACES, ...chunk)
-      }
-    }
-    for (const [ns, pick] of [
-      ['wiki-grant', (k: string) => (k.includes(':') ? k.slice(k.lastIndexOf(':') + 1) : '')],
-      ['wiki-pinned', (k: string) => (k.includes(':') ? k.slice(0, k.indexOf(':')) : '')],
-    ] as const) {
-      for (const row of this.stmt(`SELECT key, scope FROM meta_kv WHERE namespace = '${ns}'`).all() as Array<{ key: string; scope: string }>) {
-        if (projectSet.has(pick(String(row.key))) || projectSet.has(String(row.scope))) this.removeMeta(ns, String(row.key))
-      }
-    }
-    this.scrubTopicScopedMeta(topicSet, bindingSet, sourceSet)
-
-    return {
-      deletedProjects: projectIds.length, deletedTopics: topicIds.length, detachedWikis, deletedTopicSnapshots: topicSnapshots,
-      filesToUnlink: { files: filePaths, imSecrets, captures: capturePaths, checkpoints: [...checkpointPathSet] },
-    }
+  deleteProjectCascade(opts: {
+    id: string
+    confirmName?: string
+    includeSubprojects?: boolean
+    cascadeIm?: boolean
+  }): ProjectDeleteCascadeResult {
+    return deleteProjectCascade(this, opts)
   }
 
   deleteTopicCascade(opts: { id: string; cascadeIm?: boolean }): TopicDeleteCascadeResult {
-    const topic = this.needTopic(required(opts.id, '话题'))
-    const tid = topic.id
+    return deleteTopicCascade(this, opts)
+  }
 
-    ensure(Number((this.stmt('SELECT COUNT(*) AS n FROM inflight WHERE topic_id = ?').get(tid) as { n: number }).n) === 0, '当前对话正在执行中，请先停止后再删除', 409, 'TOPIC_INFLIGHT')
-    const hasRunningOp = (this.stmt("SELECT origin_json FROM operations WHERE state = 'running'").all() as Array<{ origin_json: string }>).some((r) => {
-      try { return (JSON.parse(String(r.origin_json)) as { topic?: unknown })?.topic === tid } catch { return false }
-    })
-    ensure(!hasRunningOp, '当前对话关联的操作仍在运行中，请等待完成后再删除', 409, 'OPERATION_RUNNING')
-    ensure(
-      Number((this.stmt("SELECT COUNT(*) AS n FROM transfers WHERE (topic_id = ? OR target_topic_id = ?) AND state = 'unconfirmed'").get(tid, tid) as { n: number }).n) === 0,
-      '当前对话存在未确认的工作区移交，请先完成对账后再删除', 409, 'TRANSFER_UNCONFIRMED',
+  getMachineRemoveImpact(nodeId: string, opts: { online?: boolean } = {}): MachineRemoveImpact {
+    const machine = this.needMachine(required(nodeId, '机器'))
+    const online = Boolean(opts.online)
+    const inflight = countSql(this, 'SELECT COUNT(*) AS n FROM inflight WHERE node_id = ?', machine.id)
+    const opRows = this
+      .stmt("SELECT action_json FROM operations WHERE state = 'running'")
+      .all() as Array<{ action_json: string }>
+    const runningOperations = opRows.filter((row) => {
+      try {
+        const act = JSON.parse(String(row.action_json)) as Record<string, unknown>
+        return act?.machine_id === machine.id || act?.node === machine.id || act?.nodeId === machine.id
+      } catch {
+        return false
+      }
+    }).length
+    const unconfirmedTransfers = countSql(
+      this,
+      "SELECT COUNT(*) AS n FROM transfers WHERE node_id = ? AND state = 'unconfirmed'",
+      machine.id,
     )
-
-    const { bindings, sources, sourceFiles } = this.collectImRefs([], [tid])
-    if ((bindings.length > 0 || sources.length > 0) && !opts.cascadeIm) {
-      throw faultWithDetail('当前对话关联了外部聊天绑定或事件来源，请确认一并解除', 409, 'IM_BINDING_ACTIVE', { bindings: bindings.length, sources: sources.length })
+    const activeTopics = countSql(
+      this,
+      'SELECT COUNT(*) AS n FROM topics WHERE node = ? AND COALESCE(archived, 0) = 0',
+      machine.id,
+    )
+    const archivedTopics = countSql(
+      this,
+      'SELECT COUNT(*) AS n FROM topics WHERE node = ? AND COALESCE(archived, 0) != 0',
+      machine.id,
+    )
+    const queuedOutbox = countSql(this, 'SELECT COUNT(*) AS n FROM outbox WHERE node_id = ?', machine.id)
+    const projects = this
+      .listProjects()
+      .filter((p) => p.node === machine.id || p.machines?.includes(machine.id))
+      .map((p) => ({ id: p.id, name: p.name }))
+    return {
+      id: machine.id,
+      name: machine.name,
+      online,
+      inflight,
+      runningOperations,
+      unconfirmedTransfers,
+      activeTopics,
+      archivedTopics,
+      queuedOutbox,
+      projects,
+      blockers: { online, inflight, runningOperations, unconfirmedTransfers },
     }
+  }
 
-    const capturePaths = (this.stmt('SELECT snapshot_json FROM captures WHERE topic_id = ?').all(tid) as Array<{ snapshot_json: string }>).map((r) => extractFilePathFromJson(r.snapshot_json)).filter((p): p is string => Boolean(p))
-    const checkpointMeta = this.getMeta<{ filePath?: string }>('checkpoint', tid)
-    const checkpoints = checkpointMeta?.filePath ? [checkpointMeta.filePath] : []
+  removeMachineCascade(opts: {
+    id: string
+    forceUnbind?: boolean
+    isOnline?: boolean
+  }): MachineRemoveCascadeResult {
+    const impact = this.getMachineRemoveImpact(opts.id, { online: opts.isOnline })
+    return removeMachineCascade(this, impact, { forceUnbind: opts.forceUnbind })
+  }
 
-    const unboundWorkItems = Number(this.stmt('UPDATE work_items SET topic_id = NULL, version = version + 1 WHERE topic_id = ?').run(tid).changes)
-    const disabledRules = Number(this.stmt("UPDATE schedule_rules SET topic_id = NULL, enabled = 0, next_at = NULL, error = '关联话题已删除' WHERE topic_id = ?").run(tid).changes)
-    this.stmt('UPDATE schedule_fires SET topic_id = NULL WHERE topic_id = ?').run(tid)
-
-    const transferIds = (this.stmt('SELECT id FROM transfers WHERE topic_id = ?').all(tid) as Array<{ id: string }>).map((r) => String(r.id))
-    this.stmt('UPDATE transfers SET target_topic_id = NULL WHERE target_topic_id = ?').run(tid)
-    this.stmt('DELETE FROM transfers WHERE topic_id = ?').run(tid)
-    for (const trId of transferIds) this.removeMeta('transfer-meta', trId)
-
-    for (const sql of [
-      'UPDATE topics SET from_topic_id = NULL WHERE from_topic_id = ?', 'DELETE FROM events WHERE topic_id = ?',
-      'DELETE FROM receipts WHERE topic_id = ?', 'DELETE FROM outbox WHERE topic_id = ?',
-      'DELETE FROM pending_requests WHERE topic_id = ?', 'DELETE FROM scopes WHERE topic_id = ?',
-      'DELETE FROM captures WHERE topic_id = ?', 'DELETE FROM topics WHERE id = ?',
-    ]) this.stmt(sql).run(tid)
-
-    const imSecrets = this.deleteImGraph([], [tid], bindings, sources, sourceFiles)
-    const [emptyProjects, topicSet, bindingSet, sourceSet] = [new Set<string>(), new Set([tid]), new Set(bindings), new Set(sources)]
-    this.scrubImDesks(emptyProjects, topicSet, bindingSet)
-    this.scrubSurvivingImSourceMeta(sourceSet, emptyProjects, topicSet, bindingSet)
-
-    for (const ns of TOPIC_META_KEY_NAMESPACES) this.removeMeta(ns, tid)
-    for (const ns of TOPIC_META_SCOPE_NAMESPACES) this.stmt('DELETE FROM meta_kv WHERE namespace = ? AND scope = ?').run(ns, tid)
-    this.scrubTopicScopedMeta(topicSet, bindingSet, sourceSet)
-
-    return { topicSnapshot: topic, unboundWorkItems, disabledRules, filesToUnlink: { imSecrets, captures: capturePaths, checkpoints } }
+  scrubNodeSecondaryRefs(
+    nid: string,
+    keyNamespaces: readonly string[],
+    prefixNamespaces: readonly string[],
+  ): void {
+    const parseSafe = <T>(raw: unknown): T | undefined => {
+      try { return JSON.parse(String(raw)) as T } catch { return undefined }
+    }
+    for (const g of this.stmt('SELECT id, source_id, slug, revision, machines_json FROM skill_grants').all() as SqlRow[]) {
+      const machines = parseSafe<string[]>(g.machines_json)
+      if (!Array.isArray(machines) || !machines.includes(nid)) continue
+      const next = machines.filter((m) => m !== nid)
+      if (!next.length) this.removeSkillGrant(String(g.id))
+      else this.putSkillGrant(String(g.id), { source: String(g.source_id), slug: String(g.slug), revision: String(g.revision), machines: next })
+    }
+    for (const row of this.stmt("SELECT id, kind, data_json FROM accounts WHERE kind IN ('registration', 'managed')").all() as SqlRow[]) {
+      const data = parseSafe<Record<string, any>>(row.data_json)
+      if (!data || !Array.isArray(data.nodes) || !data.nodes.includes(nid)) continue
+      const nextNodes = data.nodes.filter((m: unknown) => m !== nid)
+      const nodesJson = row.kind === 'registration' ? JSON.stringify(nextNodes) : nextNodes.length ? JSON.stringify(nextNodes) : null
+      if (row.kind === 'registration') data.nodes = nextNodes
+      else if (nextNodes.length) data.nodes = nextNodes
+      else delete data.nodes
+      this.stmt('UPDATE accounts SET nodes_json = ?, data_json = ? WHERE id = ?').run(nodesJson, JSON.stringify(data), String(row.id))
+    }
+    const prefix = `${nid}:`
+    this.db
+      .prepare(`DELETE FROM meta_kv WHERE namespace IN (${placeholders(keyNamespaces.length)}) AND key = ?`)
+      .run(...keyNamespaces, nid)
+    this.db
+      .prepare(`DELETE FROM meta_kv WHERE namespace IN (${placeholders(prefixNamespaces.length)}) AND (scope = ? OR substr(key, 1, ?) = ?)`)
+      .run(...prefixNamespaces, nid, prefix.length, prefix)
+    for (const row of this.stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'project-logins'").all() as SqlRow[]) {
+      const scopeRec = parseSafe<Record<string, any>>(row.value_json)
+      if (!scopeRec) continue
+      let dirty = false
+      if (scopeRec.pinned && typeof scopeRec.pinned === 'object' && scopeRec.pinned.node === nid) {
+        delete scopeRec.pinned
+        dirty = true
+      }
+      if (Array.isArray(scopeRec.allowlist)) {
+        const nextAllow = scopeRec.allowlist.filter((e: unknown) => typeof e !== 'string' || !e.startsWith(prefix))
+        if (nextAllow.length !== scopeRec.allowlist.length) {
+          if (nextAllow.length) scopeRec.allowlist = nextAllow
+          else delete scopeRec.allowlist
+          dirty = true
+        }
+      }
+      if (dirty) this.putMeta('project-logins', String(row.key), scopeRec, String(row.scope ?? ''))
+    }
+    for (const row of this.stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'admission'").all() as SqlRow[]) {
+      if (parseSafe<{ issuedNodeId?: string }>(row.value_json)?.issuedNodeId === nid) {
+        this.removeMeta('admission', String(row.key))
+      }
+    }
   }
 }
 

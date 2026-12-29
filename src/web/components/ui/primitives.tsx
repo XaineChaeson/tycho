@@ -204,13 +204,13 @@ export const SettingsGroup = ({
       )}
     >
       {hasHeader && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle px-4 py-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-4 py-3">
+          <div className="flex min-w-[min(240px,100%)] flex-1 items-start gap-2.5">
             {icon && (
               <span
                 aria-hidden="true"
                 className={cn(
-                  'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control border',
+                  'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control border',
                   tone === 'danger'
                     ? 'border-status-danger-stroke bg-status-danger-bg text-status-danger-fg'
                     : 'border-border-subtle bg-subtle text-content-secondary',
@@ -222,11 +222,11 @@ export const SettingsGroup = ({
             <div className="min-w-0 flex-1">
               {(title || badge) && (
                 <div className="flex flex-wrap items-center gap-2">
-                  {title && <h2 className="m-0 text-subtitle font-semibold text-content">{title}</h2>}
+                  {title && <h2 className="m-0 break-words text-subtitle font-semibold text-content">{title}</h2>}
                   {badge}
                 </div>
               )}
-              {description && <p className="mt-0.5 mb-0 text-caption text-content-secondary">{description}</p>}
+              {description && <p className="mt-0.5 mb-0 break-words text-caption text-content-secondary">{description}</p>}
             </div>
           </div>
           {rightSlot && <div className="flex flex-wrap items-center gap-2">{rightSlot}</div>}

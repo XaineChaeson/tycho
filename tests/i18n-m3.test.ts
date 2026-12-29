@@ -258,7 +258,7 @@ test(
     await click('Chat')
     await p.setViewportSize({ width: 380, height: 770 })
     assert.equal(await p.locator('body').evaluate((e) => e.scrollWidth), 380)
-    assert.equal(await p.getByRole('button', { name: /Node Alpha/ }).isVisible(), true)
+    assert.equal(await p.getByRole('button', { name: /Node Alpha/ }).first().isVisible(), true)
     assert.equal(await p.getByRole('button', { name: /^Permissions · / }).isVisible(), true)
 
     assert.deepEqual(errors, [])

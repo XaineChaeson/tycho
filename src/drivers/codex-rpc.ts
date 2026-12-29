@@ -1,5 +1,6 @@
 import type { NativeConfig } from '../contracts/native.ts'
-import { pipe, type Row } from './stdio.ts'
+import { buildCodexManagedLaunch } from './codex-adapter.ts'
+import { pipe, scrubSecrets, type Row } from './stdio.ts'
 
 export class Rejected extends Error {
   code: number
@@ -38,11 +39,16 @@ export async function connect(
   const pending = new Map<number, (packet: Row) => void>()
   let next = 1
   let closing = false
+  const launch = buildCodexManagedLaunch(cfg)
 
-  const io = pipe(cfg, ['app-server', ...(cfg.args ?? [])], (packet) => {
-    if (packet.method) receive(packet.method, packet.params ?? {}, packet.id)
-    else pending.get(packet.id)?.(packet)
-  })
+  const io = pipe(
+    { ...cfg, env: launch.env, redactSecrets: launch.redactSecrets },
+    ['app-server', ...launch.args],
+    (packet) => {
+      if (packet.method) receive(packet.method, packet.params ?? {}, packet.id)
+      else pending.get(packet.id)?.(packet)
+    },
+  )
 
   void io.done.then((reason) => {
     for (const finish of pending.values()) finish({ reason })
@@ -56,8 +62,12 @@ export async function connect(
       function finish({ reason, error, result }: Row) {
         pending.delete(id)
         clearTimeout(timer)
-        if (reason || error) reject(reason ?? new Rejected(error))
-        else resolve(result ?? {})
+        if (reason || error) {
+          if (reason) reject(reason)
+          else reject(new Rejected({ ...error, message: scrubSecrets(String(error.message || ''), launch.redactSecrets) }))
+        } else {
+          resolve(result ?? {})
+        }
       }
       pending.set(id, finish)
       try {

@@ -1,8 +1,136 @@
+import type { FolderOpResult, JoinAdmissionSummary, JoinInfo } from '../../contracts/api.ts'
 import { ensure, required } from '../../contracts/errors.ts'
-import { TYCHO_VERSION } from '../../contracts/protocol.ts'
+import { TYCHO_VERSION, type InspectOp } from '../../contracts/protocol.ts'
 import * as skills from '../../modules/skills/index.ts'
 import type { SkillBundleItem } from '../../node/skills-sync.ts'
+import { faultWithDetail, type Store } from '../../store/store.ts'
+import type { AdmissionRecord } from '../auth.ts'
 import type { Route } from '../server.ts'
+
+export function buildMachineJoinInfo(
+  publicUrl: string,
+  admissions: AdmissionRecord[],
+): JoinInfo & { activeAdmissions: JoinAdmissionSummary[] } {
+  const base = publicUrl.replace(/\/+$/, '')
+  const psCmd =
+    `tycho node join "${base}" --name "$env:COMPUTERNAME" --folder "$env:USERPROFILE\\workspace"\n` +
+    `tycho node "$env:USERPROFILE\\.tycho\\node.json"`
+  const unixCmd =
+    `tycho node join '${base}' --name "$(hostname)" --folder "$HOME/workspace" && ` +
+    `tycho node "$HOME/.tycho/node.json"`
+  const activeAdmissions: JoinAdmissionSummary[] = admissions
+    .filter((a) => a.kind === 'node')
+    .map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      code: a.code,
+      name: a.nodeName ?? a.device,
+      nodeId: a.issuedNodeId ?? a.nodeId,
+      createdAt: a.createdAt,
+      expiresAt: a.expiresAt,
+      status: a.state,
+    }))
+  return {
+    publicUrl: base,
+    hostVersion: TYCHO_VERSION,
+    commands: { windows: psCmd, powershell: psCmd, unix: unixCmd },
+    activeAdmissions,
+    pendingAdmissions: activeAdmissions.filter((a) => a.status === 'pending'),
+  }
+}
+
+function normFolderPath(p: string, isWin: boolean): string {
+  const trimmed = p.replace(/[\\/]+$/, '') || p
+  return isWin ? trimmed.replaceAll('/', '\\').toLowerCase() : trimmed
+}
+
+export async function manageMachineFolders(
+  hub: {
+    store: Store
+    live: ReadonlyMap<string, unknown>
+    query: (node: string, op: InspectOp, arg: string) => Promise<any>
+    changed: () => void
+  },
+  body: Record<string, unknown>,
+): Promise<FolderOpResult & { node: string; action: 'add' | 'remove' }> {
+  const node = required(body.node, '机器')
+  const action = body.action
+  ensure(action === 'add' || action === 'remove', '操作类型仅支持 add 或 remove', 400, 'INVALID_ACTION')
+  const folderPath = required(body.path, '工作目录', 4000).trim()
+  const machine = hub.store.needMachine(node)
+  ensure(hub.live.has(node), '目标机器离线', 409, 'NODE_OFFLINE')
+
+  if (action === 'remove') {
+    const isWin = machine.platform === 'win32'
+    const targetNorm = normFolderPath(folderPath, isWin)
+    const inflightCwds = hub.store
+      .stmt('SELECT t.cwd FROM inflight i JOIN topics t ON t.id = i.topic_id WHERE i.node_id = ?')
+      .all(node) as Array<{ cwd: string }>
+    const hasInflight = inflightCwds.some((r) => r.cwd && normFolderPath(String(r.cwd), isWin) === targetNorm)
+    ensure(!hasInflight, '该目录下仍有正在执行的对话，无法移除', 409, 'FOLDER_INFLIGHT')
+
+    const refProjects = hub.store
+      .listProjects()
+      .filter((p) => !p.archived && p.node === node && p.cwd && normFolderPath(p.cwd, isWin) === targetNorm)
+    if (refProjects.length > 0 && body.force !== true) {
+      throw faultWithDetail('以下项目正在使用该工作目录，请确认强制移除', 409, 'FOLDER_REFERENCED_BY_PROJECTS', {
+        projects: refProjects.map((p) => ({ id: p.id, name: p.name })),
+        projectNames: refProjects.map((p) => p.name),
+      })
+    }
+  }
+
+  const res = (await hub.query(node, 'manage_folders', JSON.stringify({ action, path: folderPath }))) as
+    | { folders?: string[]; path?: string; changed?: boolean }
+    | undefined
+  const latest = hub.store.getMachine(node)
+  if (latest && Array.isArray(res?.folders)) {
+    hub.store.putMachine({ ...latest, folders: res.folders })
+    hub.changed()
+  }
+  const folders = Array.isArray(res?.folders) ? res.folders : hub.store.needMachine(node).folders
+  return {
+    ok: true,
+    node,
+    action,
+    path: typeof res?.path === 'string' ? res.path : folderPath,
+    folders,
+    changed: res?.changed ?? true,
+  }
+}
+
+export async function signOutMachineDriver(
+  hub: {
+    store: Store
+    live: ReadonlyMap<string, unknown>
+    query: (node: string, op: InspectOp, arg: string) => Promise<any>
+    changed: () => void
+  },
+  body: Record<string, unknown>,
+) {
+  const node = required(body.node, '机器')
+  const driver = required(body.driver, '工具')
+  const machine = hub.store.needMachine(node)
+  ensure(machine.drivers.some((d) => d.id === driver), '机器没有该工具', 404, 'DRIVER_NOT_FOUND')
+  ensure(hub.live.has(node), '目标机器离线', 409, 'NODE_OFFLINE')
+
+  const result = await hub.query(node, 'sign_out', driver)
+  if (result && typeof result === 'object' && result.driver && typeof result.driver === 'object') {
+    const latest = hub.store.getMachine(node)
+    if (latest) {
+      const nextDrivers = latest.drivers.map((d) => {
+        if (d.id !== driver) return d
+        const { account: _a, identity: _i, plan: _p, usage: _u, ...base } = d
+        return result.driver.login === true
+          ? { ...d, ...result.driver, id: d.id }
+          : { ...base, ...result.driver, id: d.id }
+      })
+      hub.store.putMachine({ ...latest, drivers: nextDrivers })
+    }
+  }
+  hub.changed()
+  return result && typeof result === 'object' ? { ok: true, ...result } : { ok: true }
+}
 
 export const route: Route = async ({ hub, login, store, body, method, url }) => {
   const { pathname, searchParams } = url

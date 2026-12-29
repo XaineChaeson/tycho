@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import type { Machine } from '../src/contracts/api.ts'
 import { route as inspectRoute } from '../src/host/routes/inspect.ts'
+import { groups, keyOf } from '../src/modules/identity/groups.ts'
 import * as identity from '../src/modules/identity/index.ts'
 import * as mcp from '../src/modules/mcp.ts'
 import { closeOpsStores } from '../src/modules/operations/execute.ts'
@@ -203,7 +205,10 @@ test('M3 identity: 0o600 managed API-key isolation, time-range tz usage, quota r
   assert.equal(created.hasSecret, true)
   assert.ok(!JSON.stringify(created).includes(secretValue))
   const secretFile = join(r.host.config.data, 'secrets', 'accounts', created.secretRef)
-  assert.equal((await readFile(secretFile, 'utf8')).trim(), secretValue)
+  const rawCiphertext = (await readFile(secretFile, 'utf8')).trim()
+  assert.ok(rawCiphertext.startsWith('v1:'), 'Managed API key must be AES-256-GCM encrypted at rest')
+  assert.ok(!rawCiphertext.includes(secretValue), 'Raw API key must never be stored in plaintext on disk')
+  assert.equal(await identity.readAccountSecret(r.host.config.data, created.secretRef), secretValue)
   r.host.store.checkpoint()
   const dbBytes = await readFile(join(r.host.config.data, 'host.db'))
   assert.ok(!dbBytes.includes(Buffer.from(secretValue, 'utf8')), 'raw API key must never appear in host.db')
@@ -225,7 +230,7 @@ test('M3 identity: 0o600 managed API-key isolation, time-range tz usage, quota r
     hub: r.host.hub,
     data: r.host.config.data,
   } as any)
-  assert.deepEqual(delOut, { ok: true, id: created2.id })
+  assert.deepEqual(delOut, { ok: true, id: created2.id, impact: { projects: [], topics: 0, isDefault: false } })
   assert.equal(existsSync(secretFile2), false)
 
   // 2. Time-range & timezone usage queries
@@ -323,4 +328,80 @@ test('M3 inspector: create_dir / rename_dir root containment & skills sync/rollb
   const rolled = await r.api('skills/rollback', { node: 'local', slug: 'team-skill', targetDirs: [skillTargetDir] })
   assert.equal(rolled.restoredRevision, 'rev1')
   assert.equal(await readFile(join(skillTargetDir, 'team-skill', 'SKILL.md'), 'utf8'), 'v1-content')
+})
+
+test('P1-3 identity groups: case-insensitive adapter & non-gateway identity normalization merges across machines', () => {
+  assert.equal(keyOf('AGY', 'XAINECHAESON@GMAIL.COM'), keyOf(' agy ', ' xainechaeson@gmail.com '))
+  assert.notEqual(
+    keyOf('codex', 'gateway:["gw-A","https://A.example","openai"]'),
+    keyOf('codex', 'gateway:["gw-a","https://a.example","openai"]'),
+  )
+
+  const makeNode = (id: string, driver: Machine['drivers'][number]): Machine => ({
+    id,
+    name: id,
+    online: true,
+    platform: 'linux',
+    folders: ['/work'],
+    drivers: [driver],
+  })
+
+  const grouped = groups([
+    makeNode('win', {
+      id: 'agy',
+      adapter: 'agy',
+      label: 'Antigravity',
+      login: true,
+      account: 'xainechaeson@gmail.com',
+      identity: 'xainechaeson@gmail.com',
+    }),
+    makeNode('ubuntu', {
+      id: 'agy',
+      adapter: 'AGY',
+      label: 'Antigravity',
+      login: true,
+      account: 'XAINECHAESON@GMAIL.COM',
+      identity: '  XAINECHAESON@GMAIL.COM  ',
+    }),
+    makeNode('mac', {
+      id: 'agy',
+      adapter: 'agy',
+      label: 'Antigravity',
+      login: true,
+      account: 'xainechaeson@gmail.com',
+      identity: 'XaineChaeson@Gmail.com',
+    }),
+    makeNode('offline-signed-out', {
+      id: 'agy',
+      adapter: 'agy',
+      label: 'Antigravity',
+      login: false,
+      identity: 'xainechaeson@gmail.com',
+    }),
+    makeNode('gw-a', {
+      id: 'codex-gw-a',
+      adapter: 'Codex',
+      label: 'Codex GW A',
+      login: true,
+      gateway: { id: 'GW-Alpha', origin: 'https://gw.example/A', api: 'openai' },
+    }),
+    makeNode('gw-b', {
+      id: 'codex-gw-b',
+      adapter: 'codex',
+      label: 'Codex GW B',
+      login: true,
+      gateway: { id: 'gw-alpha', origin: 'https://gw.example/A', api: 'openai' },
+    }),
+  ])
+
+  const mergedAgy = grouped.find((g) => g.key === keyOf('agy', 'xainechaeson@gmail.com'))
+  assert.ok(mergedAgy, 'Case-variant AGY identities must merge into one identity group')
+  assert.equal(mergedAgy.adapter, 'agy')
+  assert.equal(mergedAgy.identity, 'xainechaeson@gmail.com')
+  assert.deepEqual(
+    mergedAgy.members.map((m) => m.node.id),
+    ['win', 'ubuntu', 'mac'],
+  )
+  // Signed-out machine stays isolated; case-distinct gateway IDs stay distinct
+  assert.equal(grouped.length, 4)
 })

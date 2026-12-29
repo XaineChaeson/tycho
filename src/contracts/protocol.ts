@@ -23,10 +23,17 @@ export type Packet = {
 export const TYCHO_VERSION = '3.0.0'
 export const TYCHO_PROTOCOL_VERSION = 1
 
+export type EncryptedWireAuth = {
+  v: 1
+  iv: string
+  tag: string
+  ct: string
+}
+
 export type ToHost =
   | { type: 'profile'; machine: Machine }
   | { type: 'result'; id: string; value?: unknown; error?: string }
-  | { type: 'hello'; machine: Machine; version?: string; protocolVersion?: number }
+  | { type: 'hello'; machine: Machine; version?: string; protocolVersion?: number; pubKey?: string }
   | { type: 'accepted'; id: string }
   | { type: 'event'; packet: Packet }
 
@@ -34,9 +41,11 @@ export type InspectOp =
   | 'directories'
   | 'create_dir'
   | 'rename_dir'
+  | 'manage_folders'
   | 'login'
   | 'loginStatus'
   | 'cancel_sign_in'
+  | 'sign_out'
   | 'operation'
   | 'control_op'
   | 'activity'
@@ -101,9 +110,9 @@ export type SideQuestionNodeError = {
 }
 
 export type ToNode =
-  | { type: 'welcome'; version: string; protocolVersion: number; versionMismatch: boolean }
-  | { type: 'inspect'; id: string; op: InspectOp; arg: string }
-  | { type: 'job'; job: Job; grant?: string }
+  | { type: 'welcome'; version: string; protocolVersion: number; versionMismatch: boolean; pubKey?: string }
+  | { type: 'inspect'; id: string; op: InspectOp; arg: string; auth?: EncryptedWireAuth }
+  | { type: 'job'; job: Job; grant?: string; auth?: EncryptedWireAuth }
   | { type: 'stored'; id: string }
 
 export const sizeLimit = 24 * 1024 * 1024

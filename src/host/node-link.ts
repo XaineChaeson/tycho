@@ -1,12 +1,147 @@
+import { dirname } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
+import type { Project, Topic } from '../contracts/api.ts'
 import { Fault, ensure } from '../contracts/errors.ts'
-import { sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION, type ToHost, type ToNode } from '../contracts/protocol.ts'
+import type { ResolvedManagedAuth } from '../contracts/native.ts'
+import {
+  sizeLimit,
+  TYCHO_PROTOCOL_VERSION,
+  TYCHO_VERSION,
+  type EncryptedWireAuth,
+  type ToHost,
+  type ToNode,
+} from '../contracts/protocol.ts'
+import {
+  getManagedAccount,
+  isManagedAccountId,
+  resolveManagedAuth,
+  stripManagedPrefix,
+  validateManagedAccountBinding,
+} from '../modules/identity/managed.ts'
+import { deriveWireKey, encryptWireAuth, generateWireKeyPair, wireAuthAad } from '../modules/identity/wire-crypto.ts'
 import type { Store } from '../store/store.ts'
 import type { AuthManager } from './auth.ts'
 import type { Connection, Hub } from './hub.ts'
 import { ensureTopicGrant } from './scope.ts'
+
+export function resolveHostDataDir(store: Store, explicit?: string): string | undefined {
+  if (explicit) return explicit
+  try {
+    const main = (
+      store.stmt('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
+    ).find((r) => r.name === 'main')
+    if (main?.file) return dirname(main.file)
+  } catch {
+    // ignore
+  }
+  return undefined
+}
+
+export function resolveAdapterForDriver(
+  store: Store,
+  nodeId: string | undefined,
+  driverId: string | undefined,
+): string {
+  if (!driverId) return ''
+  if (!nodeId) return driverId
+  const driverObj = store.getMachine(nodeId)?.drivers.find((d) => d.id === driverId)
+  return driverObj?.adapter ?? driverObj?.id ?? driverId
+}
+
+export function applyManagedAccountSetting(
+  store: Store,
+  dataDir: string | undefined,
+  settings: Record<string, string>,
+  rawAccount: unknown,
+  ctx: { adapter?: string; nodeId?: string },
+): { settings: Record<string, string>; managedAccountId?: string; cleared: boolean } {
+  const next = { ...settings }
+  const candidate = rawAccount === undefined ? (next.managedAccountId ?? next.accountId) : rawAccount
+  if (candidate === null || candidate === '') {
+    delete next.managedAccountId
+    delete next.accountId
+    return { settings: next, managedAccountId: undefined, cleared: rawAccount !== undefined }
+  }
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim()
+    if (trimmed === 'native' || trimmed === '__native__') {
+      delete next.accountId
+      next.managedAccountId = 'native'
+      return { settings: next, managedAccountId: 'native', cleared: false }
+    }
+    if (isManagedAccountId(trimmed)) {
+      const cleanId = stripManagedPrefix(trimmed)
+      if (ctx.adapter && dataDir) {
+        validateManagedAccountBinding(store, dataDir, { accountKey: cleanId, adapter: ctx.adapter, nodeId: ctx.nodeId })
+      } else {
+        const acc = getManagedAccount(store, cleanId)
+        ensure(acc, '指定的托管账号不存在', 404, 'MANAGED_ACCOUNT_NOT_FOUND')
+        if (ctx.adapter) {
+          ensure(
+            acc.adapter.toLowerCase() === ctx.adapter.toLowerCase(),
+            `托管账号「${acc.name}」仅适用于 ${acc.adapter}，与当前工具 ${ctx.adapter} 不匹配`,
+            409,
+            'MANAGED_ACCOUNT_ADAPTER_MISMATCH',
+          )
+        }
+        if (ctx.nodeId && acc.nodes?.length) {
+          ensure(
+            acc.nodes.includes(ctx.nodeId),
+            `托管账号「${acc.name}」未授权在当前机器使用`,
+            403,
+            'MANAGED_ACCOUNT_NODE_FORBIDDEN',
+          )
+        }
+      }
+      delete next.accountId
+      next.managedAccountId = cleanId
+      return { settings: next, managedAccountId: cleanId, cleared: false }
+    }
+  }
+  return {
+    settings: next,
+    managedAccountId: typeof next.managedAccountId === 'string' && next.managedAccountId ? next.managedAccountId : undefined,
+    cleared: false,
+  }
+}
+
+export function resolveTopicManagedAuth(
+  store: Store,
+  dataDir: string | undefined,
+  topic: Topic,
+  project: Project | undefined,
+  overrideSettings?: Record<string, string>,
+): ResolvedManagedAuth | undefined {
+  if (!dataDir || !topic.node || !topic.driver) return undefined
+  return resolveManagedAuth(store, dataDir, {
+    accountKey:
+      overrideSettings?.managedAccountId ??
+      overrideSettings?.accountId ??
+      topic.managedAccountId,
+    adapter: resolveAdapterForDriver(store, topic.node, topic.driver),
+    nodeId: topic.node,
+    projectId: topic.project,
+    topicSettings: topic.settings,
+    projectSettings: project?.settings,
+  })
+}
+
+export function encryptPacketAuth(
+  wireKey: Buffer | undefined,
+  nodeId: string,
+  packetId: string,
+  resolved: ResolvedManagedAuth,
+): EncryptedWireAuth {
+  ensure(
+    wireKey,
+    '目标节点不支持端到端加密凭据传输，请升级节点后再使用托管账号',
+    409,
+    'NODE_AUTH_ENCRYPTION_UNSUPPORTED',
+  )
+  return encryptWireAuth(wireKey, resolved, wireAuthAad(nodeId, packetId))
+}
 
 export type NodeVersionMeta = {
   version?: string
@@ -166,6 +301,13 @@ export class NodeLinkServer {
             versionMismatch,
             updatedAt: Date.now(),
           })
+          let hostPubKey: string | undefined
+          if (typeof msg.pubKey === 'string' && msg.pubKey.trim()) {
+            const pair = generateWireKeyPair()
+            link.wireKey = deriveWireKey(pair.privateKey, msg.pubKey, nodeId)
+            link.wirePubKey = msg.pubKey
+            hostPubKey = pair.pubKey
+          }
           // Defer outbox re-delivery briefly so immediate catch-up events sent right after `hello`
           // update Host state (topic.thread, receipts, inflight) before outbox jobs are re-offered.
           this.hub.connect(msg.machine, link, { deferOutbox: true })
@@ -174,6 +316,7 @@ export class NodeLinkServer {
             version: TYCHO_VERSION,
             protocolVersion: TYCHO_PROTOCOL_VERSION,
             versionMismatch,
+            ...(hostPubKey ? { pubKey: hostPubKey } : {}),
           })
           ready = true
           scheduleOutboxFlush()
@@ -235,6 +378,9 @@ export class NodeLinkServer {
       if (disconnected) return
       disconnected = true
       clearTimeout(flushTimer)
+      link.wireKey?.fill(0)
+      link.wireKey = undefined
+      link.wirePubKey = undefined
       this.hub.disconnect(nodeId, link)
     }
 

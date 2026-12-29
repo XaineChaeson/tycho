@@ -40,7 +40,7 @@ import * as work from '../modules/work.ts'
 import { resolveDriverUpdatePlan } from '../node/driver-updater.ts'
 import { AgentNode, type Installed } from '../node/node.ts'
 import { Store } from '../store/store.ts'
-import { acquireLock, driverCommandWriter, pairNodeWithHost, readLock, releaseLock, stopDaemon, updateLock } from './pairing.ts'
+import { acquireLock, createNodeConfigWriter, pairNodeWithHost, readLock, releaseLock, stopDaemon, updateLock } from './pairing.ts'
 import { installRelease, manageService, rollbackRelease, type ServiceAction, type ServicePlatform } from './service.ts'
 
 type Profile = Omit<Installed, 'open' | 'env'> & { adapter: string; env?: NodeJS.ProcessEnv }
@@ -88,7 +88,11 @@ export function createHost(config: Config): Host {
       }, ctx.scope.actor),
     replyMail: (ctx, project, args) => {
       const deliveryId = required(args.delivery_id, '原投递编号')
-      const replied = work.replyMail(ctx.req.hub, deliveryId, required(args.text, '回信内容', 8192), required(args.seal, '投递印章'), { fromProject: project.id })
+      const replied = work.replyMail(ctx.req.hub, deliveryId, required(args.text, '回信内容', 8192), required(args.seal, '投递印章'), {
+        fromProject: project.id,
+        wake: args.wake === true,
+        fromTopic: ctx.scope.topic?.id,
+      })
       return { ...replied, delivery_id: replied.deliveryId, in_reply_to: replied.replyTo ?? deliveryId }
     },
     workspaceStatus: (ctx, project) =>
@@ -133,6 +137,7 @@ export async function prepareNodeDrivers(profiles: Profile[], defaultCwd?: strin
     Object.assign(driver, discovered)
     const adapter = getAdapter(driver.adapter)
     driver.canSignIn = discovered.canSignIn ?? Boolean(accounts.signInArgs(driver))
+    driver.canSignOut = discovered.canSignOut ?? Boolean(accounts.signOutArgs(driver))
     let controls = stripControlSessionState(discovered.controls, 'catalog')
     if (driver.available && adapter?.probeControls && discovered.probeStatus === undefined && !hasModelCatalog(controls)) {
       const probed = stripControlSessionState(await adapter.probeControls(runtimeDriver, defaultCwd).catch(() => []), 'catalog')
@@ -255,8 +260,14 @@ export async function startNode(
     const folders = [...new Set(resolvedFolders.filter((p): p is string => p !== null))]
     ensure(folders.length, '请先登记目录')
     const drivers = await prepareNodeDrivers(raw.drivers ?? [], folders[0])
-    const saveDriverCommand = resolved && source !== undefined ? driverCommandWriter(resolved.configPath, source) : undefined
-    node = new AgentNode({ ...(raw as any), folders, drivers, saveDriverCommand }).start()
+    const configWriter = resolved && source !== undefined ? createNodeConfigWriter(resolved.configPath, source) : undefined
+    node = new AgentNode({
+      ...(raw as any),
+      folders,
+      drivers,
+      saveDriverCommand: configWriter?.saveDriverCommand,
+      saveFolders: configWriter?.saveFolders,
+    }).start()
   } catch (err) {
     await releaseLock(lockDir, 'node').catch(() => {})
     throw err

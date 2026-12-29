@@ -1,10 +1,12 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { CronExpressionParser } from 'cron-parser'
 import type { Entry, ScheduleProjection, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import { canonicalDigest, type Change, type Hub } from '../host/hub.ts'
 import type { Route } from '../host/server.ts'
-import type { MailRecord, Store } from '../store/store.ts'
+import type { Store } from '../store/store.ts'
+import { mailRoute } from './mail.ts'
+
+export * from './mail.ts'
 
 export type Note = {
   id: string
@@ -97,11 +99,8 @@ export type IncomingHandoff = {
   updatedAt: number
 }
 
-export type MailMessage = MailRecord & { deliveryId: string; seal: string; replyTo?: string; mailOnly?: boolean }
-
 type WorkMeta = Pick<Work, 'claimId' | 'clientInstance' | 'scope' | 'acceptance' | 'verdict'>
 type RuleMeta = Pick<Rule, 'kind' | 'everyMs' | 'runAt' | 'expiresAt' | 'broadcastGroups' | 'lastError' | 'errorCount' | 'source'>
-type MailMeta = { deliveryId: string; seal: string; replyTo?: string; mailOnly?: boolean; from: string; to: string }
 type WorkReqReceipt = { workId: string; digest: string }
 
 const MIN_INTERVAL_MS = 1_000
@@ -410,90 +409,6 @@ export function dismissHandoff(hub: Hub, handoffId: string, reason?: string): In
     store.putMeta('handoff-inbox', updated.id, updated, updated.project)
     hub.changed()
     return updated
-  })
-}
-
-// --- Collaboration mail with deliveryId & cryptographic seal correlation ---
-
-function mailSecret(store: Store): string {
-  return store.getMeta<string>('work', 'mail-secret') ?? store.putMeta('work', 'mail-secret', randomBytes(32).toString('hex'))
-}
-
-export function computeMailSeal(store: Store, deliveryId: string, fromProject: string, toProject: string): string {
-  return createHmac('sha256', mailSecret(store)).update(`${deliveryId}\0${fromProject}\0${toProject}`).digest('hex')
-}
-
-function verifySeal(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected, 'utf8')
-  const b = Buffer.from(provided, 'utf8')
-  return a.length === b.length && timingSafeEqual(a, b)
-}
-
-function persistMail(hub: Hub, from: string, to: string, text: string, opts: { replyTo?: string; mailOnly?: boolean }): MailMessage {
-  const { store } = hub
-  const id = uid()
-  const at = Date.now()
-  const seal = computeMailSeal(store, id, from, to)
-  const mailOnly = opts.mailOnly ? true : undefined
-  store.putMail({ id, from, to, text, at })
-  store.putMeta<MailMeta>('mail-meta', id, compact({ deliveryId: id, seal, replyTo: opts.replyTo, mailOnly, from, to }), to)
-  hub.changed()
-  return compact({ id, deliveryId: id, from, to, text, at, seal, replyTo: opts.replyTo, mailOnly })
-}
-
-export function listMail(hubOrStore: Hub | Store, toProjectId?: string): MailMessage[] {
-  const store = resolveStore(hubOrStore)
-  return store.listMail(toProjectId).map((row) => {
-    const meta = store.getMeta<MailMeta>('mail-meta', row.id)
-    return compact({
-      ...row,
-      deliveryId: meta?.deliveryId ?? row.id,
-      seal: meta?.seal ?? computeMailSeal(store, row.id, row.from, row.to),
-      replyTo: meta?.replyTo,
-      mailOnly: meta?.mailOnly,
-    })
-  })
-}
-
-export function sendMail(hub: Hub, fromProjectId: string, toProjectId: string, text: string, opts: { mailOnly?: boolean; replyTo?: string } = {}): MailMessage {
-  return hub.store.write(() => {
-    const from = hub.store.needProject(required(fromProjectId, '发件项目'))
-    const to = hub.store.needProject(required(toProjectId, '收件项目'))
-    ensure(!from.archived && !to.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
-    ensure(from.contacts?.includes(to.id), '没有此联系对象', 403, 'CONTACT_DENIED')
-    return persistMail(hub, from.id, to.id, required(text, '内容', 8_192), opts)
-  })
-}
-
-export function replyMail(hub: Hub, deliveryId: string, body: string, seal: string, opts: { fromProject?: string; mailOnly?: boolean } = {}): MailMessage {
-  const { store } = hub
-  return store.write(() => {
-    const origId = required(deliveryId, '投递编号', 160)
-    const text = required(body, '回信内容', 8_192)
-    const providedSeal = required(seal, '投递印章', 256)
-    const orig = store.stmt('SELECT from_project_id, to_project_id FROM mail_messages WHERE id = ?').get(origId) as
-      | { from_project_id: string; to_project_id: string }
-      | undefined
-    ensure(orig, '原协作投递不存在', 404, 'DELIVERY_NOT_FOUND')
-
-    const origFrom = String(orig.from_project_id)
-    const origTo = String(orig.to_project_id)
-    const origMeta = store.getMeta<MailMeta>('mail-meta', origId)
-    const expectedSeal = origMeta?.seal ?? computeMailSeal(store, origId, origFrom, origTo)
-    ensure(verifySeal(expectedSeal, providedSeal), '投递印章无效，无法回信', 403, 'INVALID_MAIL_SEAL')
-    if (opts.fromProject) ensure(opts.fromProject === origTo, '只能由原收件项目回复此协作信', 403, 'MAIL_PROJECT_MISMATCH')
-
-    const replier = store.needProject(origTo)
-    const sender = store.needProject(origFrom)
-    ensure(!replier.archived && !sender.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
-    const mailOnly = Boolean(opts.mailOnly || origMeta?.mailOnly)
-    ensure(
-      mailOnly || sender.contacts?.includes(replier.id) || replier.contacts?.includes(sender.id),
-      '项目联系授权已撤销',
-      403,
-      'CONTACT_REVOKED',
-    )
-    return persistMail(hub, replier.id, sender.id, text, { replyTo: origId, mailOnly })
   })
 }
 
@@ -982,7 +897,10 @@ export function attach(hub: Hub): () => void {
   }
 }
 
-export const route: Route = ({ store, hub, method, url, body }) => {
+export const route: Route = (req) => {
+  const mailRes = mailRoute(req)
+  if (mailRes !== undefined) return mailRes
+  const { store, hub, method, url, body } = req
   const scope = url.searchParams.get('project') || undefined
   if (method === 'GET') {
     if (url.pathname === '/api/work') return listWork(store, scope)
@@ -998,7 +916,6 @@ export const route: Route = ({ store, hub, method, url, body }) => {
     if (url.pathname === '/api/handoffs') {
       return listIncomingHandoffs(store, scope, { includeResolved: url.searchParams.get('all') === '1' })
     }
-    if (url.pathname === '/api/mail') return listMail(store, scope)
     return
   }
 
@@ -1008,15 +925,6 @@ export const route: Route = ({ store, hub, method, url, body }) => {
     return attachHandoff(hub, required(body.id), { workId: body.workId, name: body.name, topic: body.topic }, 'owner')
   }
   if (url.pathname === '/api/handoff/dismiss') return dismissHandoff(hub, required(body.id), body.reason)
-  if (url.pathname === '/api/mail') {
-    return sendMail(hub, required(body.from), required(body.to), required(body.text, '内容', 8_192), { mailOnly: body.mailOnly === true })
-  }
-  if (url.pathname === '/api/mail/reply') {
-    return replyMail(hub, required(body.deliveryId), required(body.text ?? body.body, '回信内容', 8_192), required(body.seal), {
-      fromProject: body.project,
-      mailOnly: body.mailOnly === true,
-    })
-  }
   if (url.pathname === '/api/schedule/preview') {
     return { runs: nextRuns(body ?? {}, body?.count ?? 3, body?.after ?? Date.now()) }
   }

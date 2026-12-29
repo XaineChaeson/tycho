@@ -1,6 +1,7 @@
 import { CronExpressionParser } from 'cron-parser'
 import type { Project, Topic } from '../contracts/api.ts'
 import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
+import { normalizeSettings, sanitizeTopicSettings, stripEphemeralTurbo } from '../host/commands.ts'
 import { canonicalDigest, canonicalJson, type Hub } from '../host/hub.ts'
 import { hasScopeHash } from '../host/scope.ts'
 import type { Route } from '../host/server.ts'
@@ -210,8 +211,21 @@ const topicAct = (
   },
   apply(hub, p, params) { const t = needTopic(hub.store, p, params.id); hub.topic({ id: t.id, ...build(hub, p, t, params).patch }) },
   revert(hub, _p, params, before) {
+    if ('node' in before || 'driver' in before || 'cwd' in before) {
+      hub.topic({
+        id: params.id,
+        ...(before.node !== undefined ? { node: before.node } : {}),
+        ...(before.driver !== undefined ? { driver: before.driver } : {}),
+        ...(before.cwd !== undefined ? { cwd: before.cwd } : {}),
+      })
+      return
+    }
     const c: Topic = { ...hub.store.needTopic(params.id) }
-    for (const [k, v] of Object.entries(before)) { if (v === undefined || v === null) delete (c as any)[k]; else (c as any)[k] = v }
+    for (const [k, v] of Object.entries(before)) {
+      if (k === 'settings') c.settings = sanitizeTopicSettings(normalizeSettings(v ?? {}), {})
+      else if (v === undefined || v === null) delete (c as any)[k]
+      else (c as any)[k] = v
+    }
     c.revision = (c.revision ?? 0) + 1; hub.store.putTopic(c); hub.changed()
   },
 })
@@ -248,9 +262,11 @@ const scheduleFields: Record<string, FieldSpec> = {
 const defaultsPatch = (hub: Hub, target: Project, params: Params) => {
   ensure(params.node !== undefined || params.driver !== undefined || params.cwd !== undefined || params.settings !== undefined, '缺少默认执行参数')
   checkDefaults(hub, params, target)
+  const cleanSettings = params.settings ? stripEphemeralTurbo(options(params.settings)) : undefined
   const before = { node: target.node ?? null, driver: target.driver ?? null, cwd: target.cwd ?? null, settings: target.settings ?? {} }
-  const after = { node: params.node ?? target.node ?? null, driver: params.driver ?? target.driver ?? null, cwd: params.cwd ?? target.cwd ?? null, settings: params.settings ? options(params.settings) : target.settings ?? {} }
+  const after = { node: params.node ?? target.node ?? null, driver: params.driver ?? target.driver ?? null, cwd: params.cwd ?? target.cwd ?? null, settings: cleanSettings ?? target.settings ?? {} }
   const { id: _id, ...patch } = params
+  if (cleanSettings !== undefined) patch.settings = cleanSettings
   return { before, after, patch, revert: { node: target.node ?? null, driver: target.driver ?? null, cwd: target.cwd ?? null, settings: target.settings ?? null } }
 }
 const strField = <K extends 'name' | 'icon' | 'group'>(k: K, label: string) => (_h: Hub, p: Project, params: Params) => {
@@ -263,10 +279,10 @@ const putGrant = (hub: Hub, source: string, slug: string, grant: SkillGrant | nu
   hub.changed()
 }
 
-// --- 54 Declarative Core Config Actions across 10 Domains ---
+// --- 55 Declarative Core Config Actions across 10 Domains ---
 
 export const CORE_ACTIONS: Record<string, ActionDef> = {
-  // 1. project.* (12)
+  // 1. project.* (13)
   'project.create': {
     domain: 'project', title: '创建项目',
     fields: { name: 'string!', icon: 'string', group: 'string', note: 'string', node: 'string', driver: 'string', cwd: 'string', mcp: 'boolean', chat: 'boolean', machines: 'string[]', contacts: 'string[]', settings: 'record' },
@@ -303,6 +319,14 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
   'project.machines.set': projectAct('project', '设置项目允许的机器范围', { machines: 'string[]!' }, (_h, p) => p, (hub, p, params) => {
     const machines = checkList(params.machines, '机器'); for (const id of machines) hub.store.needMachine(id)
     return { before: { machines: p.machines ?? [] }, after: { machines }, patch: { machines }, revert: { machines: p.machines ?? null } }
+  }),
+  'project.contacts.set': projectAct('project', '设置项目跨项目联系白名单', { contacts: 'string[]!' }, (_h, p) => p, (hub, p, params) => {
+    const contacts = checkList(params.contacts, '协作项目')
+    for (const id of contacts) {
+      ensure(id !== p.id, '不能将项目自身加入联系白名单', 400, 'INVALID_CONTACT')
+      ensure(!hub.store.needProject(id).archived, '联系目标项目已归档', 409, 'PROJECT_ARCHIVED')
+    }
+    return { before: { contacts: p.contacts ?? [] }, after: { contacts }, patch: { contacts }, revert: { contacts: p.contacts ?? null } }
   }),
   'project.folders.set': metaAct('project', '设置项目工作目录范围', { folders: 'string[]!' }, 'project-config', (p) => ({ key: `${p.id}:folders`, scope: p.id }), (_h, _p, params) => checkList(params.folders, '目录')),
   'project.sources.set': metaAct('project', '设置项目资料来源', { sources: 'string[]!' }, 'project-config', (p) => ({ key: `${p.id}:sources`, scope: p.id }), (_h, _p, params) => checkList(params.sources, '来源')),
@@ -370,7 +394,7 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
     return { slice: { archived: Boolean(t.archived) }, before: { archived: Boolean(t.archived) }, after: { archived }, patch: { archived }, revert: { archived: t.archived ?? null } }
   }),
   'topic.settings.set': topicAct('修改话题运行参数', { id: 'string!', settings: 'record!' }, (_h, _p, t, params) => {
-    const settings = options(params.settings)
+    const settings = sanitizeTopicSettings(options(params.settings), {})
     return { slice: { settings: t.settings, rev: t.revision ?? 0 }, before: { settings: t.settings }, after: { settings }, patch: { settings }, revert: { settings: t.settings } }
   }),
   'topic.rebind': topicAct('重新绑定话题执行位置', { id: 'string!', node: 'string', driver: 'string', cwd: 'string' }, (hub, p, t, params) => {

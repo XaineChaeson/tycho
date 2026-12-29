@@ -1,5 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, Cpu, Laptop, Monitor, RefreshCw, ShieldCheck, Terminal } from 'lucide-react'
+import {
+  ChevronRight, Cpu, Laptop, Monitor, Plus, RefreshCw, ShieldCheck, Terminal, Trash2,
+} from 'lucide-react'
 import { Suspense, lazy, useMemo, useState } from 'react'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
@@ -9,8 +11,11 @@ import {
   Button, EmptyState, ErrorState, KpiStrip, Lozenge, PageHeader, SkeletonTable, StatusDot, Tabs,
   cn, toast,
 } from '../ui/index.ts'
-import { NodeSheet, type NodeAccessRow, accessMatched } from './NodeSheet.tsx'
-import { SimpleTable } from './shared.tsx'
+import { JoinNodeSheet } from './JoinNodeSheet.tsx'
+import {
+  NodeSheet, accessMatched, buildRemoveOfflineNodeConfirm, type NodeAccessRow,
+} from './NodeSheet.tsx'
+import { SimpleTable, useConfirm } from './shared.tsx'
 
 const DriverUpdatesTab = lazy(() =>
   import('./DriverUpdatesTab.tsx').then((m) => ({ default: m.DriverUpdatesTab })),
@@ -31,7 +36,9 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
   const { tr } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
+  const { ask, dialog: confirmDialog } = useConfirm()
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [joinOpen, setJoinOpen] = useState(false)
   const [probing, setProbing] = useState(false)
 
   const accessQ = useQuery({
@@ -103,10 +110,16 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
         subtitle={`${stats.online} / ${state.nodes.length}${tr(' 台在线')}`}
         actions={
           tab === 'nodes' && (
-            <Button size="sm" disabled={probing} onClick={() => void reprobeAll()}>
-              <RefreshCw className={cn('h-3.5 w-3.5', probing && 'animate-spin')} aria-hidden="true" />
-              <span>{tr('刷新机器')}</span>
-            </Button>
+            <>
+              <Button size="sm" disabled={probing} onClick={() => void reprobeAll()}>
+                <RefreshCw className={cn('h-3.5 w-3.5', probing && 'animate-spin')} aria-hidden="true" />
+                <span>{tr('刷新机器')}</span>
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => setJoinOpen(true)}>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{tr('接入新机器')}</span>
+              </Button>
+            </>
           )
         }
       />
@@ -167,6 +180,12 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
               icon={<Cpu className="h-5 w-5" />}
               title={tr('尚无执行机器')}
               description={tr('在执行机连接此 Host 后，刷新查看原生工具和工作目录。')}
+              action={
+                <Button size="sm" variant="primary" onClick={() => setJoinOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{tr('接入新机器')}</span>
+                </Button>
+              }
             />
           ) : (
             <SimpleTable
@@ -257,10 +276,32 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                       ) : (
                         <Lozenge tone="warning">{tr('指纹已变化')}</Lozenge>
                       )}
-                      <ChevronRight
-                        className="h-4 w-4 shrink-0 text-content-tertiary"
-                        aria-hidden="true"
-                      />
+                      <div className="flex items-center gap-1">
+                        {!n.online && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={tr('移除离线机器')}
+                            title={tr('移除离线机器')}
+                            className="text-content-tertiary hover:text-status-danger-fg"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              ask(
+                                buildRemoveOfflineNodeConfirm(n, state.projects, tr, async () => {
+                                  if (selectedId === n.id) setSelectedId(null)
+                                  await qc.invalidateQueries({ queryKey: ['node-access'] })
+                                }),
+                              )
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
+                        <ChevronRight
+                          className="h-4 w-4 shrink-0 text-content-tertiary"
+                          aria-hidden="true"
+                        />
+                      </div>
                     </div>,
                   ],
                 }
@@ -270,12 +311,23 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
         </>
       )}
 
+      <JoinNodeSheet
+        open={joinOpen}
+        onOpenChange={setJoinOpen}
+        onOpenJoinedNode={(id) => {
+          setJoinOpen(false)
+          setSelectedId(id)
+        }}
+      />
+
       <NodeSheet
         node={selectedNode}
         access={selectedNode ? accessMap.get(selectedNode.id) : undefined}
         onClose={() => setSelectedId(null)}
         onUpdated={() => void qc.invalidateQueries({ queryKey: ['node-access'] })}
       />
+
+      {confirmDialog}
     </div>
   )
 }

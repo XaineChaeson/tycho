@@ -1,7 +1,7 @@
 import { createDecipheriv, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import type { Entry, FileRef } from '../../contracts/api.ts'
+import type { Entry, FileRef, ImTestResult } from '../../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../../contracts/errors.ts'
 import { MAX_UPLOAD } from '../../contracts/protocol.ts'
 import type { Change, Hub } from '../../host/hub.ts'
@@ -39,8 +39,8 @@ type LoginTokenRecord = { actor: string; channel: ImChannel; expires: number; us
 export const MAX_DESK_PENDING = 10
 export const MAX_GROUP_CONTEXT = 200
 const DEFAULT_TOGGLES: ChannelToggles = { chat: true, notify: true, approveLogin: false }
-const BLOCKED_IM_SETTINGS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy', 'confirmTurbo', 'turboConfirm', 'turbo_confirm'])
-const HUB_UNSTRIPPED_BLOCKED = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm'])
+const BLOCKED_IM_SETTINGS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy', 'turboSession', 'confirmTurbo', 'turboConfirm', 'turbo_confirm'])
+const HUB_UNSTRIPPED_BLOCKED = new Set(['turboSession', 'confirmTurbo', 'turboConfirm', 'turbo_confirm'])
 
 const sessions = new WeakMap<Hub, Link>()
 const hubHooks = new WeakMap<Hub, ImHooks>()
@@ -324,6 +324,63 @@ export function alert(hub: Hub, args: Alert) {
     enqueue(hub, { binding: binding.id, code, text: `反馈 ${code} 你的回复\n【${project.name} · ${topic.name}】\n\n${text}` })
     return { id, code, duplicate: false }
   })
+}
+
+export type { ImTestResult }
+
+export async function sendTestMessage(
+  hub: Hub,
+  opts: { binding?: string; channel?: ImChannel; message?: string },
+): Promise<ImTestResult> {
+  ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
+  const { store } = hub
+  const rawMessage = opts.message?.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim()
+  ensure(!opts.message || Boolean(rawMessage && rawMessage.length <= 500), '测试消息长度需在 1-500 字符之间', 400, 'INVALID_MESSAGE')
+  const text = rawMessage || `【Tycho 渠道测试】控制台连通性测试通知（${new Date().toISOString()}）。收到此消息即表示推送通道正常。`
+  let channel: ImChannel, binding: Binding | undefined
+  if (opts.binding) {
+    binding = store.needImBinding<Binding>(required(opts.binding, '绑定编号'))
+    ensure(available(hub, binding), '该绑定所属项目或话题已不可用', 409, 'IM_BINDING_UNAVAILABLE')
+    channel = binding.channel === 'weixin' ? 'weixin' : 'wecom'
+    if (opts.channel) ensure(opts.channel === channel, '绑定渠道不匹配', 400, 'IM_CHANNEL_MISMATCH')
+  } else {
+    ensure(opts.channel === 'weixin', '请指定测试目标绑定（binding）或选择已就绪的微信渠道', 400, 'IM_TEST_TARGET_REQUIRED')
+    channel = 'weixin'
+  }
+  const testId = `test-${uid()}`, startedAt = Date.now()
+  let dispatch: (cb: (state: 'sent' | 'rejected' | 'unconfirmed') => void) => boolean
+  if (channel === 'weixin') {
+    const client = wx(hub)
+    if (binding) ensure(client && client.id === binding.bot, '微信绑定与当前登录账号不匹配', 409, 'IM_BOT_MISMATCH')
+    ensure(client && client.status === 'ready', '微信通道未就绪，请先扫码并向机器人发送一条消息激活会话', 503, 'IM_CHANNEL_NOT_READY')
+    dispatch = (cb) => client.send(testId, text, cb)
+  } else {
+    const bot = store.getImChannel<BotConfig>('bot'), link = sessions.get(hub)
+    ensure(binding && bot && binding.bot === bot.id, '企业微信绑定与当前机器人配置不匹配', 409, 'IM_BOT_MISMATCH')
+    ensure(link && link.bot === binding.bot && link.status === 'ready', '企业微信机器人未连接就绪', 503, 'IM_CHANNEL_NOT_READY')
+    dispatch = (cb) => link.push(binding, text, testId, (s) => cb(s))
+  }
+  const state = await new Promise<'sent' | 'unconfirmed'>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => { if (!settled) { settled = true; resolve('unconfirmed') } }, 8_000)
+    const done = (ack: 'sent' | 'rejected' | 'unconfirmed') => {
+      if (settled) return
+      settled = true; clearTimeout(timer)
+      if (ack === 'rejected') reject(new Fault('渠道拒收测试消息，请检查机器人权限与目标会话', 502, 'IM_DELIVERY_REJECTED'))
+      else resolve(ack)
+    }
+    if (!dispatch(done) && !settled) {
+      settled = true; clearTimeout(timer)
+      reject(new Fault('渠道发送通道暂不可用', 503, 'IM_CHANNEL_NOT_READY'))
+    }
+  })
+  const at = Date.now()
+  return {
+    ok: true, channel, ...(binding ? { binding: binding.id } : {}), state,
+    ...(!getChannelToggles(store, channel).notify ? { notifyDisabled: true } : {}),
+    latencyMs: Math.max(0, at - startedAt), at, deliveredAt: at,
+    detail: state === 'sent' ? '测试通知已送达' : '测试请求已发出，等待渠道确认',
+  }
 }
 
 // --- WeCom Interactive Cards ---

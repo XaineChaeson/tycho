@@ -3,19 +3,20 @@ import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, rename, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, InstalledDriver, NativeCommand } from '../contracts/native.ts'
+import type { Control, DiscoverResult, InstalledDriver, ManagedAuthRuntime, NativeCommand } from '../contracts/native.ts'
 import type {
   DriverUpdateRunRequest,
   DriverUpdateStatusRequest,
   ProbeCommandsRequest,
   ProbeControlsRequest,
 } from '../contracts/protocol.ts'
+import { cliPrefix } from '../drivers/acp.ts'
 import { getAdapter } from '../drivers/registry.ts'
 import { resolveSpawn, withProbeCwd } from '../drivers/stdio.ts'
-import { discover, signInArgs } from '../modules/identity/discover.ts'
+import { discover, signInArgs, signOutArgs } from '../modules/identity/discover.ts'
 import { configureGateway } from '../modules/identity/gateway.ts'
 import { provider } from '../modules/identity/groups.ts'
 import { inside } from '../util/path.ts'
@@ -32,6 +33,8 @@ import type { Installed, NodeConfig } from './node.ts'
 
 export type InspectorHooks = {
   isDriverBusy?: (driverId: string) => boolean
+  isFolderBusy?: (folderPath: string) => boolean
+  onFolderRemoved?: (folderPath: string) => void
   retireIdleDriverSessions?: (driverId: string) => Promise<void>
   onDriverUpdateStart?: (driverId: string) => void
   onDriverUpdateEnd?: (driverId: string) => void
@@ -148,10 +151,20 @@ export class Inspector {
   updatingDrivers = new Set<string>()
   updatingLockKeys = new Set<string>()
   activeUpdates = new Map<string, Promise<unknown>>()
+  private folderQueue: Promise<unknown> = Promise.resolve()
 
   constructor(onChange: () => void, hooks?: InspectorHooks) {
     this.onChange = onChange
     this.hooks = hooks
+  }
+
+  private serializeFolderOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.folderQueue.then(fn, fn)
+    this.folderQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   private clearControlsCache(driverId?: string): void {
@@ -195,18 +208,19 @@ export class Inspector {
     if (runtime.command !== driver.command) return // A concurrent update already switched executables.
     const controls = stripCatalogControls(probedControls)
     const canSignIn = discovered.canSignIn ?? Boolean(signInArgs(driver))
+    const canSignOut = discovered.canSignOut ?? Boolean(signOutArgs(driver))
     const updatePlan = resolveDriverUpdatePlan(runtime, this.hooks?.updatePlanOpts)
     Object.assign(
       driver,
-      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, commands: undefined, canSignIn: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
+      { account: driver.gateway ? driver.account : undefined, identity: undefined, login: undefined, version: undefined, plan: undefined, note: undefined, usage: undefined, available: undefined, controls: undefined, commands: undefined, canSignIn: undefined, canSignOut: undefined, updatePlan: undefined, probeStatus: undefined, probeError: undefined },
       discovered,
-      { controls, ...(probedCommands?.length ? { commands: probedCommands } : {}), canSignIn, updatePlan },
+      { controls, ...(probedCommands?.length ? { commands: probedCommands } : {}), canSignIn, canSignOut, updatePlan },
     )
     this.clearControlsCache(driver.id)
     this.clearCommandsCache(driver.id)
   }
 
-  async run(cfg: NodeConfig, op: string, arg: string): Promise<any> {
+  async run(cfg: NodeConfig, op: string, arg: string, auth?: ManagedAuthRuntime): Promise<any> {
     if (op === 'operation') {
       const { execute } = await import('../modules/operations/execute.ts')
       return execute(cfg, arg)
@@ -220,7 +234,101 @@ export class Inspector {
 
     if (op === 'side_question') {
       const { runSideQuestionInspect } = await import('../drivers/side-question.ts')
-      return runSideQuestionInspect(cfg, arg)
+      return runSideQuestionInspect(cfg, arg, auth)
+    }
+
+    if (op === 'manage_folders') {
+      const payload = JSON.parse(arg) as { action?: string; path?: string }
+      const action = payload.action
+      ensure(action === 'add' || action === 'remove', '目录操作类型无效', 400, 'INVALID_ACTION')
+      const rawPath = required(payload.path, '工作目录路径', 4000).trim()
+      const sameFolder = (a: string, b: string) =>
+        process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+
+      return this.serializeFolderOp(async () => {
+        if (action === 'add') {
+          ensure(isAbsolute(rawPath), '请提供绝对路径', 400, 'INVALID_PATH')
+          let resolved: string
+          try {
+            resolved = await realpath(rawPath)
+          } catch {
+            throw new Fault('目标目录不存在或无法访问', 404, 'DIR_NOT_FOUND')
+          }
+          const st = await stat(resolved).catch(() => null)
+          ensure(st?.isDirectory(), '目标路径不是目录', 400, 'NOT_A_DIRECTORY')
+          if (cfg.folders.some((f) => sameFolder(f, resolved))) {
+            return { ok: true, folders: [...cfg.folders], path: resolved, changed: false }
+          }
+          const nextFolders = [...cfg.folders, resolved]
+          if (cfg.saveFolders) await cfg.saveFolders(nextFolders)
+          cfg.folders.splice(0, cfg.folders.length, ...nextFolders)
+          this.onChange()
+          return { ok: true, folders: [...cfg.folders], path: resolved, changed: true }
+        }
+
+        const resolved = await realpath(rawPath).catch(() => rawPath)
+        const idx = cfg.folders.findIndex((f) => sameFolder(f, rawPath) || sameFolder(f, resolved))
+        ensure(idx >= 0, '工作目录未登记', 404, 'FOLDER_NOT_FOUND')
+        ensure(cfg.folders.length > 1, '至少保留一个已登记工作目录', 409, 'LAST_FOLDER_REQUIRED')
+        const target = cfg.folders[idx]!
+        ensure(!this.hooks?.isFolderBusy?.(target), '该目录仍有正在执行的任务，无法移除', 409, 'FOLDER_INFLIGHT')
+        const nextFolders = cfg.folders.filter((_, i) => i !== idx)
+        if (cfg.saveFolders) await cfg.saveFolders(nextFolders)
+        cfg.folders.splice(0, cfg.folders.length, ...nextFolders)
+        this.hooks?.onFolderRemoved?.(target)
+        this.onChange()
+        return { ok: true, folders: [...cfg.folders], path: target, changed: true }
+      })
+    }
+
+    if (op === 'sign_out' || op === 'logout') {
+      let driverId = arg.trim()
+      if (driverId.startsWith('{')) {
+        const parsed = JSON.parse(driverId) as { driver?: string }
+        driverId = required(parsed.driver, '工具')
+      }
+      driverId = required(driverId, '工具')
+      const targetDriver = cfg.drivers.find((d) => d.id === driverId)
+      ensure(targetDriver, '机器没有该工具', 404, 'DRIVER_NOT_FOUND')
+      const outArgs = signOutArgs(targetDriver)
+      ensure(outArgs && outArgs.length > 0, '该工具不支持远程退出登录', 400, 'SIGN_OUT_UNSUPPORTED')
+      ensure(!this.hooks?.isDriverBusy?.(targetDriver.id), '该工具正在运行对话或升级，请等待完成后重试', 409, 'DRIVER_BUSY')
+      await this.hooks?.retireIdleDriverSessions?.(targetDriver.id)
+
+      const fullArgs = [...cliPrefix(targetDriver.args), ...outArgs]
+      const target = resolveSpawn(targetDriver.command, fullArgs)
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          target.file,
+          target.args,
+          {
+            cwd: tmpdir(),
+            env: targetDriver.env ? { ...process.env, ...targetDriver.env } : undefined,
+            timeout: 15_000,
+            windowsHide: true,
+            windowsVerbatimArguments: target.windowsVerbatimArguments,
+            encoding: 'utf8',
+          },
+          (err, stdout, stderr) => {
+            if (!err) return resolve()
+            const detail = stripVTControlCharacters(stderr || stdout || err.message).trim().slice(-240)
+            reject(new Fault(detail || '退出登录失败', 502, 'SIGN_OUT_FAILED'))
+          },
+        )
+      })
+      await this.refreshDriver(targetDriver, cfg.folders[0])
+      this.onChange()
+      return {
+        ok: true,
+        driver: {
+          id: targetDriver.id,
+          login: targetDriver.login,
+          account: targetDriver.account,
+          identity: targetDriver.identity,
+          canSignIn: targetDriver.canSignIn,
+          canSignOut: targetDriver.canSignOut,
+        },
+      }
     }
 
     if (op === 'sync_skills') {
@@ -495,8 +603,8 @@ export class Inspector {
       ensure(targets.length > 0 || !targetId, '机器没有该工具', 404)
       await Promise.all(targets.map((driver) => this.refreshDriver(driver, cfg.folders[0])))
       this.onChange()
-      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, updatePlan, probeStatus, probeError }) => ({
-        id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, updatePlan, probeStatus, probeError,
+      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, canSignOut, updatePlan, probeStatus, probeError }) => ({
+        id, label, adapter, version, login, account, identity, plan, note, usage, available, gateway, controls, commands, canSignIn, canSignOut, updatePlan, probeStatus, probeError,
       }))
     }
 

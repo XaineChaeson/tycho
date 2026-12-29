@@ -50,6 +50,11 @@ export function signInArgs(driver: InstalledDriver): string[] | undefined {
   return getAdapter(provider(driver))?.signInArgs?.(driver)
 }
 
+export function signOutArgs(driver: InstalledDriver): string[] | undefined {
+  if (driver.gateway) return undefined
+  return getAdapter(provider(driver))?.signOutArgs?.(driver)
+}
+
 export async function discover(driver: InstalledDriver): Promise<DiscoverResult> {
   const adapter = getAdapter(provider(driver))
   if (!adapter) return { available: false }
