@@ -6,6 +6,7 @@ import { Suspense, lazy, useMemo, useState, type ComponentType } from 'react'
 import { useLocale, type I18nKey } from '../../lib/i18n-react.ts'
 import { getReturnRoute, navigate, navigateSettings, type SettingsSection } from '../../lib/router.ts'
 import { Button, INPUT_CLS, Select, SkeletonCard, cn, type SelectOption } from '../ui/index.ts'
+import { TychoLogo } from '../ui/BrandMark.tsx'
 import { UpdateAvailableBanner } from '../shell/UpdateAvailableBanner.tsx'
 import { AccountsPage } from './AccountsPage.tsx'
 import { GeneralPage } from './GeneralPage.tsx'
@@ -152,6 +153,16 @@ export function SettingsShell({ section }: { section: SettingsSection }) {
       </div>
 
       <aside className="hidden md:flex md:w-[224px] md:shrink-0 md:flex-col md:border-r md:border-border bg-rail">
+        <div className="flex h-[var(--topbar-height)] items-center gap-2 border-b border-border-subtle px-3">
+          <TychoLogo size={20} />
+          <span className="truncate text-ui font-semibold tracking-[var(--tracking-tight)] text-content">
+            tycho
+          </span>
+          <span aria-hidden="true" className="text-caption text-content-tertiary">/</span>
+          <span className="truncate text-caption font-medium text-content-secondary">
+            {tr('设置')}
+          </span>
+        </div>
         <div className="flex flex-col gap-2 border-b border-border-subtle p-3">
           <Button variant="ghost" className="justify-start px-2" onClick={() => navigate(getReturnRoute())}>
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />

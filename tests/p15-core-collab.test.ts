@@ -126,39 +126,56 @@ test('p15 collab: natural project-family contact graph (Parent <-> Lead <-> Sibl
     ],
   )
 
-  // 3. Parent -> Lead send_mail + Lead -> Parent reply_message (zero manual contacts)
+  // 3. Parent -> Lead send_mail + Lead -> Parent unified send_mail reply (zero manual contacts)
+  //    MCP send_mail defaults to wake: true; explicit wake: false stays pure async inbox drop.
+  const silent = await callMcp(r.base, clusterTok, 'send_mail', {
+    target: qlLead.id,
+    text: '静默入箱通知',
+    wake: false,
+  })
+  assert.equal(silent.to, qlLead.id)
+  assert.equal(silent.woken, undefined)
+  assert.equal(silent.wakeTopicId, undefined)
+
   const p2l = await callMcp(r.base, clusterTok, 'send_mail', { target: qlLead.id, text: '请汇总本周 QL 进度' })
   assert.equal(p2l.to, qlLead.id)
-  assert.equal(p2l.woken, undefined)
+  assert.equal(p2l.woken, true)
+  assert.ok(p2l.wakeTopicId)
   const qlInbox = await callMcp(r.base, qlTok, 'list_mail')
   const receivedByQl = qlInbox.find((m: any) => m.delivery_id === p2l.delivery_id)
-  assert.ok(receivedByQl?.seal)
-  const l2pReply = await callMcp(r.base, qlTok, 'reply_message', {
-    delivery_id: receivedByQl.delivery_id,
-    seal: receivedByQl.seal,
+  assert.ok(receivedByQl?.delivery_id)
+  const l2pReply = await callMcp(r.base, qlTok, 'send_mail', {
+    target: cluster.id,
+    reply_to: receivedByQl.delivery_id,
     text: 'QL 因子管线已完成验收',
   })
   assert.equal(l2pReply.to, cluster.id)
   assert.equal(l2pReply.in_reply_to, p2l.delivery_id)
+  assert.equal(l2pReply.woken, true)
 
-  // 4. Lead -> Parent send_mail + Parent reply
-  const l2p = await callMcp(r.base, qlTok, 'send_mail', { target: cluster.id, text: '请求分配新机器' })
-  const pReply = await callMcp(r.base, clusterTok, 'reply_message', {
-    delivery_id: l2p.delivery_id,
-    seal: l2p.seal,
+  // 4. Lead -> Parent send_mail + Parent reply (explicit wake: false stays silent)
+  const l2p = await callMcp(r.base, qlTok, 'send_mail', { target: cluster.id, text: '请求分配新机器', wake: false })
+  assert.equal(l2p.woken, undefined)
+  const pReply = await callMcp(r.base, clusterTok, 'send_mail', {
+    target: qlLead.id,
+    reply_to: l2p.delivery_id,
     text: '已批准使用 local',
+    wake: false,
   })
   assert.equal(pReply.to, qlLead.id)
+  assert.equal(pReply.in_reply_to, l2p.delivery_id)
+  assert.equal(pReply.woken, undefined)
 
-  // 5. Sibling Lead <-> Sibling Lead send_mail + reply_message
+  // 5. Sibling Lead <-> Sibling Lead unified send_mail
   const s2s = await callMcp(r.base, qlTok, 'send_mail', { target: infraLead.id, text: '请帮忙扩容 ClickHouse' })
   assert.equal(s2s.to, infraLead.id)
-  const sReply = await callMcp(r.base, infraTok, 'reply_message', {
-    delivery_id: s2s.delivery_id,
-    seal: s2s.seal,
+  const sReply = await callMcp(r.base, infraTok, 'send_mail', {
+    target: qlLead.id,
+    reply_to: s2s.delivery_id,
     text: '今晚 22:00 完成扩容',
   })
   assert.equal(sReply.to, qlLead.id)
+  assert.equal(sReply.in_reply_to, s2s.delivery_id)
 })
 
 test('p15 collab: cross-project auth denies by default, allows when listed, and preserves CONTACT_REVOKED on reply', async (t) => {
@@ -268,7 +285,7 @@ test('p15 collab: ergonomic name resolution, tier priority, ambiguity 409, and z
   assert.equal(sendMail(r.host.hub, cluster.id, 'Backend', 'to own lead').to, ownBackend.id)
 })
 
-test('p15 collab: wake=true creates non-Turbo topic with delivery_id/seal envelope, enforces hop limit, rate limit, and all safety guards without losing mail', async (t) => {
+test('p15 collab: wake=true creates non-Turbo topic with clean send_mail envelope, enforces hop limit, rate limit, and all safety guards without losing mail', async (t) => {
   const deliveries: Array<{ text: string; settings?: Record<string, string> }> = []
   const open: Open = async (_, emit) => ({
     async send({ id, text, settings }) {
@@ -370,38 +387,37 @@ test('p15 collab: wake=true creates non-Turbo topic with delivery_id/seal envelo
   assert.equal(deliveries[0]!.settings?.mode, undefined)
   assert.equal(deliveries[0]!.settings?.confirmTurbo, undefined)
   assert.equal(deliveries[0]!.settings?.model, 'gpt-5')
-  assert.match(deliveries[0]!.text, /\[协作来信 · 来自「TY-cluster」\]/)
-  assert.ok(deliveries[0]!.text.includes(hop1.delivery_id))
-  assert.ok(deliveries[0]!.text.includes(hop1.seal))
+  assert.match(deliveries[0]!.text, /\[来自「TY-cluster」的协作消息\]/)
+  assert.ok(deliveries[0]!.text.includes(`from: TY-cluster (${parent.id})`))
   assert.ok(deliveries[0]!.text.includes('请立即核查数据口径差异'))
-  assert.ok(deliveries[0]!.text.includes('reply_message'))
+  assert.ok(deliveries[0]!.text.includes('send_mail'))
+  assert.ok(!deliveries[0]!.text.includes('seal:'))
+  assert.ok(!deliveries[0]!.text.includes('reply_message'))
 
   const meta1 = r.host.store.getMeta<{ depth: number; deliveryId: string; fromProject: string; fromTopic?: string }>('mail-wake', wakeTopic1.id)
   assert.deepEqual(meta1, { depth: 1, deliveryId: hop1.delivery_id, fromProject: parent.id, fromTopic: originTopic.id })
 
-  // 2. Multi-hop loop protection via real topic-scoped MCP tokens:
-  //    Hop 1 (from wakeTopic1, depth=1) -> reply_message wake=true -> wakes Parent (depth=2)
+  // 2. Closed-loop reply routing & multi-hop loop protection via real topic-scoped MCP tokens:
+  //    Hop 1 (from wakeTopic1, depth=1) -> unified send_mail (no reply_to, no seal!) -> routes DIRECTLY back into originTopic!
   const topic1Grant = ensureTopicGrant(r.host.store, new Map(), wakeTopic1.id, lead.id, 'local')
-  const hop2 = await callMcp(r.base, topic1Grant, 'reply_message', {
-    delivery_id: hop1.delivery_id,
-    seal: hop1.seal,
+  const hop2 = await callMcp(r.base, topic1Grant, 'send_mail', {
+    target: 'TY-cluster',
     text: '已核查完毕，口径已对齐',
     wake: true,
   })
   assert.equal(hop2.woken, true)
-  assert.ok(hop2.wakeTopicId)
+  assert.equal(hop2.wakeTopicId, originTopic.id)
+  assert.equal(hop2.in_reply_to, hop1.delivery_id)
   await until(() => deliveries.length === 2)
-  const wakeTopic2 = r.host.store.needTopic(hop2.wakeTopicId)
-  assert.equal(wakeTopic2.project, parent.id)
-  assert.equal(
-    r.host.store.getMeta<{ depth: number }>('mail-wake', wakeTopic2.id)?.depth,
-    MAX_MAIL_WAKE_HOPS,
-  )
+  assert.match(deliveries[1]!.text, /\[来自「QuantumLab 体系」的回复\]/)
+  assert.ok(deliveries[1]!.text.includes(`from: QuantumLab 体系 (${lead.id})`))
+  assert.ok(deliveries[1]!.text.includes('无需为确认收到而再次发信'))
+  assert.ok(!deliveries[1]!.text.includes('seal:'))
 
-  //    Hop 2 (from wakeTopic2, depth=2 >= MAX_MAIL_WAKE_HOPS) -> send_mail wake=true MUST NOT wake, MUST still persist mail!
+  //    Hop 2 (from originTopic whose latest turn is mail:hop2, wakeDepth=2 >= MAX_MAIL_WAKE_HOPS) ->
+  //    send_mail wake=true MUST NOT wake, MUST still persist mail!
   const beforeLeadInboxCount = listMail(r.host.store, lead.id).length
-  const topic2Grant = ensureTopicGrant(r.host.store, new Map(), wakeTopic2.id, parent.id, 'local')
-  const hop3 = await callMcp(r.base, topic2Grant, 'send_mail', {
+  const hop3 = await callMcp(r.base, originTopicGrant, 'send_mail', {
     target: lead.id,
     text: '第三次自动往返应被防循环截断',
     wake: true,
@@ -411,6 +427,35 @@ test('p15 collab: wake=true creates non-Turbo topic with delivery_id/seal envelo
   assert.equal(hop3.wakeTopicId, undefined)
   assert.equal(listMail(r.host.store, lead.id).length, beforeLeadInboxCount + 1)
   assert.equal(deliveries.length, 2)
+
+  //    Fallback path: when originating topic is archived, reply falls back to fresh safe topic at MAX_MAIL_WAKE_HOPS!
+  const archivedOrigin = await r.api('topic', { project: parent.id, name: 'Temp Origin', node: 'local', driver: 'codex', cwd })
+  const archivedOriginGrant = ensureTopicGrant(r.host.store, new Map(), archivedOrigin.id, parent.id, 'local')
+  const toArchived = await callMcp(r.base, archivedOriginGrant, 'send_mail', {
+    target: lead.id,
+    text: '归档前发信',
+    wake: true,
+  })
+  assert.equal(toArchived.woken, true)
+  await until(() => deliveries.length === 3)
+  await r.api('topic', { id: archivedOrigin.id, archived: true })
+  const leadArchiveGrant = ensureTopicGrant(r.host.store, new Map(), toArchived.wakeTopicId, lead.id, 'local')
+  const fallbackReply = await callMcp(r.base, leadArchiveGrant, 'send_mail', {
+    target: 'TY-cluster',
+    text: '原话题已归档，回落新协作回信话题',
+    wake: true,
+  })
+  assert.equal(fallbackReply.woken, true)
+  assert.equal(fallbackReply.in_reply_to, toArchived.delivery_id)
+  assert.notEqual(fallbackReply.wakeTopicId, archivedOrigin.id)
+  const fallbackTopic = r.host.store.needTopic(fallbackReply.wakeTopicId)
+  assert.equal(fallbackTopic.project, parent.id)
+  assert.equal(fallbackTopic.name, '协作回信 · 来自 QuantumLab 体系')
+  assert.equal(
+    r.host.store.getMeta<{ depth: number }>('mail-wake', fallbackTopic.id)?.depth,
+    MAX_MAIL_WAKE_HOPS,
+  )
+  await until(() => deliveries.length === 4)
 
   // 2b. P2-8: Missing or foreign fromTopic initializes sourceDepth = MAX_MAIL_WAKE_HOPS - 1 (at most 1 single hop)!
   const parentTok = (await r.api('mcp', { project: parent.id })).secret
@@ -427,14 +472,14 @@ test('p15 collab: wake=true creates non-Turbo topic with delivery_id/seal envelo
     'nodeless scope must start at MAX_MAIL_WAKE_HOPS - 1 so recipient lands at MAX_MAIL_WAKE_HOPS',
   )
   const nodelessBounceGrant = ensureTopicGrant(r.host.store, new Map(), nodelessWake.wakeTopicId, lead.id, 'local')
-  const nodelessBounce = await callMcp(r.base, nodelessBounceGrant, 'reply_message', {
-    delivery_id: nodelessWake.delivery_id,
-    seal: nodelessWake.seal,
+  const nodelessBounce = await callMcp(r.base, nodelessBounceGrant, 'send_mail', {
+    target: parent.id,
     text: '单跳后不可再自动弹回',
     wake: true,
   })
   assert.equal(nodelessBounce.woken, false)
   assert.equal(nodelessBounce.wakeReason, 'hop_limit_reached')
+  assert.equal(nodelessBounce.in_reply_to, nodelessWake.delivery_id)
 
   // Spoofed foreign fromTopic (topic belonging to lead.id passed when sending from parent.id) also capped at 1 hop!
   const spoofedRes = sendMail(r.host.hub, parent.id, lead.id, '伪造他项目话题', { wake: true, fromTopic: wakeTopic1.id })
@@ -442,7 +487,7 @@ test('p15 collab: wake=true creates non-Turbo topic with delivery_id/seal envelo
   const spoofMeta = r.host.store.getMeta<{ depth: number; fromTopic?: string }>('mail-wake', spoofedRes.wakeTopicId!)
   assert.equal(spoofMeta?.depth, MAX_MAIL_WAKE_HOPS)
   assert.equal(spoofMeta?.fromTopic, undefined)
-  await until(() => deliveries.length === 4)
+  await until(() => deliveries.length === 6)
 
   // 3. Safety guards: every blocked wake still persists the mail cleanly
   //    a) target_unconfigured
@@ -497,26 +542,7 @@ test('p15 collab: wake=true creates non-Turbo topic with delivery_id/seal envelo
   assert.equal(httpReply.woken, true)
   assert.ok(httpReply.wakeTopicId)
 
-  // 5. Legacy callbacks.replyMail compatibility in mcp.ts: wake=true works even if callback omits wake
-  const leadTok = (await r.api('mcp', { project: lead.id })).secret
-  mcp.setMcpCallbacks({
-    replyMail: (ctx, project, args) => {
-      const deliveryId = String(args.delivery_id)
-      const replied = replyMail(ctx.req.hub, deliveryId, String(args.text), String(args.seal), { fromProject: project.id })
-      return { ...replied, delivery_id: replied.deliveryId, in_reply_to: replied.replyTo ?? deliveryId }
-    },
-  })
-  t.after(() => mcp.setMcpCallbacks({ replyMail: undefined }))
-  const cbReply = await callMcp(r.base, leadTok, 'reply_message', {
-    delivery_id: httpMail.deliveryId,
-    seal: httpMail.seal,
-    text: '通过旧回调也应成功唤醒',
-    wake: true,
-  })
-  assert.equal(cbReply.woken, true)
-  assert.ok(cbReply.wakeTopicId)
-
-  // 6. Per-sender sliding-window rate limit (10 wakes per 60s)
+  // 5. Per-sender sliding-window rate limit (10 wakes per 60s)
   const burstSender = await r.api('project', { name: 'Burst Sender', parent: parent.id, mcp: true })
   for (let i = 0; i < MAIL_WAKE_RATE_LIMIT; i++) {
     const res = sendMail(r.host.hub, burstSender.id, lead.id, `burst-${i}`, { wake: true })
@@ -616,4 +642,351 @@ test('p15 collab: project.contacts.set proposal validates, plans diff, applies, 
   assert.deepEqual(r.host.store.needProject(projA.id).contacts, [])
   await r.api('proposal/revert', { id: clearProp.id })
   assert.deepEqual(r.host.store.needProject(projA.id).contacts, [projB.id])
+})
+
+test('p17 closed-loop collab: default MCP wake, non-Turbo reply routing back into Turbo T1, inflight anti-loop guard, human turn unlock, and explicit wake=false', async (t) => {
+  type SentTurn = { id: string; text: string; settings?: Record<string, string>; finish: () => void }
+  const sentTurns: SentTurn[] = []
+  const open: Open = async (_, emit) => ({
+    async send({ id, text, settings }) {
+      emit({ type: 'ack', id })
+      emit({ type: 'start', turn: id, id })
+      const gate = Promise.withResolvers<void>()
+      sentTurns.push({
+        id,
+        text,
+        settings,
+        finish: () => {
+          emit({ type: 'answer', turn: id, id, text: `handled:${id}` })
+          emit({ type: 'end', turn: id, id, state: 'completed' })
+          gate.resolve()
+        },
+      })
+      await gate.promise
+    },
+    async close() {},
+  })
+  const r = await rig([{ id: 'codex', command: 'codex', label: 'Codex', open }], undefined, {
+    routes: [mcp.route, workRoute],
+    publicRoute: mcp.publicRoute,
+  })
+  t.after(() => r.close())
+
+  const cwd = r.node.config.folders[0]!
+  const cluster = await r.api('project', {
+    name: 'TY-cluster',
+    mcp: true,
+    node: 'local',
+    driver: 'codex',
+    cwd,
+    settings: { model: 'gpt-5', effort: 'high' },
+  })
+  const qlLead = await r.api('project', {
+    name: 'QuantumLab 体系',
+    parent: cluster.id,
+    mcp: true,
+    node: 'local',
+    driver: 'codex',
+    cwd,
+    settings: { model: 'gpt-5', effort: 'medium' },
+  })
+  const infraLead = await r.api('project', {
+    name: 'Infra 运维',
+    parent: cluster.id,
+    mcp: true,
+    node: 'local',
+    driver: 'codex',
+    cwd,
+    settings: { model: 'gpt-5' },
+  })
+
+  // Create interactive user topic T1 with Session Turbo actively enabled!
+  const t1 = await r.api('topic', {
+    project: cluster.id,
+    name: 'test',
+    node: 'local',
+    driver: 'codex',
+    cwd,
+    settings: { mode: 'turbo', model: 'gpt-5', effort: 'high' },
+    confirmTurbo: true,
+  })
+  assert.deepEqual(r.host.store.needTopic(t1.id).settings, {
+    mode: 'turbo',
+    turboSession: 'true',
+    model: 'gpt-5',
+    effort: 'high',
+  })
+
+  // Verify MCP tools/list exposes ONE unified send_mail tool (and NO reply_message!) with clean description
+  const t1Grant = ensureTopicGrant(r.host.store, new Map(), t1.id, cluster.id, 'local')
+  const toolsRes = await fetch(`${r.base}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${t1Grant}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  })
+  const toolsList = ((await toolsRes.json()) as any).result.tools as Array<{
+    name: string
+    description: string
+    inputSchema: { properties: Record<string, unknown>; required: string[] }
+  }>
+  const sendMailDef = toolsList.find((x) => x.name === 'send_mail')!
+  assert.ok(sendMailDef, 'tools/list must expose unified send_mail')
+  assert.equal(toolsList.find((x) => x.name === 'reply_message'), undefined, 'reply_message must not be exposed via MCP')
+  assert.match(sendMailDef.description, /wake: false/)
+  assert.match(sendMailDef.description, /自动送回原对话/)
+  assert.doesNotMatch(sendMailDef.description, /Turbo|reply_message/i)
+  assert.deepEqual(sendMailDef.inputSchema.required, ['target', 'text'])
+  assert.ok('reply_to' in sendMailDef.inputSchema.properties)
+  assert.ok('wake' in sendMailDef.inputSchema.properties)
+
+  // 1. Human sends normal turn 1 in T1 -> T1 calls send_mail (wake OMITTED!) -> wakes Lead in non-Turbo W1 (depth=1)
+  r.host.hub.send({ id: 'human-turn-1', topic: t1.id, text: '请向 QuantumLab 体系同步进度' })
+  await until(() => sentTurns.some((x) => x.id === 'human-turn-1'))
+  const humanTurn1 = sentTurns.find((x) => x.id === 'human-turn-1')!
+  assert.equal(humanTurn1.settings?.mode, 'turbo')
+  assert.equal(humanTurn1.settings?.turboSession, 'true')
+
+  const mail1 = await callMcp(r.base, t1Grant, 'send_mail', {
+    target: 'QuantumLab 体系',
+    text: '请确认连通',
+  })
+  assert.equal(mail1.woken, true)
+  assert.ok(mail1.wakeTopicId && mail1.wakeTopicId !== t1.id)
+  await until(() => sentTurns.some((x) => x.id === `mail:${mail1.delivery_id}`))
+
+  const leadTurn = sentTurns.find((x) => x.id === `mail:${mail1.delivery_id}`)!
+  assert.equal(leadTurn.settings?.mode, undefined)
+  assert.equal(leadTurn.settings?.turboSession, undefined)
+  assert.equal(leadTurn.settings?.model, 'gpt-5')
+  assert.match(leadTurn.text, /\[来自「TY-cluster」的协作消息\]/)
+  assert.ok(leadTurn.text.includes(`from: TY-cluster (${cluster.id})`))
+  assert.ok(leadTurn.text.includes('请确认连通'))
+  assert.ok(leadTurn.text.includes('send_mail'))
+  assert.ok(leadTurn.text.includes('回复会自动送回对方当前对话'))
+  assert.ok(!leadTurn.text.includes('seal:'))
+  assert.ok(!leadTurn.text.includes('reply_message'))
+
+  const w1 = r.host.store.needTopic(mail1.wakeTopicId)
+  assert.equal(w1.project, qlLead.id)
+  assert.equal(r.host.store.getMeta<{ depth: number; fromTopic?: string }>('mail-wake', w1.id)?.depth, 1)
+  assert.equal(r.host.store.getMeta<{ fromTopic?: string }>('mail-meta', mail1.delivery_id)?.fromTopic, t1.id)
+
+  // Finish human-turn-1 so T1 becomes ready for the incoming reply turn
+  humanTurn1.finish()
+  await until(() => !r.host.store.stmt('SELECT 1 FROM inflight WHERE id = ?').get('human-turn-1'))
+
+  // 2. Lead in W1 calls unified send_mail (NO reply_to, NO seal, wake OMITTED!) -> auto-correlates & routes DIRECTLY back into T1!
+  const w1Grant = ensureTopicGrant(r.host.store, new Map(), w1.id, qlLead.id, 'local')
+  const reply1 = await callMcp(r.base, w1Grant, 'send_mail', {
+    target: 'TY-cluster',
+    text: '已收到，连通正常',
+  })
+  assert.equal(reply1.woken, true)
+  assert.equal(reply1.wakeTopicId, t1.id)
+  assert.equal(reply1.replyTo, mail1.delivery_id)
+  assert.equal(reply1.in_reply_to, mail1.delivery_id)
+  leadTurn.finish()
+
+  const replyTurnId = `mail:${reply1.delivery_id}`
+  await until(() => sentTurns.some((x) => x.id === replyTurnId))
+  const t1ReplyTurn = sentTurns.find((x) => x.id === replyTurnId)!
+  assert.equal(t1ReplyTurn.settings?.mode, undefined, 'autonomous reply turn in Turbo T1 must NOT run Turbo')
+  assert.equal(t1ReplyTurn.settings?.turboSession, undefined, 'autonomous reply turn must strip turboSession')
+  assert.equal(t1ReplyTurn.settings?.model, 'gpt-5', 'non-permission model setting should be preserved')
+  assert.equal(t1ReplyTurn.settings?.effort, 'high', 'non-permission effort setting should be preserved')
+  assert.match(t1ReplyTurn.text, /\[来自「QuantumLab 体系」的回复\]/)
+  assert.ok(t1ReplyTurn.text.includes(`from: QuantumLab 体系 (${qlLead.id})`))
+  assert.ok(t1ReplyTurn.text.includes('已收到，连通正常'))
+  assert.ok(t1ReplyTurn.text.includes('无需为确认收到而再次发信'))
+  assert.ok(!t1ReplyTurn.text.includes('seal:'))
+
+  // T1's saved topic.settings MUST remain uncorrupted (interactive Session Turbo still intact for user!)
+  assert.deepEqual(r.host.store.needTopic(t1.id).settings, {
+    mode: 'turbo',
+    turboSession: 'true',
+    model: 'gpt-5',
+    effort: 'high',
+  })
+
+  // 3. Anti-loop guard: while T1 is actively executing mail:<replyId> (present in inflight),
+  //    calling send_mail from T1 gets woken: false, wakeReason: 'hop_limit_reached' (and persists mail)!
+  assert.ok(
+    r.host.store.stmt('SELECT 1 FROM inflight WHERE id = ? AND topic_id = ?').get(replyTurnId, t1.id),
+    'reply turn must be actively inflight during bounce test',
+  )
+  const beforeBounceInbox = listMail(r.host.store, qlLead.id).length
+  const bounce = await callMcp(r.base, t1Grant, 'send_mail', {
+    target: 'QuantumLab 体系',
+    text: '收到谢谢（不应再次唤醒）',
+  })
+  assert.equal(bounce.woken, false)
+  assert.equal(bounce.wakeReason, 'hop_limit_reached')
+  assert.equal(bounce.wakeTopicId, undefined)
+  assert.equal(listMail(r.host.store, qlLead.id).length, beforeBounceInbox + 1)
+
+  // Finish the autonomous reply turn; until a human turn runs, T1 still won't auto-bounce
+  t1ReplyTurn.finish()
+  await until(() => !r.host.store.stmt('SELECT 1 FROM inflight WHERE id = ?').get(replyTurnId))
+
+  // 4. Human sends a normal next turn in T1 -> T1 CAN wake Leads again (including parallel fan-out even if Lead 1 replies fast)!
+  r.host.hub.send({ id: 'human-turn-2', topic: t1.id, text: '再同步一下 QL 和 Infra' })
+  await until(() => sentTurns.some((x) => x.id === 'human-turn-2'))
+  const humanTurn2 = sentTurns.find((x) => x.id === 'human-turn-2')!
+  assert.equal(humanTurn2.settings?.mode, 'turbo', 'human turn still uses saved interactive Session Turbo')
+
+  const mail2 = await callMcp(r.base, t1Grant, 'send_mail', {
+    target: 'QuantumLab 体系',
+    text: '第二轮人工询问',
+  })
+  assert.equal(mail2.woken, true)
+  assert.ok(mail2.wakeTopicId)
+  await until(() => sentTurns.some((x) => x.id === `mail:${mail2.delivery_id}`))
+  const w2Grant = ensureTopicGrant(r.host.store, new Map(), mail2.wakeTopicId, qlLead.id, 'local')
+
+  // Simulate Lead 1 replying immediately via unified send_mail while human-turn-2 is STILL active in T1!
+  const fastReply = await callMcp(r.base, w2Grant, 'send_mail', {
+    target: 'TY-cluster',
+    text: '秒回进度',
+  })
+  assert.equal(fastReply.woken, true)
+  assert.equal(fastReply.wakeTopicId, t1.id)
+  assert.equal(fastReply.in_reply_to, mail2.delivery_id)
+  sentTurns.find((x) => x.id === `mail:${mail2.delivery_id}`)!.finish()
+
+  // T1 is still executing human-turn-2 (oldest FIFO inflight), so waking Infra Lead STILL succeeds!
+  const mail3 = await callMcp(r.base, t1Grant, 'send_mail', {
+    target: infraLead.name,
+    text: '同步确认集群磁盘',
+  })
+  assert.equal(mail3.woken, true)
+  assert.ok(mail3.wakeTopicId)
+  await until(() => sentTurns.some((x) => x.id === `mail:${mail3.delivery_id}`))
+  sentTurns.find((x) => x.id === `mail:${mail3.delivery_id}`)!.finish()
+
+  // Finish human-turn-2 and the queued fastReply turn cleanly
+  humanTurn2.finish()
+  const fastReplyTurnId = `mail:${fastReply.delivery_id}`
+  await until(() => sentTurns.some((x) => x.id === fastReplyTurnId))
+  sentTurns.find((x) => x.id === fastReplyTurnId)!.finish()
+  await until(() => r.host.store.countInflight() === 0)
+
+  // 5. Explicit wake: false on unified MCP send_mail (both initial & reply) stays pure async
+  const topicsBeforeSilent = r.host.store.listTopics().length
+  const turnsBeforeSilent = sentTurns.length
+  const silentMail = await callMcp(r.base, t1Grant, 'send_mail', {
+    target: 'QuantumLab 体系',
+    text: '仅归档备忘，不唤醒',
+    wake: false,
+  })
+  assert.equal(silentMail.woken, undefined)
+  assert.equal(silentMail.wakeTopicId, undefined)
+  assert.equal(r.host.store.listTopics().length, topicsBeforeSilent)
+  assert.equal(sentTurns.length, turnsBeforeSilent)
+
+  const silentReply = await callMcp(r.base, w1Grant, 'send_mail', {
+    target: 'TY-cluster',
+    text: '仅入箱回信，不唤醒',
+    wake: false,
+  })
+  assert.equal(silentReply.in_reply_to, mail1.delivery_id)
+  assert.equal(silentReply.woken, undefined)
+  assert.equal(silentReply.wakeTopicId, undefined)
+  assert.equal(r.host.store.listTopics().length, topicsBeforeSilent)
+  assert.equal(sentTurns.length, turnsBeforeSilent)
+})
+
+test('p17 collab: asymmetric cross-project reply via unified send_mail (wake context & reply_to) and CONTACT_REVOKED enforcement', async (t) => {
+  const deliveries: Array<{ id: string; text: string }> = []
+  const open: Open = async (_, emit) => ({
+    async send({ id, text }) {
+      deliveries.push({ id, text })
+      emit({ type: 'ack', id })
+      emit({ type: 'answer', turn: id, id, text: 'ok' })
+      emit({ type: 'end', turn: id, id, state: 'completed' })
+    },
+    async close() {},
+  })
+  const r = await rig([{ id: 'codex', command: 'codex', label: 'Codex', open }], undefined, {
+    routes: [mcp.route, workRoute],
+    publicRoute: mcp.publicRoute,
+  })
+  t.after(() => r.close())
+
+  const cwd = r.node.config.folders[0]!
+  const projB = await r.api('project', {
+    name: 'Beta',
+    mcp: true,
+    node: 'local',
+    driver: 'codex',
+    cwd,
+  })
+  const projA = await r.api('project', {
+    name: 'Alpha',
+    mcp: true,
+    contacts: [projB.id],
+    node: 'local',
+    driver: 'codex',
+    cwd,
+  })
+  const secretProj = await r.api('project', { name: 'HiddenGamma', mcp: true })
+
+  // Asymmetric setup: A has contacts: [B], B has contacts: []
+  assert.equal(canContact(r.host.store.needProject(projA.id), r.host.store.needProject(projB.id)), true)
+  assert.equal(canContact(r.host.store.needProject(projB.id), r.host.store.needProject(projA.id)), false)
+
+  // Before any incoming mail, B cannot send unsolicited mail to A (neither by name nor by ID)
+  const tokB = (await r.api('mcp', { project: projB.id })).secret
+  await assert.rejects(callMcp(r.base, tokB, 'send_mail', { target: 'Alpha', text: 'unsolicited' }), /未找到可联系的目标项目/)
+  await assert.rejects(callMcp(r.base, tokB, 'send_mail', { target: projA.id, text: 'unsolicited' }), /没有此联系对象/)
+
+  // A sends from T1 -> wakes B in W1
+  const t1 = await r.api('topic', { project: projA.id, name: 'A-main', node: 'local', driver: 'codex', cwd })
+  const t1Grant = ensureTopicGrant(r.host.store, new Map(), t1.id, projA.id, 'local')
+  const sent = await callMcp(r.base, t1Grant, 'send_mail', { target: 'Beta', text: '跨项目单向授权邀约' })
+  assert.equal(sent.woken, true)
+  assert.ok(sent.wakeTopicId)
+  await until(() => deliveries.length === 1)
+
+  // 1. B replies from W1 by sender NAME ("Alpha") with NO reply_to and NO seal -> auto-correlates & routes back to T1!
+  const w1Grant = ensureTopicGrant(r.host.store, new Map(), sent.wakeTopicId, projB.id, 'local')
+  const replyByName = await callMcp(r.base, w1Grant, 'send_mail', { target: 'Alpha', text: '收到' })
+  assert.equal(replyByName.to, projA.id)
+  assert.equal(replyByName.in_reply_to, sent.delivery_id)
+  assert.equal(replyByName.woken, true)
+  assert.equal(replyByName.wakeTopicId, t1.id)
+  await until(() => deliveries.length === 2)
+
+  // Security check: W1 only authorizes replying to Alpha, never leaks unrelated HiddenGamma
+  await assert.rejects(callMcp(r.base, w1Grant, 'send_mail', { target: secretProj.name, text: 'probe' }), /未找到可联系的目标项目/)
+
+  // 2. B replies from outside W1 using explicit reply_to + sender name ("Alpha") -> also succeeds!
+  const replyWithRef = await callMcp(r.base, tokB, 'send_mail', {
+    target: 'Alpha',
+    reply_to: sent.delivery_id,
+    text: '补充回执',
+    wake: false,
+  })
+  assert.equal(replyWithRef.to, projA.id)
+  assert.equal(replyWithRef.in_reply_to, sent.delivery_id)
+
+  // Mismatched reply_to target is rejected
+  await assert.rejects(
+    callMcp(r.base, tokB, 'send_mail', { target: projB.id, reply_to: sent.delivery_id, text: 'wrong target' }),
+  )
+
+  // 3. Once A revokes B from contacts, BOTH W1 implicit reply AND explicit reply_to MUST throw 403 CONTACT_REVOKED!
+  await r.api('project', { id: projA.id, contacts: [] })
+  assert.throws(
+    () => sendMail(r.host.hub, projB.id, 'Alpha', '撤销后从 W1 按名回复', { fromTopic: sent.wakeTopicId, wake: true }),
+    (e: unknown) => e instanceof Fault && e.status === 403 && e.code === 'CONTACT_REVOKED',
+  )
+  assert.throws(
+    () => sendMail(r.host.hub, projB.id, projA.id, '撤销后从 W1 按 ID 回复', { fromTopic: sent.wakeTopicId, wake: true }),
+    (e: unknown) => e instanceof Fault && e.status === 403 && e.code === 'CONTACT_REVOKED',
+  )
+  assert.throws(
+    () => sendMail(r.host.hub, projB.id, 'Alpha', '撤销后带 reply_to 回复', { replyTo: sent.delivery_id, wake: false }),
+    (e: unknown) => e instanceof Fault && e.status === 403 && e.code === 'CONTACT_REVOKED',
+  )
+  await assert.rejects(callMcp(r.base, w1Grant, 'send_mail', { target: 'Alpha', text: '撤销后 MCP 回复' }), /联系授权已撤销/)
 })

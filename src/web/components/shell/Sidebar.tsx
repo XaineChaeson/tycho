@@ -9,9 +9,11 @@ import { useLocale, useTheme } from '../../lib/i18n-react.ts'
 import { navigateGlobal, navigateProject, navigateSettings, type Route } from '../../lib/router.ts'
 import { sessionStore, useSession } from '../../lib/store.ts'
 import { AlertDialog, Dialog, Popover } from '../ui/overlays.tsx'
+import { TychoLogo } from '../ui/BrandMark.tsx'
 import { Button, INPUT_CLS, Lozenge, cn } from '../ui/primitives.tsx'
 import { toast } from '../ui/Toast.tsx'
 import { TypedDeleteDialog } from '../ui/TypedDeleteDialog.tsx'
+import { SidebarQuotaDial } from './SidebarQuotaDial.tsx'
 
 const toneOf = (id: string) => { let h = 0; for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0; return h % 6 }
 
@@ -93,8 +95,9 @@ export function Sidebar({ route, activeProjectId, mobileOpen, onCloseMobile, onO
   const modKey = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
   const rail = (
     <aside id="sidebar" aria-label={tr('导航')} className="flex h-full w-[min(82vw,300px)] md:w-[var(--sidebar-width-compact)] xl:w-[var(--sidebar-width)] shrink-0 flex-col overscroll-contain border-r border-border bg-rail text-content">
-      <div className="flex h-[var(--topbar-height)] items-center gap-2 border-b border-border-subtle px-3">
-        <span className="inline-block h-5 w-5 shrink-0 rounded-lozenge bg-accent" aria-hidden="true" /><b className="flex-1 text-subtitle font-semibold tracking-[var(--tracking-tight)] text-content">tycho</b>
+      <div className="flex h-[var(--topbar-height)] items-center gap-2.5 border-b border-border-subtle px-3">
+        <TychoLogo size={22} />
+        <b className="flex-1 text-subtitle font-semibold tracking-[var(--tracking-tight)] text-content">tycho</b>
         {mobileOpen && <Button variant="ghost" size="icon" aria-label={tr('关闭导航')} onClick={onCloseMobile} className="md:hidden"><X className="h-4 w-4" aria-hidden="true" /></Button>}
       </div>
       <nav aria-label={tr('工作台')} className="flex flex-col gap-0.5 p-2">{navBtn('overview', tr('工作概览'), Activity)}{navBtn('inbox', tr('收件箱'), Inbox, pendingCount)}{navBtn('schedules', tr('定时'), CalendarClock)}</nav>
@@ -129,6 +132,7 @@ export function Sidebar({ route, activeProjectId, mobileOpen, onCloseMobile, onO
         )}
       </nav>
       <footer className="flex flex-col gap-1 border-t border-border-subtle p-2">
+        <SidebarQuotaDial onNavigate={onCloseMobile} />
         <button type="button" onClick={() => { onOpenCommand(); onCloseMobile() }} className="flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center gap-2 rounded-control border border-border bg-card px-2.5 text-ui text-content-secondary hover:bg-hover hover:text-content cursor-pointer">
           <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="flex-1 truncate text-left">{tr('搜索')}</span><kbd className="hidden [@media(pointer:fine)]:inline-flex rounded-chip border border-border-subtle bg-subtle px-1.5 py-0.5 font-code text-micro text-content-secondary">{modKey}</kbd>
         </button>

@@ -126,7 +126,6 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const isArchived = Boolean(topic?.archived || project.archived || parentProject?.archived)
   const chatDisabled = project.chat === false || parentProject?.chat === false || Boolean(env.node && !eligible.some((n) => n.id === env.node!.id))
 
-  const modeCtrl = useMemo(() => controls.find((c) => c.id === 'mode'), [controls])
   const turboActive = Boolean(env.node?.online && choices.mode === 'turbo' && choices.turboSession === 'true')
 
   const cmdQueryKey = useMemo(
@@ -219,7 +218,9 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   // Auto-disarm Turbo locally if target node goes offline
   useEffect(() => {
     if (!env.node?.online) {
-      setChoices((prev) => (prev.mode === 'turbo' || prev.turboSession ? cleanSettings(prev) : prev))
+      setChoices((prev) =>
+        prev.mode === 'turbo' || prev.turboSession ? cleanTopicSettings(cleanSettings(prev)) : prev,
+      )
     }
   }, [env.node?.online])
 
@@ -364,14 +365,6 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     }
     void commitSettings(next, { confirmTurbo: true })
   }, [env.node?.online, choices, commitSettings, tr])
-
-  const exitTurbo = useCallback(() => {
-    const defaultOpt = modeCtrl?.options.some((o) => o.id === 'default') ? 'default' : undefined
-    const next = setThreeState(cleanTopicSettings(choices), 'mode', defaultOpt)
-    delete next.turboSession
-    void commitSettings(next)
-    toast({ title: tr('已退出 Turbo，已切回 Default 模式'), tone: 'success' })
-  }, [modeCtrl, choices, commitSettings, tr])
 
   const uploadBatch = async (incoming: File[]) => {
     if (sending || isArchived || !incoming.length) return
@@ -650,7 +643,6 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
                 void commitSettings(next)
               }}
               onEnableTurbo={enableTurbo}
-              onExitTurbo={exitTurbo}
             />
           }
           modelPopover={

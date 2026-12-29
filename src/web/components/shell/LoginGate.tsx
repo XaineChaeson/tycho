@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { sessionStore } from '../../lib/store.ts'
+import { TychoLogo } from '../ui/BrandMark.tsx'
 import { Button, INPUT_CLS, cn } from '../ui/primitives.tsx'
 
 export function LoginGate({ initialError }: { initialError: string }) {
@@ -50,7 +51,10 @@ export function LoginGate({ initialError }: { initialError: string }) {
     <div id="gate" className="flex h-dvh w-full items-center justify-center bg-rail p-4">
       <form id="login" onSubmit={submitKey} className="flex w-full max-w-[400px] flex-col gap-4 rounded-panel border border-border bg-panel p-6 shadow-modal">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2"><span className="inline-block h-6 w-6 rounded-lozenge bg-accent" aria-hidden="true" /><b className="text-subtitle font-semibold tracking-[var(--tracking-tight)] text-content">tycho</b></div>
+          <div className="flex items-center gap-2.5">
+            <TychoLogo size={26} />
+            <b className="text-subtitle font-semibold tracking-[var(--tracking-tight)] text-content">tycho</b>
+          </div>
           <Button variant="ghost" size="sm" aria-label={tr('切换到英文')} onClick={() => setLanguage(lang === 'en' ? 'zh-CN' : 'en')}>{lang === 'en' ? 'EN' : '中'}</Button>
         </div>
         <h1 className="m-0 text-dialog font-semibold text-content">{tr('连接工作台')}</h1>

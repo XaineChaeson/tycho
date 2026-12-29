@@ -219,25 +219,18 @@ test(
     await p.getByLabel('连接密钥').fill(secret)
     await click('连接')
 
-    // === 1. Control.category routing, sticky warning, inline risky confirm, custom persistent control & 3-state "" effort ===
-    const permBtn = p.getByRole('button', { name: /^权限 · / })
+    // === 1. Control.category routing, sticky warning, direct 1-click risky mode, custom persistent control & 3-state "" effort ===
+    const permBtn = p.getByTestId('permission-trigger')
     await permBtn.waitFor()
     await permBtn.click()
     await wait('DSH 权限会被原生端持久记住。')
 
     await p.getByRole('radio', { name: /完全自动 \(Turbo\)/ }).click()
-    const confirmDlg = p.getByRole('alertdialog')
-    await confirmDlg.waitFor()
-    await confirmDlg.getByRole('button', { name: '取消', exact: true }).click()
-    await confirmDlg.waitFor({ state: 'hidden' })
-    assert.equal(host.store.needTopic(topic.id).settings.custom_perm, undefined)
-
-    await permBtn.click()
-    await p.getByRole('radio', { name: /完全自动 \(Turbo\)/ }).click()
-    await confirmDlg.waitFor()
-    await confirmDlg.getByRole('button', { name: '确认应用', exact: true }).click()
-    await confirmDlg.waitFor({ state: 'hidden' })
+    assert.equal(await p.getByRole('alertdialog').count(), 0, 'Selecting a risky mode inside PermissionPopover applies directly in 1 click')
     await p.getByRole('button', { name: /权限 · 完全自动 \(Turbo\)/ }).waitFor()
+    for (let i = 0; i < 100 && host.store.needTopic(topic.id).settings.custom_perm !== 'turbo'; i++) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
     assert.equal(host.store.needTopic(topic.id).settings.custom_perm, 'turbo')
 
     await p.getByRole('button', { name: /^测试适配器 · 标准模型/ }).click()

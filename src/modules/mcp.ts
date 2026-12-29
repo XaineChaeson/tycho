@@ -10,10 +10,7 @@ import * as wiki from './wiki/index.ts'
 import {
   listContactableProjects,
   listMail as workListMail,
-  replyMail as workReplyMail,
   sendMail as workSendMail,
-  wakeMailMessage,
-  type MailMessage,
 } from './mail.ts'
 import {
   changeWork,
@@ -64,7 +61,6 @@ export type McpCallbacks = {
   checkpointWorkspace?: (ctx: McpContext, project: Project, args: Record<string, any>) => Promise<unknown> | unknown
   copyWorkspace?: (ctx: McpContext, project: Project, args: Record<string, any>) => Promise<unknown> | unknown
   handoffToTycho?: (ctx: McpContext, project: Project, args: Record<string, any>) => Promise<unknown> | unknown
-  replyMail?: (ctx: McpContext, project: Project, args: Record<string, any>) => Promise<unknown> | unknown
 }
 
 const customToolProviders = new Map<string, ToolProvider>()
@@ -263,16 +259,9 @@ const coreToolProvider: ToolProvider = {
         def('list_mail', '列出收到的协作信息。', { ...p }, [], 'mail'),
         def(
           'send_mail',
-          '向可联系的协作项目寄送工作信息（主项目、子项目 Lead、同父兄弟 Lead 自动互信；跨项目需白名单）。target 支持项目 ID 或无歧义项目名。默认仅异步入箱不启动模型；传 wake: true 可在对方在线且非 Turbo 模式下主动唤醒处理（带跳数与频控防循环保护）。',
-          { ...p, target: str, text: str, wake: { type: 'boolean' } },
+          '向可联系的项目（主项目、分管 Lead、同级分管或白名单项目）发送消息；target 支持项目 ID 或名称，默认自动唤醒对方处理（传 wake: false 则仅入箱）。收到对方来信后，直接调用本工具向发信方回信即可自动送回原对话。',
+          { ...p, target: str, text: str, reply_to: str, wake: { type: 'boolean' } },
           ['target', 'text'],
-          'mail',
-        ),
-        def(
-          'reply_message',
-          '凭原投递编号 delivery_id 和校验章 seal 向原发信项目回信。默认仅异步入箱；传 wake: true 可在非 Turbo 模式下主动唤醒原发信项目处理回信（带防循环保护）。',
-          { ...p, delivery_id: str, text: str, seal: str, wake: { type: 'boolean' } },
-          ['delivery_id', 'text'],
           'mail',
         ),
       )
@@ -392,36 +381,17 @@ const coreToolProvider: ToolProvider = {
       return workListMail(store, project.id).map((m) => ({ ...m, delivery_id: m.deliveryId }))
     }
     if (name === 'send_mail') {
+      const replyTo = typeof args.reply_to === 'string' && args.reply_to.trim() ? args.reply_to.trim() : undefined
       const sent = workSendMail(hub, project.id, required(args.target), required(args.text, '内容', 8192), {
-        wake: args.wake === true,
+        replyTo,
+        wake: args.wake !== false,
         fromTopic: scope.topic?.id,
       })
-      return { ...sent, delivery_id: sent.deliveryId }
-    }
-    if (name === 'reply_message') {
-      if (callbacks.replyMail) {
-        const result = await callbacks.replyMail(ctx, project, args)
-        if (
-          args.wake === true &&
-          result &&
-          typeof result === 'object' &&
-          !('woken' in result) &&
-          typeof (result as Partial<MailMessage>).to === 'string' &&
-          typeof (result as Partial<MailMessage>).deliveryId === 'string'
-        ) {
-          return wakeMailMessage(hub, project, result as MailMessage, scope.topic?.id)
-        }
-        return result
+      return {
+        ...sent,
+        delivery_id: sent.deliveryId,
+        ...(sent.replyTo ? { in_reply_to: sent.replyTo } : {}),
       }
-      const deliveryId = required(args.delivery_id, '原投递编号')
-      const replied = workReplyMail(
-        hub,
-        deliveryId,
-        required(args.text, '回信内容', 8192),
-        required(args.seal, '投递印章'),
-        { fromProject: project.id, wake: args.wake === true, fromTopic: scope.topic?.id },
-      )
-      return { ...replied, delivery_id: replied.deliveryId, in_reply_to: replied.replyTo ?? deliveryId }
     }
     throw new Fault('未知工具', 404)
   },

@@ -1486,6 +1486,15 @@ export const english = {
   "节点已与主控版本一致（{0}）": "Node already matches the Host build ({0})",
   "已应用主控版本 {0}，节点正在自动重启并重连…": "Applied Host build {0}. Node is restarting and reconnecting…",
   "该节点尚未支持一键在线同步（旧版节点或开发仓库模式），本次手动更新后，后续更新即可直接在控制台一键同步": "This node does not yet support one-click remote sync (legacy node or dev Git checkout). After this manual update, future updates can be synced in one click from the console.",
+
+  // Phase 17: Brand Logo & Sidebar Quota Dial
+  "额度消耗": "Quota",
+  "查看用量": "View usage",
+  "额度详情": "Quota details",
+  "周": "7d",
+  "日": "1d",
+  "更多账号": "more",
+  "{0} 已用 {1}%": "{0} {1}% used",
 } as const
 
 export const errorMessages: Record<string, string> = {

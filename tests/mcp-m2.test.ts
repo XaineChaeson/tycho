@@ -230,7 +230,8 @@ test('dynamic tool filtering, read-only/independent enforcement, malformed JSON 
   // 2. Dynamic filtering: without wiki vault, wiki tools are omitted; single-machine topic omits exec_node
   const listBefore = (await rpc(r.base, alphaTok, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).body.result.tools.map((x: any) => x.name)
   assert.ok(!listBefore.includes('list_wiki'))
-  assert.ok(listBefore.includes('list_leads') && listBefore.includes('handoff_to_tycho') && listBefore.includes('reply_message'))
+  assert.ok(listBefore.includes('list_leads') && listBefore.includes('handoff_to_tycho') && listBefore.includes('send_mail'))
+  assert.ok(!listBefore.includes('reply_message'))
 
   // Attach wiki vault & resident page -> wiki tools + wiki resource appear dynamically
   const vault = await r.api('wiki/register', { name: 'Docs', projects: [alpha.id] })
@@ -301,7 +302,7 @@ test('dynamic tool filtering, read-only/independent enforcement, malformed JSON 
   const customRead = (await rpc(r.base, alphaTok, { jsonrpc: '2.0', id: 8, method: 'resources/read', params: { uri: 'tycho://custom/info' } })).body.result
   assert.equal(customRead.contents[0].text, 'custom-body')
 
-  // 5. New tools: list_leads, handoff_to_tycho, mail delivery_id + seal + reply_message
+  // 5. New tools: list_leads, handoff_to_tycho, unified send_mail (no separate reply_message tool)
   const leads = await callTool(r.base, alphaTok, 'list_leads')
   assert.equal(leads.length, 1)
   assert.equal(leads[0].id, lead.id)
@@ -311,9 +312,10 @@ test('dynamic tool filtering, read-only/independent enforcement, malformed JSON 
   const sent = await callTool(r.base, alphaTok, 'send_mail', { target: beta.id, text: '请核对进度' })
   const inbox = await callTool(r.base, betaTok, 'list_mail')
   const msg = inbox.find((m: any) => m.delivery_id === sent.delivery_id)
-  assert.ok(msg && msg.seal)
-  await assert.rejects(callTool(r.base, betaTok, 'reply_message', { delivery_id: msg.delivery_id, seal: 'wrongseal', text: 'bad' }))
-  const reply = await callTool(r.base, betaTok, 'reply_message', { delivery_id: msg.delivery_id, seal: msg.seal, text: '已核对' })
+  assert.ok(msg && msg.delivery_id)
+  await assert.rejects(callTool(r.base, betaTok, 'reply_message', { delivery_id: msg.delivery_id, text: 'removed' }))
+  await assert.rejects(callTool(r.base, betaTok, 'send_mail', { target: alpha.id, reply_to: 'missing-delivery', text: 'bad' }))
+  const reply = await callTool(r.base, betaTok, 'send_mail', { target: alpha.id, reply_to: msg.delivery_id, text: '已核对' })
   assert.equal(reply.in_reply_to, msg.delivery_id)
   assert.equal(reply.to, alpha.id)
 

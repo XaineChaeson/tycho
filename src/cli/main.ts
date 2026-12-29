@@ -86,15 +86,6 @@ export function createHost(config: Config): Host {
         scope: typeof args.scope === 'string' ? args.scope : undefined,
         acceptance: typeof args.acceptance === 'string' ? args.acceptance : undefined,
       }, ctx.scope.actor),
-    replyMail: (ctx, project, args) => {
-      const deliveryId = required(args.delivery_id, '原投递编号')
-      const replied = work.replyMail(ctx.req.hub, deliveryId, required(args.text, '回信内容', 8192), required(args.seal, '投递印章'), {
-        fromProject: project.id,
-        wake: args.wake === true,
-        fromTopic: ctx.scope.topic?.id,
-      })
-      return { ...replied, delivery_id: replied.deliveryId, in_reply_to: replied.replyTo ?? deliveryId }
-    },
     workspaceStatus: (ctx, project) =>
       ctx.scope.topic
         ? new Handoff(ctx.req.hub, ctx.req.data).workspaceStatus(ctx.scope.topic.id)

@@ -453,17 +453,40 @@ test(
     assert.ok((await log.locator('[data-msg-role="user"]').last().innerText()).includes('请补充细节'))
 
     // =========================================================================
-    // P2 · Session-Persistent AGY Turbo
+    // P2 · Session-Persistent AGY Turbo (Calm Native-Harness Trigger, 1-Click, Single-Row)
     // =========================================================================
-    await page.getByRole('button', { name: /^权限 · / }).click()
+    const permTrigger = page.getByTestId('permission-trigger')
+    const turboActiveTrigger = page.locator('[data-testid="permission-trigger"][data-mode="turbo"]')
+    await permTrigger.click()
     await page.getByRole('radio', { name: /Turbo/ }).click()
-    const turboDlg = page.getByRole('alertdialog')
-    await turboDlg.getByText('开启会话级 Turbo 模式？', { exact: true }).waitFor()
-    await turboDlg.getByRole('button', { name: '确认开启 Turbo', exact: true }).click()
+    assert.equal(await page.getByRole('alertdialog').count(), 0, 'Turbo must activate directly in 1 click without a nagging modal')
+    await turboActiveTrigger.waitFor()
+    assert.equal((await permTrigger.innerText()).trim(), 'Turbo')
+    assert.equal(await page.getByTestId('turbo-active-pill').count(), 0, 'Old red split pill must not render')
 
-    const turboPill = page.getByTestId('turbo-active-pill')
-    await turboPill.waitFor()
-    assert.match(await turboPill.innerText(), /Turbo · 本会话持续生效/)
+    // Verify compact trigger keeps entire Composer footer on 1 single crisp row at 1440px (zero red fill)
+    const [locBox, permBox, sendBox] = await Promise.all([
+      page.locator('.composer .control.location').boundingBox(),
+      permTrigger.boundingBox(),
+      page.getByRole('button', { name: '发送消息', exact: true }).boundingBox(),
+    ])
+    assert.ok(locBox && permBox && sendBox, 'Composer footer controls must be visible')
+    assert.ok(permBox.width < 110, `Compact Turbo trigger expected < 110px wide, got ${permBox.width}px`)
+    assert.ok(
+      Math.abs(permBox.y + permBox.height / 2 - (sendBox.y + sendBox.height / 2)) <= 6 &&
+        Math.abs(locBox.y + locBox.height / 2 - (sendBox.y + sendBox.height / 2)) <= 6,
+      `Composer footer must stay on 1 single row at 1440px: ${JSON.stringify({ locBox, permBox, sendBox })}`,
+    )
+    await page.mouse.move(0, 0)
+    await until(
+      async () => (await permTrigger.evaluate((el) => getComputedStyle(el).backgroundColor)) === 'rgba(0, 0, 0, 0)',
+      3_000,
+    )
+    const triggerStyle = await permTrigger.evaluate((el) => {
+      const cs = getComputedStyle(el)
+      return { bg: cs.backgroundColor, border: cs.borderTopColor, color: cs.color }
+    })
+    assert.equal(triggerStyle.bg, 'rgba(0, 0, 0, 0)', 'Turbo trigger must have no alarm background fill')
 
     // Turbo Turn 1 (wait for POST /api/topic confirmTurbo save to finish before sending)
     await until(() => host.store.needTopic(p1Topic.id).settings.mode === 'turbo', 5_000)
@@ -473,7 +496,7 @@ test(
     assert.equal(agySent[2]?.settings?.mode, 'turbo')
     assert.equal(agySent[2]?.settings?.turboSession, 'true')
     assert.equal(agySent[2]?.settings?.confirmTurbo, undefined, 'ordinary Turbo turn must NOT auto-inject confirmTurbo')
-    assert.equal(await turboPill.isVisible(), true, 'Turbo badge MUST stay active after Turn 1 completes')
+    assert.equal(await permTrigger.getAttribute('data-mode'), 'turbo', 'Turbo trigger MUST stay active after Turn 1 completes')
 
     // Turbo Turn 2 (still receives Turbo without re-arming!)
     await editor.fill('Turbo 第二轮任务')
@@ -482,12 +505,13 @@ test(
     assert.equal(agySent[3]?.settings?.mode, 'turbo')
     assert.equal(agySent[3]?.settings?.turboSession, 'true')
     assert.equal(agySent[3]?.settings?.confirmTurbo, undefined)
-    assert.equal(await turboPill.isVisible(), true)
+    assert.equal(await permTrigger.getAttribute('data-mode'), 'turbo')
 
-    // Exit Turbo via × sibling button -> cleanly returns to Default
-    await page.getByRole('button', { name: '退出 Turbo，切回 Default', exact: true }).click()
-    await turboPill.waitFor({ state: 'hidden' })
-    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
+    // Re-open PermissionPopover & pick Default -> cleanly exits back to Default in 1 click
+    await permTrigger.click()
+    await page.getByRole('radio', { name: /^Default/ }).click()
+    await page.locator('[data-testid="permission-trigger"][data-mode="default"]').waitFor()
+    assert.equal((await permTrigger.innerText()).trim(), 'Default')
     await until(() => host.store.needTopic(p1Topic.id).settings.mode !== 'turbo', 5_000)
     await editor.fill('退出 Turbo 后普通回合')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
@@ -496,20 +520,20 @@ test(
     assert.equal(agySent[4]?.settings?.turboSession, undefined)
 
     // P1-3 regression: When ACP exposes ONLY [turbo] (no 'default' option) and actual='turbo',
-    // clicking × MUST immediately clear turboActive and NEVER silently re-arm Turbo on the next turn!
+    // picking 沿用原生会话 MUST immediately clear turboActive and NEVER silently re-arm Turbo on the next turn!
     await page.goto(`${url}/#p=${parentProj.id}&v=chat&t=${turboOnlyTopic.id}`)
     await editor.waitFor()
-    await page.getByRole('button', { name: /^权限 · / }).click()
+    await permTrigger.click()
     await page.getByRole('radio', { name: /Turbo/ }).click()
-    await turboDlg.getByRole('button', { name: '确认开启 Turbo', exact: true }).click()
-    await turboPill.waitFor()
+    await turboActiveTrigger.waitFor()
     await until(() => host.store.needTopic(turboOnlyTopic.id).settings.turboSession === 'true', 5_000)
     await editor.fill('TurboOnly 开启回合')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await wait('回合 6 完成（mode=turbo）')
-    // Now live controls report actual='turbo' with ONLY [turbo] option; exit via × MUST hide pill immediately!
-    await page.getByRole('button', { name: '退出 Turbo，切回 Default', exact: true }).click()
-    await turboPill.waitFor({ state: 'hidden' })
+    // Now live controls report actual='turbo' with ONLY [turbo] option; picking 沿用原生会话 MUST disarm immediately!
+    await permTrigger.click()
+    await page.getByRole('radio', { name: '沿用原生会话', exact: true }).click()
+    await turboActiveTrigger.waitFor({ state: 'hidden' })
     await until(() => host.store.needTopic(turboOnlyTopic.id).settings.turboSession === undefined, 5_000)
     await editor.fill('TurboOnly 退出后回合')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()

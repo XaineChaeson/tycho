@@ -51,6 +51,8 @@ type MailMeta = {
   mailOnly?: boolean
   from: string
   to: string
+  fromTopic?: string
+  wakeDepth?: number
 }
 
 export const MAX_MAIL_WAKE_HOPS = 2
@@ -132,26 +134,63 @@ function matchesContactName(store: Store, project: Project, normTarget: string, 
   return normQualified === `${parentNorm} / ${childNorm}` || normQualified === `${parentNorm} · ${childNorm}`
 }
 
-export function resolveMailTarget(hubOrStore: Hub | Store, from: Project, targetRaw: string): Project {
+export type ResolveMailTargetOptions = {
+  replySenderId?: string
+  explicitReply?: boolean
+  allowMailOnlyReply?: boolean
+}
+
+function authorizeReplySender(from: Project, sender: Project, allowMailOnlyReply?: boolean): Project {
+  ensure(!sender.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+  ensure(
+    canContact(from, sender) || canContact(sender, from) || Boolean(allowMailOnlyReply),
+    '项目联系授权已撤销',
+    403,
+    'CONTACT_REVOKED',
+  )
+  return sender
+}
+
+export function resolveMailTarget(
+  hubOrStore: Hub | Store,
+  from: Project,
+  targetRaw: string,
+  opts?: ResolveMailTargetOptions,
+): Project {
   const store = resolveStore(hubOrStore)
   ensure(!from.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
   const target = required(targetRaw, '收件项目', 256).trim()
+  const normTarget = normalizeLookup(target)
+  const normQualified = normalizeQualifiedLookup(target)
+  const replySender = opts?.replySenderId ? store.getProject(opts.replySenderId) : undefined
+
+  if (
+    opts?.explicitReply &&
+    replySender &&
+    (replySender.id === target || matchesContactName(store, replySender, normTarget, normQualified))
+  ) {
+    return authorizeReplySender(from, replySender, opts.allowMailOnlyReply)
+  }
 
   // Direct ID match preserves exact legacy errors (409 PROJECT_ARCHIVED / 403 CONTACT_DENIED).
   const byId = store.getProject(target)
   if (byId) {
     ensure(!byId.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
-    ensure(canContact(from, byId), '没有此联系对象', 403, 'CONTACT_DENIED')
-    return byId
+    if (canContact(from, byId)) return byId
+    if (replySender && byId.id === replySender.id) {
+      return authorizeReplySender(from, byId, opts?.allowMailOnlyReply)
+    }
+    throw new Fault('没有此联系对象', 403, 'CONTACT_DENIED')
   }
 
   // Name lookup strictly searches contactable non-archived projects only (never leaks external names).
-  const normTarget = normalizeLookup(target)
-  const normQualified = normalizeQualifiedLookup(target)
   const matches = listContactableProjects(store, from).filter(({ project }) =>
     matchesContactName(store, project, normTarget, normQualified),
   )
   if (matches.length === 0) {
+    if (replySender && matchesContactName(store, replySender, normTarget, normQualified)) {
+      return authorizeReplySender(from, replySender, opts?.allowMailOnlyReply)
+    }
     throw new Fault('未找到可联系的目标项目', 404, 'NOT_FOUND')
   }
 
@@ -184,20 +223,39 @@ function verifySeal(expected: string, provided: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
+function getMailRow(store: Store, deliveryId: string): { from: string; to: string } | undefined {
+  const row = store
+    .stmt('SELECT from_project_id, to_project_id FROM mail_messages WHERE id = ?')
+    .get(deliveryId) as { from_project_id: string; to_project_id: string } | undefined
+  return row ? { from: String(row.from_project_id), to: String(row.to_project_id) } : undefined
+}
+
+function validTopicForProject(store: Store, topicId: string | undefined, projectId: string): string | undefined {
+  if (!topicId) return undefined
+  const topic = store.getTopic(topicId)
+  return topic && topic.project === projectId ? topic.id : undefined
+}
+
 function persistMail(
   hub: Hub,
   from: string,
   to: string,
   text: string,
-  opts: { replyTo?: string; mailOnly?: boolean },
+  opts: { replyTo?: string; mailOnly?: boolean; fromTopic?: string },
 ): MailMessage {
   const { store } = hub
   const id = uid()
   const at = Date.now()
   const seal = computeMailSeal(store, id, from, to)
   const mailOnly = opts.mailOnly ? true : undefined
+  const fromTopic = validTopicForProject(store, opts.fromTopic, from)
   store.putMail({ id, from, to, text, at })
-  store.putMeta<MailMeta>('mail-meta', id, compact({ deliveryId: id, seal, replyTo: opts.replyTo, mailOnly, from, to }), to)
+  store.putMeta<MailMeta>(
+    'mail-meta',
+    id,
+    compact({ deliveryId: id, seal, replyTo: opts.replyTo, mailOnly, from, to, fromTopic }),
+    to,
+  )
   hub.changed()
   return compact({ id, deliveryId: id, from, to, text, at, seal, replyTo: opts.replyTo, mailOnly })
 }
@@ -235,17 +293,74 @@ function getRecentWakeTimes(store: Store, fromProjectId: string, now: number): n
   return raw.filter((ts) => typeof ts === 'number' && Number.isFinite(ts) && ts > cutoff)
 }
 
+function mailTurnDepth(store: Store, requestId: string): number {
+  if (!requestId.startsWith('mail:')) return 0
+  const deliveryId = requestId.slice('mail:'.length)
+  const meta = store.getMeta<MailMeta>('mail-meta', deliveryId)
+  if (typeof meta?.wakeDepth === 'number') return meta.wakeDepth
+  return meta && !meta.replyTo ? 1 : MAX_MAIL_WAKE_HOPS
+}
+
+function resolveSourceDepth(store: Store, fromTopic: string | undefined): number {
+  if (!fromTopic) return MAX_MAIL_WAKE_HOPS - 1
+  const metaDepth = store.getMeta<MailWakeMeta>('mail-wake', fromTopic)?.depth ?? 0
+  const activeInflight = store
+    .stmt('SELECT id FROM inflight WHERE topic_id = ? ORDER BY rowid ASC LIMIT 1')
+    .get(fromTopic) as { id: string } | undefined
+  if (activeInflight) {
+    return Math.max(metaDepth, mailTurnDepth(store, String(activeInflight.id)))
+  }
+  const lastReceipt = store
+    .stmt('SELECT id FROM receipts WHERE topic_id = ? ORDER BY rowid DESC LIMIT 1')
+    .get(fromTopic) as { id: string } | undefined
+  if (lastReceipt) {
+    return Math.max(metaDepth, mailTurnDepth(store, String(lastReceipt.id)))
+  }
+  return metaDepth
+}
+
+function checkTargetBinding(
+  hub: Hub,
+  to: Project,
+  binding: { node?: string; driver?: string; cwd?: string },
+): string | null {
+  if (!binding.node || !binding.driver || !binding.cwd) return 'target_unconfigured'
+  if (!hub.live.has(binding.node)) return 'node_offline'
+  try {
+    hub.allowed(to, binding.node)
+  } catch {
+    return 'node_not_allowed'
+  }
+  const machine = hub.store.getMachine(binding.node)
+  if (!machine || !machine.folders.includes(binding.cwd) || !machine.drivers.some((d) => d.id === binding.driver)) {
+    return 'target_unconfigured'
+  }
+  return null
+}
+
+function recordMailWakeDepth(store: Store, deliveryId: string, wakeDepth: number, toProjectId: string): void {
+  const meta = store.getMeta<MailMeta>('mail-meta', deliveryId)
+  if (meta) store.putMeta<MailMeta>('mail-meta', deliveryId, { ...meta, wakeDepth }, toProjectId)
+}
+
 function buildWakeEnvelope(from: Project, msg: MailMessage): string {
+  if (msg.replyTo) {
+    return [
+      `[来自「${from.name}」的回复]`,
+      `from: ${from.name} (${from.id})`,
+      '',
+      msg.text,
+      '',
+      '这是对方发回的回复，请直接整理汇报给用户或继续推进，无需为确认收到而再次发信。',
+    ].join('\n')
+  }
   return [
-    `[协作来信 · 来自「${from.name}」]`,
-    `from_project_id: ${from.id}`,
-    `delivery_id: ${msg.deliveryId}`,
-    `seal: ${msg.seal}`,
-    ...(msg.replyTo ? [`in_reply_to: ${msg.replyTo}`] : []),
+    `[来自「${from.name}」的协作消息]`,
+    `from: ${from.name} (${from.id})`,
     '',
     msg.text,
     '',
-    '如需向发信项目回信，请调用 MCP 工具 reply_message 并携带上述 delivery_id 和 seal。',
+    `如需回复，直接调用 send_mail（target 填「${from.name}」或 ${from.id}），回复会自动送回对方当前对话。`,
   ].join('\n')
 }
 
@@ -254,13 +369,10 @@ function tryWakeRecipient(
   from: Project,
   to: Project,
   msg: MailMessage,
-  fromTopic?: string,
+  opts: { fromTopic?: string; replyTargetTopic?: string } = {},
 ): MailMessage {
-  const validFromTopic =
-    fromTopic && hub.store.getTopic(fromTopic)?.project === from.id ? fromTopic : undefined
-  const sourceDepth = validFromTopic
-    ? (hub.store.getMeta<MailWakeMeta>('mail-wake', validFromTopic)?.depth ?? 0)
-    : MAX_MAIL_WAKE_HOPS - 1
+  const validFromTopic = validTopicForProject(hub.store, opts.fromTopic, from.id)
+  const sourceDepth = resolveSourceDepth(hub.store, validFromTopic)
   if (sourceDepth >= MAX_MAIL_WAKE_HOPS) {
     return { ...msg, woken: false, wakeReason: 'hop_limit_reached' }
   }
@@ -277,26 +389,49 @@ function tryWakeRecipient(
   if (to.chat === false) {
     return { ...msg, woken: false, wakeReason: 'chat_disabled' }
   }
-  if (!to.node || !to.driver || !to.cwd) {
-    return { ...msg, woken: false, wakeReason: 'target_unconfigured' }
-  }
-  if (!hub.live.has(to.node)) {
-    return { ...msg, woken: false, wakeReason: 'node_offline' }
+
+  const envelopeText = buildWakeEnvelope(from, msg)
+  const deliveryDepth = sourceDepth + 1
+  let directErr: string | null = null
+
+  if (msg.replyTo) {
+    const candidateId = opts.replyTargetTopic ?? hub.store.getMeta<MailMeta>('mail-meta', msg.replyTo)?.fromTopic
+    const targetTopic = candidateId ? hub.store.getTopic(candidateId) : undefined
+    if (targetTopic && targetTopic.project === to.id && !targetTopic.archived) {
+      directErr = checkTargetBinding(hub, to, targetTopic)
+      if (!directErr) {
+        try {
+          const wakeTopicId = hub.store.write(() => {
+            recordMailWakeDepth(hub.store, msg.deliveryId, deliveryDepth, to.id)
+            hub.send({
+              id: `mail:${msg.deliveryId}`,
+              topic: targetTopic.id,
+              text: envelopeText,
+              settings: {},
+            })
+            hub.store.putMeta('mail-wake-rate', from.id, [...recentWakes, now], from.id)
+            return targetTopic.id
+          })
+          return { ...msg, woken: true, wakeTopicId }
+        } catch (err) {
+          const wakeReason = err instanceof Fault && err.code ? err.code.toLowerCase() : 'wake_failed'
+          return { ...msg, woken: false, wakeReason }
+        }
+      }
+    }
   }
 
-  try {
-    hub.allowed(to, to.node)
-  } catch {
-    return { ...msg, woken: false, wakeReason: 'node_not_allowed' }
-  }
-
-  const machine = hub.store.getMachine(to.node)
-  if (!machine || !machine.folders.includes(to.cwd) || !machine.drivers.some((d) => d.id === to.driver)) {
-    return { ...msg, woken: false, wakeReason: 'target_unconfigured' }
+  const fallbackErr = checkTargetBinding(hub, to, to)
+  if (fallbackErr) {
+    const wakeReason =
+      directErr && directErr !== 'target_unconfigured' && fallbackErr === 'target_unconfigured'
+        ? directErr
+        : fallbackErr
+    return { ...msg, woken: false, wakeReason }
   }
 
   const safeSettings = safeWakeSettings(to.settings)
-  const envelopeText = buildWakeEnvelope(from, msg)
+  const topicName = msg.replyTo ? `协作回信 · 来自 ${from.name}` : `协作 · 来自 ${from.name}`
 
   try {
     const wakeTopicId = hub.store.write(() => {
@@ -305,20 +440,21 @@ function tryWakeRecipient(
         node: to.node,
         driver: to.driver,
         cwd: to.cwd,
-        name: `协作 · 来自 ${from.name}`,
+        name: topicName,
         settings: safeSettings,
       })
       hub.store.putMeta<MailWakeMeta>(
         'mail-wake',
         session.id,
         compact({
-          depth: sourceDepth + 1,
+          depth: deliveryDepth,
           deliveryId: msg.deliveryId,
           fromProject: from.id,
           fromTopic: validFromTopic,
         }),
         to.id,
       )
+      recordMailWakeDepth(hub.store, msg.deliveryId, deliveryDepth, to.id)
       hub.send({
         id: `mail:${msg.deliveryId}`,
         topic: session.id,
@@ -335,23 +471,6 @@ function tryWakeRecipient(
   }
 }
 
-export function wakeMailMessage<T extends MailMessage>(
-  hub: Hub,
-  from: Project,
-  msg: T,
-  fromTopic?: string,
-): T {
-  const to = hub.store.getProject(msg.to)
-  if (!to || to.archived) {
-    return { ...msg, woken: false, wakeReason: 'target_unconfigured' }
-  }
-  if (!canContact(from, to) && !canContact(to, from)) {
-    return { ...msg, woken: false, wakeReason: 'contact_revoked' }
-  }
-  const woken = tryWakeRecipient(hub, from, to, msg, fromTopic)
-  return { ...msg, ...woken }
-}
-
 // --- Public Mail API ---
 
 export function sendMail(
@@ -361,15 +480,49 @@ export function sendMail(
   text: string,
   opts: SendMailOptions = {},
 ): MailMessage {
-  const { msg, from, to } = hub.store.write(() => {
-    const fromProject = hub.store.needProject(required(fromProjectId, '发件项目'))
+  const { store } = hub
+  const { msg, from, to, replyTargetTopic } = store.write(() => {
+    const fromProject = store.needProject(required(fromProjectId, '发件项目'))
     ensure(!fromProject.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
-    const toProject = resolveMailTarget(hub.store, fromProject, toTarget)
-    const saved = persistMail(hub, fromProject.id, toProject.id, required(text, '内容', 8_192), opts)
-    return { msg: saved, from: fromProject, to: toProject }
+    const bodyText = required(text, '内容', 8_192)
+    const validFromTopic = validTopicForProject(store, opts.fromTopic, fromProject.id)
+    const wakeCtx = validFromTopic ? store.getMeta<MailWakeMeta>('mail-wake', validFromTopic) : undefined
+
+    const explicitReplyId = opts.replyTo !== undefined ? required(opts.replyTo, '原投递编号', 160).trim() : undefined
+    const explicitOrig = explicitReplyId ? getMailRow(store, explicitReplyId) : undefined
+    if (explicitReplyId) {
+      ensure(explicitOrig, '原协作投递不存在', 404, 'DELIVERY_NOT_FOUND')
+      ensure(explicitOrig.to === fromProject.id, '只能由原收件项目回复此协作信', 403, 'MAIL_PROJECT_MISMATCH')
+    }
+
+    const origRefId = explicitReplyId ?? wakeCtx?.deliveryId
+    const origRefMeta = origRefId ? store.getMeta<MailMeta>('mail-meta', origRefId) : undefined
+    const toProject = resolveMailTarget(store, fromProject, toTarget, {
+      replySenderId: explicitOrig?.from ?? wakeCtx?.fromProject,
+      explicitReply: Boolean(explicitOrig),
+      allowMailOnlyReply: opts.wake !== true && Boolean(opts.mailOnly || origRefMeta?.mailOnly),
+    })
+    if (explicitOrig) {
+      ensure(toProject.id === explicitOrig.from, '回信目标与原发信项目不一致', 403, 'MAIL_PROJECT_MISMATCH')
+    }
+
+    const effectiveReplyTo =
+      explicitReplyId ?? (wakeCtx && wakeCtx.fromProject === toProject.id ? wakeCtx.deliveryId : undefined)
+    const origMeta = effectiveReplyTo ? origRefMeta : undefined
+    const targetTopic = effectiveReplyTo
+      ? origMeta?.fromTopic ?? (wakeCtx?.deliveryId === effectiveReplyTo ? wakeCtx.fromTopic : undefined)
+      : undefined
+    const mailOnly = Boolean(opts.mailOnly || origMeta?.mailOnly) || undefined
+
+    const saved = persistMail(hub, fromProject.id, toProject.id, bodyText, {
+      replyTo: effectiveReplyTo,
+      mailOnly,
+      fromTopic: validFromTopic,
+    })
+    return { msg: saved, from: fromProject, to: toProject, replyTargetTopic: targetTopic }
   })
   if (opts.wake === true) {
-    return tryWakeRecipient(hub, from, to, msg, opts.fromTopic)
+    return tryWakeRecipient(hub, from, to, msg, { fromTopic: opts.fromTopic, replyTargetTopic })
   }
   return msg
 }
@@ -382,38 +535,21 @@ export function replyMail(
   opts: ReplyMailOptions = {},
 ): MailMessage {
   const { store } = hub
-  const { msg, replier, sender } = store.write(() => {
-    const origId = required(deliveryId, '投递编号', 160)
-    const text = required(body, '回信内容', 8_192)
-    const providedSeal = required(seal, '投递印章', 256)
-    const orig = store.stmt('SELECT from_project_id, to_project_id FROM mail_messages WHERE id = ?').get(origId) as
-      | { from_project_id: string; to_project_id: string }
-      | undefined
-    ensure(orig, '原协作投递不存在', 404, 'DELIVERY_NOT_FOUND')
-
-    const origFrom = String(orig.from_project_id)
-    const origTo = String(orig.to_project_id)
-    const origMeta = store.getMeta<MailMeta>('mail-meta', origId)
-    const expectedSeal = origMeta?.seal ?? computeMailSeal(store, origId, origFrom, origTo)
-    ensure(verifySeal(expectedSeal, providedSeal), '投递印章无效，无法回信', 403, 'INVALID_MAIL_SEAL')
-    if (opts.fromProject) ensure(opts.fromProject === origTo, '只能由原收件项目回复此协作信', 403, 'MAIL_PROJECT_MISMATCH')
-
-    const replierProject = store.needProject(origTo)
-    const senderProject = store.needProject(origFrom)
-    ensure(!replierProject.archived && !senderProject.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
-    const mailOnly = Boolean(opts.mailOnly || origMeta?.mailOnly)
-    const contactActive = canContact(senderProject, replierProject) || canContact(replierProject, senderProject)
-    ensure(mailOnly || contactActive, '项目联系授权已撤销', 403, 'CONTACT_REVOKED')
-    if (opts.wake === true) {
-      ensure(contactActive, '项目联系授权已撤销，无法唤醒对方', 403, 'CONTACT_REVOKED')
-    }
-    const saved = persistMail(hub, replierProject.id, senderProject.id, text, { replyTo: origId, mailOnly })
-    return { msg: saved, replier: replierProject, sender: senderProject }
+  const origId = required(deliveryId, '投递编号', 160)
+  const text = required(body, '回信内容', 8_192)
+  const providedSeal = required(seal, '投递印章', 256)
+  const orig = getMailRow(store, origId)
+  ensure(orig, '原协作投递不存在', 404, 'DELIVERY_NOT_FOUND')
+  const expectedSeal =
+    store.getMeta<MailMeta>('mail-meta', origId)?.seal ?? computeMailSeal(store, origId, orig.from, orig.to)
+  ensure(verifySeal(expectedSeal, providedSeal), '投递印章无效，无法回信', 403, 'INVALID_MAIL_SEAL')
+  if (opts.fromProject) ensure(opts.fromProject === orig.to, '只能由原收件项目回复此协作信', 403, 'MAIL_PROJECT_MISMATCH')
+  return sendMail(hub, orig.to, orig.from, text, {
+    replyTo: origId,
+    mailOnly: opts.mailOnly,
+    wake: opts.wake,
+    fromTopic: opts.fromTopic,
   })
-  if (opts.wake === true) {
-    return tryWakeRecipient(hub, replier, sender, msg, opts.fromTopic)
-  }
-  return msg
 }
 
 export const mailRoute: Route = ({ store, hub, method, url, body }) => {
@@ -423,8 +559,10 @@ export const mailRoute: Route = ({ store, hub, method, url, body }) => {
   if (method !== 'POST') return
   const fromTopic = typeof body?.fromTopic === 'string' && body.fromTopic.trim() ? body.fromTopic.trim() : undefined
   if (url.pathname === '/api/mail') {
+    const replyTo = typeof body?.replyTo === 'string' && body.replyTo.trim() ? body.replyTo.trim() : undefined
     return sendMail(hub, required(body.from), required(body.to), required(body.text, '内容', 8_192), {
       mailOnly: body.mailOnly === true,
+      replyTo,
       wake: body.wake === true,
       fromTopic,
     })

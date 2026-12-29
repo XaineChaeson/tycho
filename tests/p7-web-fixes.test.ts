@@ -218,31 +218,45 @@ test(
     await page.getByRole('group', { name: '推理强度' }).waitFor()
     await page.keyboard.press('Escape')
 
-    // === D-04 (P15 upgraded) Session-Persistent interactive AGY Turbo + D-13 Mermaid + D-14 step dedupe ===
+    // === D-04 (P15/P17 upgraded) Session-Persistent interactive AGY Turbo (1-click calm trigger) + D-13 Mermaid + D-14 step dedupe ===
+    const permTrigger = page.getByTestId('permission-trigger')
+    const turboTrigger = page.locator('[data-testid="permission-trigger"][data-mode="turbo"]')
+    const waitTopicMode = async (expected: string | undefined) => {
+      for (let i = 0; i < 150; i++) {
+        if (host.store.needTopic(topic.id).settings.mode === expected) return
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.equal(host.store.needTopic(topic.id).settings.mode, expected)
+    }
     const armTurbo = async () => {
-      await page.getByRole('button', { name: /^权限 · / }).click()
+      await permTrigger.click()
       await page.getByRole('radio', { name: /Turbo/ }).click()
-      const dlg = page.getByRole('alertdialog')
-      await dlg.getByText('开启会话级 Turbo 模式？', { exact: true }).waitFor()
-      await dlg.getByRole('button', { name: '确认开启 Turbo', exact: true }).click()
-      await page.getByTestId('turbo-active-pill').waitFor()
+      assert.equal(await page.getByRole('alertdialog').count(), 0, 'Turbo must enable directly in 1 click without a nagging modal')
+      await turboTrigger.waitFor()
+      assert.equal((await permTrigger.innerText()).trim(), 'Turbo')
+      await waitTopicMode('turbo')
+    }
+    const disarmTurbo = async () => {
+      await permTrigger.click()
+      await page.getByRole('radio', { name: /^Default/ }).click()
+      await page.locator('[data-testid="permission-trigger"][data-mode="default"]').waitFor()
+      await waitTopicMode('default')
     }
     await armTurbo()
     assert.equal(host.store.needTopic(topic.id).settings.mode, 'turbo', 'Session-persistent interactive Turbo persists on topic')
     assert.equal(host.store.needTopic(topic.id).settings.turboSession, 'true')
     assert.equal(await page.evaluate(() => Object.values(sessionStorage).some((v) => v.includes('turbo'))), false, 'Turbo consent must stay out of sessionStorage')
-    await page.getByRole('button', { name: '退出 Turbo，切回 Default', exact: true }).click()
-    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
+    await disarmTurbo()
 
     await armTurbo()
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.getByTestId('turbo-active-pill').waitFor()
+    await turboTrigger.waitFor()
 
     const editor = page.getByRole('textbox', { name: '消息' })
     await editor.fill('运行会话级 Turbo 与 Mermaid')
     await editor.press('Enter')
     await page.locator('.mermaid-card svg.mermaid-svg').waitFor({ state: 'visible' })
-    await page.getByTestId('turbo-active-pill').waitFor()
+    await turboTrigger.waitFor()
     assert.equal(sent[0]?.settings?.mode, 'turbo')
     assert.equal(sent[0]?.settings?.turboSession, 'true')
     assert.equal(sent[0]?.settings?.confirmTurbo, undefined)
@@ -253,8 +267,7 @@ test(
     await page.locator('[data-testid="turn-activity"] > button').first().click()
     assert.equal(await page.getByTestId('activity-step').count(), 2)
 
-    await page.getByRole('button', { name: '退出 Turbo，切回 Default', exact: true }).click()
-    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
+    await disarmTurbo()
     await editor.fill('下一条普通消息')
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await wait('NORMAL_OK')
@@ -419,11 +432,11 @@ test(
 
     // === AGY offline Turbo auto-disarm ===
     await page.goto(`${url}/#p=${proj.id}&v=chat&t=${topic.id}`)
-    await page.getByRole('button', { name: /^权限 · Default/ }).waitFor()
+    await page.locator('[data-testid="permission-trigger"][data-mode="default"]').waitFor()
     await armTurbo()
     await nodeA.close()
-    await page.getByTestId('turbo-active-pill').waitFor({ state: 'hidden' })
-    await page.getByRole('button', { name: /^权限 · / }).click()
+    await turboTrigger.waitFor({ state: 'hidden' })
+    await permTrigger.click()
     assert.equal(await page.getByRole('radio', { name: /Turbo/ }).isDisabled(), true)
     await page.getByText('节点离线时禁止开启 Turbo 模式').waitFor()
     await page.keyboard.press('Escape')
