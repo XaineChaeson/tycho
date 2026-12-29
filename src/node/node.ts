@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { WebSocket } from 'ws'
 import type { Driver, FileRef, Machine } from '../contracts/api.ts'
 import { ensure, uid } from '../contracts/errors.ts'
@@ -14,14 +14,19 @@ import {
 } from '../contracts/protocol.ts'
 import { scrubSecrets } from '../drivers/stdio.ts'
 import { openNodeStore, type NodeStore } from '../store/store.ts'
+import { canSelfUpdateRoot, computeCodeBuildId, DEFAULT_APP_ROOT } from '../util/build-id.ts'
 import { Inspector } from './inspector.ts'
 import {
   buildMachineDescriptor,
+  clearTopicThread,
   createNodeSession,
+  detachNativeSession,
   downloadNodeFile,
+  getTopicBinding,
   isSessionBusy,
   NodeLinkClient,
   NodeWireAuthSession,
+  putTopicBinding,
   sameFolderPath,
   type ActiveLink,
   type NodeSession,
@@ -49,6 +54,9 @@ export type NodeConfig = {
   maxIdleSessions?: number
   version?: string
   protocolVersion?: number
+  appRoot?: string
+  buildId?: string
+  onSelfUpdateRestart?: () => void | Promise<void>
 }
 
 const MCP_CLIENT_PATH = join(import.meta.dirname, '..', 'modules', 'mcp-client.ts')
@@ -59,9 +67,18 @@ function runtimeEnv(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv
 
 export class AgentNode {
   config: NodeConfig
+  appRoot: string
+  buildId: string
+  canSelfUpdate: boolean
   store: NodeStore
   sessions = new Map<string, NodeSession>()
-  hostWelcome?: { version: string; protocolVersion: number; versionMismatch: boolean }
+  hostWelcome?: {
+    version: string
+    protocolVersion: number
+    versionMismatch: boolean
+    buildId?: string
+    buildMismatch?: boolean
+  }
   updatingDrivers = new Set<string>()
   inspector: Inspector
   grants = new Map<string, string>()
@@ -70,10 +87,16 @@ export class AgentNode {
   maxSeenJobs = 5000
   maxIdleSessions: number
   stopped = false
+  selfUpdating = false
+  private closing?: Promise<void>
+  private selfUpdateTimer?: NodeJS.Timeout
   private transportLink: NodeLinkClient
 
   constructor(config: NodeConfig) {
     this.config = config
+    this.appRoot = resolve(config.appRoot ?? DEFAULT_APP_ROOT)
+    this.buildId = config.buildId ?? computeCodeBuildId(this.appRoot).buildId
+    this.canSelfUpdate = Boolean(config.onSelfUpdateRestart && canSelfUpdateRoot(this.appRoot))
     this.maxIdleSessions = config.maxIdleSessions ?? 4
     this.store = openNodeStore(join(config.data, 'node.db'))
     this.transportLink = new NodeLinkClient(
@@ -86,6 +109,15 @@ export class AgentNode {
       },
     )
     this.inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }), {
+      appRoot: this.appRoot,
+      isNodeBusy: () => this.isAnyWorkBusy(),
+      canSelfUpdate: () => this.canSelfUpdate,
+      onSelfUpdateStart: () => {
+        this.selfUpdating = true
+      },
+      onSelfUpdateEnd: (restarting) => {
+        this.selfUpdating = restarting && Boolean(this.config.onSelfUpdateRestart)
+      },
       isDriverBusy: (driverId) => this.isDriverBusy(driverId),
       isFolderBusy: (folderPath) => this.isFolderBusy(folderPath),
       onFolderRemoved: (folderPath) => {
@@ -131,29 +163,12 @@ export class AgentNode {
     }
   }
 
-  get ws(): WebSocket | undefined {
-    return this.transportLink.ws
-  }
-
-  get link(): ActiveLink | undefined {
-    return this.transportLink.link
-  }
-
-  get activeTransport(): 'ws' | 'http' | undefined {
-    return this.transportLink.activeTransport
-  }
-
-  get reconnect(): NodeJS.Timeout | undefined {
-    return this.transportLink.reconnect
-  }
-
-  descriptor(): Machine {
-    return buildMachineDescriptor(this.config)
-  }
-
-  send(packet: ToHost): void {
-    this.transportLink.send(packet)
-  }
+  get ws(): WebSocket | undefined { return this.transportLink.ws }
+  get link(): ActiveLink | undefined { return this.transportLink.link }
+  get activeTransport(): 'ws' | 'http' | undefined { return this.transportLink.activeTransport }
+  get reconnect(): NodeJS.Timeout | undefined { return this.transportLink.reconnect }
+  descriptor(): Machine { return buildMachineDescriptor(this.config) }
+  send(packet: ToHost): void { this.transportLink.send(packet) }
 
   private pruneSeenJobs(): void {
     this.store
@@ -165,77 +180,46 @@ export class AgentNode {
       .run(this.maxSeenJobs)
   }
 
-  private removeWorkForInput(topicId: string, inputId: string): void {
+  private removeSendWork(topicId: string, predicate: (work: ReturnType<NodeStore['listActiveWork']>[number]) => boolean): void {
     for (const work of this.store.listActiveWork(topicId)) {
-      if (work.command.op === 'send' && work.command.input.id === inputId) {
+      if (work.command.op === 'send' && predicate(work)) {
         this.store.removeActiveWork(work.id)
       }
     }
   }
 
+  private removeWorkForInput(topicId: string, inputId: string): void {
+    this.removeSendWork(topicId, (w) => w.command.op === 'send' && w.command.input.id === inputId)
+  }
+
   private removeStartedSendWork(topicId: string): void {
-    for (const work of this.store.listActiveWork(topicId)) {
-      if (work.command.op === 'send' && work.phase === 'started') {
-        this.store.removeActiveWork(work.id)
-      }
-    }
+    this.removeSendWork(topicId, (w) => w.phase === 'started')
   }
 
   private isSessionIdle(topicId: string, session: NodeSession): boolean {
     return Boolean(session.native) && !isSessionBusy(session, this.store.listActiveWork(topicId).length)
   }
 
-  private getTopicBinding(topicId: string): { driver: string; cwd: string } | undefined {
-    const raw = this.store.getTopicThread(`${topicId}\0binding`)
-    if (!raw) return undefined
-    try {
-      const parsed = JSON.parse(raw) as { driver?: unknown; cwd?: unknown }
-      if (typeof parsed.driver === 'string' && typeof parsed.cwd === 'string') {
-        return { driver: parsed.driver, cwd: parsed.cwd }
-      }
-    } catch {
-      // ignore malformed binding metadata
-    }
-    return undefined
-  }
-
-  private putTopicBinding(topicId: string, driver: string, cwd: string): void {
-    this.store.putTopicThread(`${topicId}\0binding`, JSON.stringify({ driver, cwd }))
-  }
-
-  private clearTopicThread(topicId: string): void {
-    this.store.stmt('DELETE FROM topic_threads WHERE topic_id IN (?, ?)').run(topicId, `${topicId}\0binding`)
-  }
-
   private closeSession(topicId: string, session: NodeSession): Promise<void> {
-    if (this.sessions.get(topicId) === session) {
-      this.sessions.delete(topicId)
-    }
-    const handle = session.native
-    session.native = undefined
-    session.epoch++
-    session.dead = false
-    session.mcpRefreshNeeded = false
-    session.authRefreshNeeded = false
-    session.unobserveAfterTurn = false
-    session.abort.abort()
-    return handle ? handle.close().catch(() => {}) : Promise.resolve()
+    if (this.sessions.get(topicId) === session) this.sessions.delete(topicId)
+    return detachNativeSession(session, false)
   }
 
   private resetNativeHandle(session: NodeSession): Promise<void> {
-    const handle = session.native
-    session.native = undefined
-    session.epoch++
-    session.dead = false
-    session.mcpRefreshNeeded = false
-    session.authRefreshNeeded = false
-    session.abort = new AbortController()
-    return handle ? handle.close().catch(() => {}) : Promise.resolve()
+    return detachNativeSession(session, true)
   }
 
   private evictDeadNative(session: NodeSession): void {
     if (!session.dead || session.starting || !session.native) return
     void this.resetNativeHandle(session)
+  }
+
+  isAnyWorkBusy(): boolean {
+    if (this.updatingDrivers.size > 0 || this.store.listActiveWork().length > 0) return true
+    for (const [topicId, session] of this.sessions) {
+      if (isSessionBusy(session, this.store.listActiveWork(topicId).length)) return true
+    }
+    return false
   }
 
   isDriverBusy(driverId: string): boolean {
@@ -311,6 +295,8 @@ export class AgentNode {
       machine: this.descriptor(),
       version: this.config.version ?? TYCHO_VERSION,
       protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
+      buildId: this.buildId,
+      canSelfUpdate: this.canSelfUpdate,
       pubKey,
     })
     for (const packet of this.store.listOutEvents()) {
@@ -342,6 +328,8 @@ export class AgentNode {
           version: msg.version,
           protocolVersion: msg.protocolVersion,
           versionMismatch: msg.versionMismatch,
+          ...(msg.buildId ? { buildId: msg.buildId } : {}),
+          ...(msg.buildMismatch !== undefined ? { buildMismatch: msg.buildMismatch } : {}),
         }
         return
       }
@@ -368,6 +356,19 @@ export class AgentNode {
               this.store.putPreparedFolder(String(value.path), JSON.parse(msg.arg).cwd)
             }
             this.send({ id: msg.id, type: 'result', value })
+            if (
+              msg.op === 'self_update' &&
+              value?.ok === true &&
+              value?.restarting &&
+              this.config.onSelfUpdateRestart
+            ) {
+              const restart = this.config.onSelfUpdateRestart
+              clearTimeout(this.selfUpdateTimer)
+              this.selfUpdateTimer = setTimeout(() => {
+                this.selfUpdateTimer = undefined
+                void restart()
+              }, 350)
+            }
           },
           (error) =>
             this.send({
@@ -422,6 +423,23 @@ export class AgentNode {
   accept(job: Job): void {
     const { id, topic } = job
     ensure(topic.node === this.config.id, '机器不一致')
+    if (this.selfUpdating && (job.command.op === 'send' || job.command.op === 'observe')) {
+      if (job.command.op === 'send' && !this.store.hasSeenJob(id)) {
+        this.store.write(() => {
+          this.store.putSeenJob(id, Date.now())
+          this.pruneSeenJobs()
+        })
+        this.event(topic.id, {
+          type: 'status',
+          id: job.command.input.id,
+          state: 'failed',
+          text: '节点正在更新重启，请稍后重新发送',
+          detail: { code: 'NODE_BUSY' },
+        })
+      }
+      this.send({ type: 'accepted', id })
+      return
+    }
     if (!this.store.hasSeenJob(id)) {
       this.store.write(() => {
         this.store.putSeenJob(id, Date.now())
@@ -451,12 +469,12 @@ export class AgentNode {
       if (command.op === 'unobserve') {
         this.store.removeActiveWork(job.id)
         this.managedAuth.delete(topic.id)
-        const storedBinding = this.getTopicBinding(topic.id)
+        const storedBinding = getTopicBinding(this.store, topic.id)
         const cachedThread = this.store.getTopicThread(topic.id)
         const matchesBinding =
           (!storedBinding || (storedBinding.driver === topic.driver && storedBinding.cwd === topic.cwd)) &&
           (!topic.thread || !cachedThread || cachedThread === topic.thread)
-        if (matchesBinding) this.clearTopicThread(topic.id)
+        if (matchesBinding) clearTopicThread(this.store, topic.id)
         if (session) {
           const matchesSession =
             (!session.driver || session.driver === topic.driver) &&
@@ -587,7 +605,7 @@ export class AgentNode {
   }
 
   async pump(topicId: string): Promise<void> {
-    if (this.stopped || !this.link?.open) return
+    if (this.stopped || this.selfUpdating || !this.link?.open) return
     let session = this.sessions.get(topicId)
     if (session?.starting) return
     const job = this.store.listActiveWork(topicId).find((item) => item.phase === 'ready')
@@ -617,7 +635,7 @@ export class AgentNode {
       const driver = this.config.drivers.find((item) => item.id === topic.driver)
       ensure(driver && this.config.folders.includes(topic.cwd), '目标机器上的工具或目录已改变')
 
-      const storedBinding = this.getTopicBinding(topicId)
+      const storedBinding = getTopicBinding(this.store, topicId)
       const cachedThread = this.store.getTopicThread(topicId)
       const driverOrCwdChanged =
         (activeSession.driver !== undefined && activeSession.driver !== topic.driver) ||
@@ -629,7 +647,7 @@ export class AgentNode {
           (cachedThread !== undefined && cachedThread !== topic.thread))
       if (driverOrCwdChanged || threadChanged) {
         if (activeSession.native) await this.resetNativeHandle(activeSession)
-        this.clearTopicThread(topicId)
+        clearTopicThread(this.store, topicId)
         activeSession.thread = undefined
       }
 
@@ -663,7 +681,7 @@ export class AgentNode {
           : undefined
         const effectiveThread = topic.thread ?? this.store.getTopicThread(topicId)
         if (topic.thread) this.store.putTopicThread(topicId, topic.thread)
-        this.putTopicBinding(topicId, topic.driver, topic.cwd)
+        putTopicBinding(this.store, topicId, topic.driver, topic.cwd)
         activeSession.driver = topic.driver
         activeSession.cwd = topic.cwd
         activeSession.thread = effectiveThread
@@ -750,11 +768,17 @@ export class AgentNode {
     }
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return (this.closing ??= this.doClose())
+  }
+
+  private async doClose(): Promise<void> {
     this.stopped = true
+    clearTimeout(this.selfUpdateTimer)
+    this.selfUpdateTimer = undefined
     this.wireAuth.clear()
     this.managedAuth.clear()
-    this.transportLink.close()
+    await this.transportLink.close()
     await Promise.allSettled(
       [...this.sessions.values()].map(async (session) => {
         session.abort.abort()

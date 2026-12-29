@@ -7,12 +7,36 @@ import { getLanguage } from './i18n-react.ts'
 import { clearQueryCache, invalidateLiveQueries } from './query.ts'
 
 export type SessionStatus = 'booting' | 'login' | 'ready'
-export type SessionSnapshot = { status: SessionStatus; loginError: string; state: State; streamOnline: boolean; reconnecting: boolean; desktopRevoked: boolean }
+export type SessionSnapshot = {
+  status: SessionStatus
+  loginError: string
+  state: State
+  streamOnline: boolean
+  reconnecting: boolean
+  desktopRevoked: boolean
+  webUpdateAvailable: boolean
+  hostWebBuildId: string
+  webUpdateDismissed: boolean
+}
 const EMPTY_STATE: State = { projects: [], nodes: [], topics: [], seq: 0, activity: { inflightTopicIds: [], pendingNativeRequests: [] } }
+const INITIAL_WEB_BUILD =
+  typeof document !== 'undefined'
+    ? (document.querySelector('meta[name="tycho-build"]')?.getAttribute('content')?.trim() ?? '')
+    : ''
 type EntryListener = (entry: Entry) => void
 
 export class SessionStore {
-  private snap: SessionSnapshot = { status: 'booting', loginError: '', state: EMPTY_STATE, streamOnline: false, reconnecting: false, desktopRevoked: desktopBridge.isRevoked() }
+  private snap: SessionSnapshot = {
+    status: 'booting',
+    loginError: '',
+    state: EMPTY_STATE,
+    streamOnline: false,
+    reconnecting: false,
+    desktopRevoked: desktopBridge.isRevoked(),
+    webUpdateAvailable: false,
+    hostWebBuildId: INITIAL_WEB_BUILD,
+    webUpdateDismissed: false,
+  }
   private listeners = new Set<() => void>()
   private entryListeners = new Map<string, Set<EntryListener>>()
   private reconnectListeners = new Set<() => void>()
@@ -43,12 +67,17 @@ export class SessionStore {
   private bindWindow() {
     if (this.bound || typeof window === 'undefined') return
     this.bound = true
-    window.addEventListener('online', () => { if (this.snap.status === 'ready' && this.stream?.readyState !== EventSource.OPEN) { this.backoff = 1000; this.forceReconnect(getSessionGen()) } })
+    window.addEventListener('online', () => {
+      if (this.snap.status !== 'ready') return
+      if (this.stream?.readyState !== EventSource.OPEN) { this.backoff = 1000; this.forceReconnect(getSessionGen()) }
+      else void this.refresh().catch(() => {})
+    })
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { this.hiddenSince = Date.now(); return }
       if (this.unread) { this.unread = 0; desktopBridge.setBadge(0) }
-      if (this.snap.status === 'ready' && this.hiddenSince && Date.now() - this.hiddenSince > 30_000) {
-        this.hiddenSince = 0
+      const awayMs = this.hiddenSince ? Date.now() - this.hiddenSince : 0
+      this.hiddenSince = 0
+      if (this.snap.status === 'ready' && awayMs >= 10_000 && navigator.onLine !== false) {
         if (this.stream?.readyState !== EventSource.OPEN) { this.backoff = 1000; this.forceReconnect(getSessionGen()) }
         else this.refresh().catch(() => this.forceReconnect(getSessionGen()))
       }
@@ -73,7 +102,17 @@ export class SessionStore {
     clearTimeout(this.reloadTimer); clearTimeout(this.reconnectTimer); clearInterval(this.watchdogTimer)
     this.reloadTimer = this.reconnectTimer = this.watchdogTimer = 0
     this.stream?.close(); this.stream = undefined
-    this.patch({ status: 'login', loginError: reason, state: EMPTY_STATE, streamOnline: false, reconnecting: false, desktopRevoked: desktopBridge.isRevoked() })
+    this.patch({
+      status: 'login',
+      loginError: reason,
+      state: EMPTY_STATE,
+      streamOnline: false,
+      reconnecting: false,
+      desktopRevoked: desktopBridge.isRevoked(),
+      webUpdateAvailable: false,
+      hostWebBuildId: INITIAL_WEB_BUILD,
+      webUpdateDismissed: false,
+    })
   }
 
   async logout(): Promise<void> {
@@ -94,7 +133,20 @@ export class SessionStore {
           const next = await api<State>('/api/state')
           if (getSessionGen() !== gen) return
           if (next.seq > this.streamCursor) this.streamCursor = next.seq
-          this.patch({ state: next, desktopRevoked: desktopBridge.isRevoked() })
+          const nextWebBuild = next.hostBuild?.webBuildId?.trim() ?? ''
+          const buildPatch: Partial<SessionSnapshot> = {}
+          if (INITIAL_WEB_BUILD && nextWebBuild) {
+            if (nextWebBuild !== INITIAL_WEB_BUILD) {
+              buildPatch.webUpdateAvailable = true
+              buildPatch.hostWebBuildId = nextWebBuild
+              if (this.snap.hostWebBuildId !== nextWebBuild) buildPatch.webUpdateDismissed = false
+            } else if (this.snap.webUpdateAvailable || this.snap.hostWebBuildId !== nextWebBuild) {
+              buildPatch.webUpdateAvailable = false
+              buildPatch.hostWebBuildId = nextWebBuild
+              buildPatch.webUpdateDismissed = false
+            }
+          }
+          this.patch({ state: next, desktopRevoked: desktopBridge.isRevoked(), ...buildPatch })
         }
       } finally { if (this.refreshInFlight === run) { this.refreshInFlight = undefined; this.refreshQueued = false } }
     })()
@@ -107,6 +159,7 @@ export class SessionStore {
   }
   updateProjectsLocal(updater: (projects: Project[]) => Project[]): void { this.patch({ state: { ...this.snap.state, projects: updater(this.snap.state.projects) } }) }
   clearRevokedBanner(): void { this.patch({ desktopRevoked: false }) }
+  dismissWebUpdate(): void { this.patch({ webUpdateDismissed: true }) }
 
   private scheduleReload(source: EventSource) {
     if (!this.reloadTimer) this.reloadTimer = window.setTimeout(() => { this.reloadTimer = 0; if (source === this.stream && this.snap.status === 'ready') void this.refresh().then(invalidateLiveQueries).catch(() => {}) }, 120)

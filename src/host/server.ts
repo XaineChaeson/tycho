@@ -9,6 +9,7 @@ import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '..
 import { handleManagedAccountsRoute } from '../modules/identity/managed.ts'
 import { encryptLegacyAccountSecrets } from '../modules/identity/secrets.ts'
 import { Store, type StoredFile } from '../store/store.ts'
+import { DEFAULT_APP_ROOT, resolveHostBuildInfo } from '../util/build-id.ts'
 import { inside } from '../util/path.ts'
 import {
   applyDefaultResponseHeaders,
@@ -19,11 +20,18 @@ import {
   StaticAssetServer,
 } from './assets.ts'
 import { AuthManager } from './auth.ts'
+import { buildHubState } from './commands.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
 import { DriverUpdateManager } from './driver-updates.ts'
 import { hasAuthoritativeCatalog, Hub, overlayDriverControls } from './hub.ts'
-import { NodeLinkServer, type NodeVersionMeta } from './node-link.ts'
-import { buildMachineJoinInfo, manageMachineFolders, signOutMachineDriver } from './routes/inspect.ts'
+import { serveHostNodeBundle } from './node-bundle.ts'
+import { NodeLinkServer } from './node-link.ts'
+import {
+  buildMachineJoinInfo,
+  manageMachineFolders,
+  signOutMachineDriver,
+  updateMachineNode,
+} from './routes/inspect.ts'
 import { SseBroker } from './sse.ts'
 
 export type Request = {
@@ -54,6 +62,7 @@ export type Config = {
   maxFailedAttempts?: number
   rateWindowMs?: number
   assets?: string
+  appRoot?: string
   routes?: Route[]
   publicRoute?: Route
 }
@@ -103,6 +112,7 @@ export function readPagedEntries(store: Store, topicId: string, after: number, b
 
 export class Host {
   config: Config
+  appRoot: string
   store: Store
   hub: Hub
   auth: AuthManager
@@ -117,6 +127,7 @@ export class Host {
   private staticAssets = new StaticAssetServer()
 
   constructor(config: Config) {
+    this.appRoot = resolve(config.appRoot ?? DEFAULT_APP_ROOT)
     this.store = new Store(join(config.data, 'host.db'))
     try {
       this.config = resolveHostHttpConfig(config, this.store)
@@ -133,7 +144,7 @@ export class Host {
     }
     this.hub = new Hub(this.store, { dataDir: this.config.data })
     encryptLegacyAccountSecrets(this.config.data)
-    this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub)
+    this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub, { appRoot: this.appRoot })
     this.hub.onTopicsDeleted = (topicIds) => this.nodeLink.evictGrants(topicIds)
     this.hub.onNodeRemoved = (nodeId, evictedGrantTopics) => {
       this.nodeLink.evictGrants(evictedGrantTopics)
@@ -224,7 +235,10 @@ export class Host {
   }
 
   private enrichedState(): State {
-    const state = this.hub.state()
+    const state = buildHubState(this.store, this.hub.live, this.hub.seq, {
+      appRoot: this.appRoot,
+      assetsDir: this.config.assets,
+    })
     const inflightRows = this.store
       .stmt('SELECT DISTINCT topic_id FROM inflight ORDER BY topic_id ASC')
       .all() as Array<{ topic_id: string }>
@@ -235,17 +249,6 @@ export class Host {
       .all() as Array<{ request_id: string; topic_id: string; project_id: string }>
     return {
       ...state,
-      nodes: state.nodes.map((node) => {
-        const meta = this.store.getMeta<NodeVersionMeta>('node-version', node.id)
-        return meta
-          ? {
-              ...node,
-              version: meta.version,
-              protocolVersion: meta.protocolVersion,
-              versionMismatch: meta.versionMismatch,
-            }
-          : node
-      }),
       activity: {
         inflightTopicIds: inflightRows.map((row) => String(row.topic_id)),
         pendingNativeRequests: pendingRows.map((row) => ({
@@ -292,10 +295,13 @@ export class Host {
       }
 
       if (method === 'GET' && path === '/api/health') {
+        const hostBuild = resolveHostBuildInfo(this.appRoot, config.assets)
         return json(res, {
           ok: true,
           version: TYCHO_VERSION,
           protocolVersion: TYCHO_PROTOCOL_VERSION,
+          buildId: hostBuild.buildId,
+          ...(hostBuild.webBuildId ? { webBuildId: hostBuild.webBuildId } : {}),
           maintenance: hub.maintenanceState,
           nodes: hub.live.size,
         })
@@ -362,6 +368,10 @@ export class Host {
         const topic = store.needTopic(param('topic'))
         ensure(this.auth.identifyNode(req, store) === topic.node, '没有该话题的附件访问权', 403)
         await serveStoredFile(store, config.data, param('id'), res, topic)
+        return
+      }
+      if (path === '/api/node/bundle' && method === 'GET') {
+        serveHostNodeBundle(req, res, this.auth, store, this.appRoot)
         return
       }
 
@@ -691,6 +701,15 @@ export class Host {
         }
         if (path === '/api/machines/folders') {
           return json(res, await manageMachineFolders(hub, body))
+        }
+        if (path === '/api/machines/update') {
+          return json(
+            res,
+            await updateMachineNode(
+              { hub, store, driverUpdates: this.driverUpdates, appRoot: this.appRoot },
+              body,
+            ),
+          )
         }
         if (path === '/api/observe') return json(res, { observing: hub.observe(required(body.topic)) })
         if (path === '/api/send') {

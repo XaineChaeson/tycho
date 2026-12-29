@@ -33,7 +33,15 @@ export type EncryptedWireAuth = {
 export type ToHost =
   | { type: 'profile'; machine: Machine }
   | { type: 'result'; id: string; value?: unknown; error?: string }
-  | { type: 'hello'; machine: Machine; version?: string; protocolVersion?: number; pubKey?: string }
+  | {
+      type: 'hello'
+      machine: Machine
+      version?: string
+      protocolVersion?: number
+      pubKey?: string
+      buildId?: string
+      canSelfUpdate?: boolean
+    }
   | { type: 'accepted'; id: string }
   | { type: 'event'; packet: Packet }
 
@@ -61,6 +69,7 @@ export type InspectOp =
   | 'sync_skills'
   | 'rollback_skill'
   | 'side_question'
+  | 'self_update'
 
 export type ProbeControlsRequest = {
   driver: string
@@ -109,8 +118,21 @@ export type SideQuestionNodeError = {
   error: string
 }
 
+export type NodeSelfUpdatePayload = {
+  expectedBuildId: string
+  expectedBundleSha256: string
+}
+
 export type ToNode =
-  | { type: 'welcome'; version: string; protocolVersion: number; versionMismatch: boolean; pubKey?: string }
+  | {
+      type: 'welcome'
+      version: string
+      protocolVersion: number
+      versionMismatch: boolean
+      pubKey?: string
+      buildId?: string
+      buildMismatch?: boolean
+    }
   | { type: 'inspect'; id: string; op: InspectOp; arg: string; auth?: EncryptedWireAuth }
   | { type: 'job'; job: Job; grant?: string; auth?: EncryptedWireAuth }
   | { type: 'stored'; id: string }

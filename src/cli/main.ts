@@ -234,7 +234,13 @@ export async function startHost(
 
 export async function startNode(
   configOrPath: string | Record<string, any>,
-  opts: { lockDir?: string; version?: string; attachSignals?: boolean } = {},
+  opts: {
+    lockDir?: string
+    version?: string
+    attachSignals?: boolean
+    appRoot?: string
+    onSelfUpdateRestart?: () => void | Promise<void>
+  } = {},
 ): Promise<StartedNode> {
   const resolved = typeof configOrPath === 'string' ? resolveConfigFile(configOrPath, 'node.json') : null
   const source = resolved ? await readFile(resolved.configPath, 'utf8') : undefined
@@ -245,7 +251,27 @@ export async function startNode(
     configPath: resolved?.configPath, version: opts.version ?? TYCHO_VERSION,
   })
 
-  let node: AgentNode
+  let node: AgentNode | undefined
+  let closing: Promise<void> | null = null, detach = () => {}
+  const close = () => (closing ??= (async () => {
+    detach()
+    try { await node?.close() } finally { await releaseLock(lockDir, 'node').catch(() => {}) }
+  })())
+  const onSelfUpdateRestart =
+    opts.onSelfUpdateRestart ??
+    (opts.attachSignals
+      ? async () => {
+          let timer: NodeJS.Timeout | undefined
+          await Promise.race([
+            close().catch(() => {}),
+            new Promise<void>((r) => {
+              timer = setTimeout(r, 5_000)
+            }),
+          ]).finally(() => clearTimeout(timer))
+          process.exit(75)
+        }
+      : undefined)
+
   try {
     const resolvedFolders = await Promise.all(
       (raw.folders ?? []).map(async (p: string) => {
@@ -263,21 +289,18 @@ export async function startNode(
     const configWriter = resolved && source !== undefined ? createNodeConfigWriter(resolved.configPath, source) : undefined
     node = new AgentNode({
       ...(raw as any),
+      ...(opts.appRoot ? { appRoot: opts.appRoot } : {}),
       folders,
       drivers,
       saveDriverCommand: configWriter?.saveDriverCommand,
       saveFolders: configWriter?.saveFolders,
+      ...(onSelfUpdateRestart ? { onSelfUpdateRestart } : {}),
     }).start()
   } catch (err) {
     await releaseLock(lockDir, 'node').catch(() => {})
     throw err
   }
 
-  let closing: Promise<void> | null = null, detach = () => {}
-  const close = () => (closing ??= (async () => {
-    detach()
-    try { await node.close() } finally { await releaseLock(lockDir, 'node').catch(() => {}) }
-  })())
   if (opts.attachSignals) detach = bindSignals(close)
   return { node, lockDir, close }
 }

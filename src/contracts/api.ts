@@ -1,6 +1,7 @@
 import type {
   Control,
   DriverUpdatePlan,
+  HostBuildInfo,
   NativeCommand,
   NativeEvent,
   ProbeStatus,
@@ -18,6 +19,7 @@ export type {
   FolderOpRequest,
   FolderOpResult,
   GatewaySpec,
+  HostBuildInfo,
   ImTestRequest,
   ImTestResult,
   JoinAdmissionSummary,
@@ -29,6 +31,7 @@ export type {
   ManagedAuthMode,
   NativeCommand,
   NativeEvent,
+  NodeUpdateResult,
   Option,
   PendingNativeRequest,
   ProbeStatus,
@@ -116,6 +119,10 @@ export type Machine = {
   version?: string
   protocolVersion?: number
   versionMismatch?: boolean
+  buildId?: string
+  buildOutdated?: boolean
+  canSelfUpdate?: boolean
+  manualUpdateCommand?: string
 }
 
 export type Topic = {
@@ -154,4 +161,5 @@ export type State = {
   topics: Topic[]
   seq: number
   activity?: StateActivity
+  hostBuild?: HostBuildInfo
 }

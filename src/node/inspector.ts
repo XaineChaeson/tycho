@@ -32,6 +32,11 @@ import {
 import type { Installed, NodeConfig } from './node.ts'
 
 export type InspectorHooks = {
+  appRoot?: string
+  isNodeBusy?: () => boolean
+  canSelfUpdate?: () => boolean
+  onSelfUpdateStart?: () => void
+  onSelfUpdateEnd?: (restarting: boolean) => void
   isDriverBusy?: (driverId: string) => boolean
   isFolderBusy?: (folderPath: string) => boolean
   onFolderRemoved?: (folderPath: string) => void
@@ -151,11 +156,16 @@ export class Inspector {
   updatingDrivers = new Set<string>()
   updatingLockKeys = new Set<string>()
   activeUpdates = new Map<string, Promise<unknown>>()
+  private selfUpdating = false
   private folderQueue: Promise<unknown> = Promise.resolve()
 
   constructor(onChange: () => void, hooks?: InspectorHooks) {
     this.onChange = onChange
     this.hooks = hooks
+  }
+
+  get isSelfUpdating(): boolean {
+    return this.selfUpdating
   }
 
   private serializeFolderOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -235,6 +245,63 @@ export class Inspector {
     if (op === 'side_question') {
       const { runSideQuestionInspect } = await import('../drivers/side-question.ts')
       return runSideQuestionInspect(cfg, arg, auth)
+    }
+
+    if (op === 'self_update') {
+      try {
+        const payload = JSON.parse(arg) as { expectedBuildId?: string; expectedBundleSha256?: string }
+        ensure(!this.selfUpdating, '节点正在执行自更新，请稍候', 409, 'NODE_BUSY')
+        const driverUpdating = this.updatingDrivers.size > 0 || this.activeUpdates.size > 0
+        ensure(!driverUpdating, '节点正在执行工具升级，请等待完成后重试', 409, 'NODE_BUSY')
+        ensure(!this.hooks?.isNodeBusy?.(), '节点仍有在途对话任务，请等待完成后重试', 409, 'NODE_INFLIGHT')
+        const appRoot = this.hooks?.appRoot ?? cfg.appRoot
+        ensure(appRoot, '缺少节点程序根目录', 500, 'SELF_UPDATE_CONFIG_ERROR')
+        if (this.hooks?.canSelfUpdate && !this.hooks.canSelfUpdate()) {
+          throw new Fault('当前节点不支持在线自更新（开发仓库模式或未配置重启器）', 409, 'SELF_UPDATE_DISABLED_IN_DEV')
+        }
+        const expectedBuildId = required(payload.expectedBuildId, '目标构建标识', 64).trim()
+        const expectedBundleSha256 = required(payload.expectedBundleSha256, '更新包校验和', 128).trim()
+        this.selfUpdating = true
+        this.hooks?.onSelfUpdateStart?.()
+        let restarting = false
+        try {
+          const { applyNodeSelfUpdate } = await import('./self-update.ts')
+          const result = await applyNodeSelfUpdate({
+            appRoot,
+            hostUrl: cfg.url,
+            nodeId: cfg.id,
+            nodeSecret: cfg.secret,
+            expectedBuildId,
+            expectedBundleSha256,
+            assertIdle: () => {
+              ensure(
+                this.updatingDrivers.size === 0 && this.activeUpdates.size === 0,
+                '节点正在执行工具升级，请等待完成后重试',
+                409,
+                'NODE_BUSY',
+              )
+              ensure(!this.hooks?.isNodeBusy?.(), '节点仍有在途对话任务，请等待完成后重试', 409, 'NODE_INFLIGHT')
+            },
+          })
+          restarting = Boolean(result?.ok === true && result?.restarting)
+          return result
+        } finally {
+          if (!restarting || !this.hooks?.canSelfUpdate?.()) {
+            this.selfUpdating = false
+          }
+          this.hooks?.onSelfUpdateEnd?.(restarting)
+        }
+      } catch (err) {
+        if (err instanceof Fault) {
+          return { ok: false, status: err.status, code: err.code ?? 'SELF_UPDATE_FAILED', error: err.message }
+        }
+        return {
+          ok: false,
+          status: 500,
+          code: 'SELF_UPDATE_FAILED',
+          error: err instanceof Error ? err.message : '节点自更新失败',
+        }
+      }
     }
 
     if (op === 'manage_folders') {
@@ -534,7 +601,12 @@ export class Inspector {
         })
       }
 
-      if (this.updatingDrivers.has(driverId) || this.updatingLockKeys.has(resolved.lockKey) || this.hooks?.isDriverBusy?.(driverId)) {
+      if (
+        this.selfUpdating ||
+        this.updatingDrivers.has(driverId) ||
+        this.updatingLockKeys.has(resolved.lockKey) ||
+        this.hooks?.isDriverBusy?.(driverId)
+      ) {
         return {
           attemptId,
           driver: driverId,

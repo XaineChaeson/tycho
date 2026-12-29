@@ -303,21 +303,27 @@ export type MetricTileProps = {
 
 export function MetricTile({ label, value, hint, icon, tone = 'neutral', active, onClick, className }: MetricTileProps) {
   const baseCls = cn(
-    'flex flex-col gap-1 rounded-card border bg-card px-3.5 py-3 text-left transition-[border-color,background-color] duration-[var(--duration-fast)] ease-ui',
+    'flex min-w-0 flex-col gap-1 overflow-hidden rounded-card border bg-card px-3.5 py-3 text-left transition-[border-color,background-color] duration-[var(--duration-fast)] ease-ui',
     active ? 'border-accent bg-selected/40' : 'border-border',
     onClick && 'cursor-pointer hover:border-border-strong focus-visible:outline-2 focus-visible:outline-focus',
     className,
   )
   const inner = (
     <>
-      <span className="flex items-center justify-between gap-1.5 text-caption text-content-secondary">
+      <span className="flex min-w-0 items-center justify-between gap-1.5 text-caption text-content-secondary">
         <span className="truncate">{label}</span>
         {icon && <span aria-hidden="true" className="shrink-0 text-content-tertiary">{icon}</span>}
       </span>
-      <span className={cn('text-dialog font-semibold tracking-[var(--tracking-tight)] tabular', METRIC_TONE[tone])}>
+      <span
+        title={typeof value === 'string' ? value : undefined}
+        className={cn(
+          'block min-w-0 max-w-full truncate text-dialog font-semibold tracking-[var(--tracking-tight)] tabular',
+          METRIC_TONE[tone],
+        )}
+      >
         {value}
       </span>
-      {hint && <span className="text-caption text-content-tertiary tabular">{hint}</span>}
+      {hint && <span className="min-w-0 truncate text-caption text-content-tertiary tabular">{hint}</span>}
     </>
   )
   if (onClick) {

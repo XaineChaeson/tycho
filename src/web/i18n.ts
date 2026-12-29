@@ -1461,6 +1461,31 @@ export const english = {
   "已退出 Turbo，已切回 Default 模式": "Exited Turbo and returned to Default mode",
   "节点离线时禁止开启 Turbo 模式": "Cannot enable Turbo while the node is offline",
   "松开以上传附件": "Drop to attach files",
+
+  // Phase 16: Web Build Drift Auto-Notice & Nodes Fleet Build Parity
+  "控制台已发布新版本，刷新页面即可使用最新界面": "A new console version is available. Refresh to load the latest UI.",
+  "立即刷新": "Refresh now",
+  "稍后": "Later",
+  "{0} 台在线机器的节点程序落后于主控版本（主控 {1}）": "{0} online machine(s) are running an older node build (Host {1})",
+  "{0} 台在线机器的节点程序落后于主控版本": "{0} online machine(s) are running an older node build",
+  "一键同步可更新节点": "Sync updatable nodes",
+  "正在同步节点…": "Syncing nodes…",
+  "版本落后": "Outdated",
+  "已同步": "Synced",
+  "同步更新": "Sync update",
+  "节点程序版本": "Node build",
+  "主控版本": "Host build",
+  "旧版": "Legacy",
+  "已与主控同步": "Up to date with Host",
+  "同步至主控版本": "Sync to Host build",
+  "正在同步并重启…": "Syncing & restarting…",
+  "「{0}」已与主控版本一致": "“{0}” already matches the Host build",
+  "已向「{0}」下发同步更新，节点正在重启…": "Sync update sent to “{0}”. Node is restarting…",
+  "已向 {0} 台机器下发同步更新，节点正在重启…": "Sync update sent to {0} machine(s). Nodes are restarting…",
+  "节点同步部分失败（成功 {0} 台）：{1}": "Partial node sync failure ({0} succeeded): {1}",
+  "节点已与主控版本一致（{0}）": "Node already matches the Host build ({0})",
+  "已应用主控版本 {0}，节点正在自动重启并重连…": "Applied Host build {0}. Node is restarting and reconnecting…",
+  "该节点尚未支持一键在线同步（旧版节点或开发仓库模式），本次手动更新后，后续更新即可直接在控制台一键同步": "This node does not yet support one-click remote sync (legacy node or dev Git checkout). After this manual update, future updates can be synced in one click from the console.",
 } as const
 
 export const errorMessages: Record<string, string> = {
@@ -1540,6 +1565,11 @@ export const errorMessages: Record<string, string> = {
   MANAGED_ACCOUNT_NODE_FORBIDDEN: 'Selected managed account is not authorized on this machine.',
   MANAGED_ACCOUNT_SECRET_MISSING: 'Managed account is missing a saved API key.',
   SSRF_BLOCKED: 'Target URL was blocked by SSRF safety policy.',
+  NODE_INFLIGHT: 'Target machine has an active turn in flight. Wait for it to finish before updating.',
+  NODE_BUSY: 'Target machine is busy with a running operation or upgrade. Please retry shortly.',
+  NODE_SELF_UPDATE_UNSUPPORTED: 'This node does not support remote self-update. Update it manually once to enable one-click sync.',
+  DEPS_CHANGED_MANUAL_UPDATE: 'Package dependencies changed in this release. Run npm install and restart the node manually.',
+  SELF_UPDATE_DISABLED_IN_DEV: 'Remote self-update is disabled for development Git checkouts.',
 }
 
 export type Language = 'zh-CN' | 'en'

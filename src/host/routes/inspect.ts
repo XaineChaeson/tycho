@@ -1,10 +1,15 @@
-import type { FolderOpResult, JoinAdmissionSummary, JoinInfo } from '../../contracts/api.ts'
-import { ensure, required } from '../../contracts/errors.ts'
+import type { FolderOpResult, JoinAdmissionSummary, JoinInfo, NodeUpdateResult } from '../../contracts/api.ts'
+import { Fault, ensure, required, uid } from '../../contracts/errors.ts'
 import { TYCHO_VERSION, type InspectOp } from '../../contracts/protocol.ts'
 import * as skills from '../../modules/skills/index.ts'
 import type { SkillBundleItem } from '../../node/skills-sync.ts'
 import { faultWithDetail, type Store } from '../../store/store.ts'
+import { DEFAULT_APP_ROOT, getCachedCodeBuildId } from '../../util/build-id.ts'
 import type { AdmissionRecord } from '../auth.ts'
+import type { DriverUpdateManager } from '../driver-updates.ts'
+import type { Hub } from '../hub.ts'
+import { buildHostNodeBundle, formatManualNodeUpdateCommand } from '../node-bundle.ts'
+import type { NodeVersionMeta } from '../node-link.ts'
 import type { Route } from '../server.ts'
 
 export function buildMachineJoinInfo(
@@ -130,6 +135,117 @@ export async function signOutMachineDriver(
   }
   hub.changed()
   return result && typeof result === 'object' ? { ok: true, ...result } : { ok: true }
+}
+
+const updatingSelfNodes = new Set<string>()
+
+async function dispatchNodeSelfUpdate(hub: Hub, nodeId: string, arg: string, timeoutMs = 60_000): Promise<any> {
+  ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
+  const connection = hub.live.get(nodeId)
+  ensure(connection, '目标机器离线', 409, 'NODE_OFFLINE')
+  const id = uid()
+  const { promise, resolve, reject } = Promise.withResolvers<any>()
+  hub.probe.set(id, { node: nodeId, resolve, reject })
+  const timer = setTimeout(
+    () => reject(new Fault('机器未响应，自更新状态未知', 504, 'NODE_TIMEOUT')),
+    timeoutMs,
+  )
+  try {
+    connection.deliver({ type: 'inspect', op: 'self_update', arg, id })
+    return await promise
+  } finally {
+    clearTimeout(timer)
+    hub.probe.delete(id)
+  }
+}
+
+export async function updateMachineNode(
+  ctx: { hub: Hub; store: Store; driverUpdates: DriverUpdateManager; appRoot?: string },
+  body: Record<string, unknown>,
+): Promise<NodeUpdateResult> {
+  const { hub, store, driverUpdates } = ctx
+  const appRoot = ctx.appRoot ?? DEFAULT_APP_ROOT
+  const nodeId = required(body.node ?? body.id, '机器')
+  const machine = store.needMachine(nodeId)
+  const impact = store.getMachineRemoveImpact(nodeId, { online: hub.live.has(nodeId) })
+
+  ensure(impact.online, '目标机器离线，无法在线同步更新', 409, 'NODE_OFFLINE')
+  ensure(impact.inflight === 0, '该机器仍有在途对话任务，请等待完成后再更新', 409, 'NODE_INFLIGHT')
+  const hasActiveDriverUpdate = driverUpdates
+    .listJobs()
+    .some((job) => job.node === nodeId && (job.state === 'waiting_idle' || job.state === 'updating'))
+  ensure(
+    impact.runningOperations === 0 && !hasActiveDriverUpdate && !updatingSelfNodes.has(nodeId),
+    '该机器仍有正在运行的操作或工具升级，请稍后再试',
+    409,
+    'NODE_BUSY',
+  )
+
+  const hostCode = getCachedCodeBuildId(appRoot)
+  const nodeMeta = store.getMeta<NodeVersionMeta>('node-version', nodeId)
+  if (nodeMeta?.buildId && nodeMeta.buildId === hostCode.buildId) {
+    return {
+      ok: true,
+      node: nodeId,
+      alreadyCurrent: true,
+      appliedBuildId: hostCode.buildId,
+    }
+  }
+
+  if (!nodeMeta?.canSelfUpdate) {
+    const os = machine.platform || 'unknown'
+    throw faultWithDetail(
+      '该节点当前不支持一键在线自更新（旧版节点或开发仓库模式），请在目标机器手动更新一次',
+      409,
+      'NODE_SELF_UPDATE_UNSUPPORTED',
+      {
+        os,
+        platform: os,
+        manualCommand: formatManualNodeUpdateCommand(os),
+      },
+    )
+  }
+
+  const bundle = buildHostNodeBundle(appRoot)
+  if (bundle.buildId !== hostCode.buildId) {
+    hub.changed()
+  }
+  const arg = JSON.stringify({
+    expectedBuildId: bundle.buildId,
+    expectedBundleSha256: bundle.bundleSha256,
+  })
+
+  updatingSelfNodes.add(nodeId)
+  try {
+    const reply = await dispatchNodeSelfUpdate(hub, nodeId, arg, 60_000)
+    if (reply && typeof reply === 'object' && reply.ok === false) {
+      const status = typeof reply.status === 'number' ? reply.status : 500
+      const code = typeof reply.code === 'string' ? reply.code : 'SELF_UPDATE_FAILED'
+      const message = typeof reply.error === 'string' ? reply.error : '节点自更新失败'
+      const os = machine.platform || 'unknown'
+      const detail =
+        code === 'DEPS_CHANGED_MANUAL_UPDATE' || code === 'NODE_SELF_UPDATE_UNSUPPORTED'
+          ? {
+              ...(reply.detail && typeof reply.detail === 'object' ? reply.detail : {}),
+              os,
+              platform: os,
+              manualCommand: formatManualNodeUpdateCommand(os),
+            }
+          : reply.detail
+      throw detail !== undefined
+        ? faultWithDetail(message, status, code, detail)
+        : new Fault(message, status, code)
+    }
+    return {
+      ok: true,
+      node: nodeId,
+      ...(nodeMeta?.buildId ? { previousBuildId: nodeMeta.buildId } : {}),
+      appliedBuildId: bundle.buildId,
+      restarting: true,
+    }
+  } finally {
+    updatingSelfNodes.delete(nodeId)
+  }
 }
 
 export const route: Route = async ({ hub, login, store, body, method, url }) => {

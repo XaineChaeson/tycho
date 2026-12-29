@@ -20,6 +20,7 @@ import {
   wireAuthAad,
   type WireKeyPair,
 } from '../modules/identity/wire-crypto.ts'
+import type { NodeStore } from '../store/store.ts'
 
 export type NodeSession = {
   native?: Native
@@ -75,6 +76,44 @@ export function sameFolderPath(a: string | undefined, b: string): boolean {
   return Boolean(a && (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b))
 }
 
+export function detachNativeSession(session: NodeSession, recreateAbort: boolean): Promise<void> {
+  const handle = session.native
+  session.native = undefined
+  session.epoch++
+  session.dead = false
+  session.mcpRefreshNeeded = false
+  session.authRefreshNeeded = false
+  if (recreateAbort) {
+    session.abort = new AbortController()
+  } else {
+    session.unobserveAfterTurn = false
+    session.abort.abort()
+  }
+  return handle ? handle.close().catch(() => {}) : Promise.resolve()
+}
+
+export function getTopicBinding(store: NodeStore, topicId: string): { driver: string; cwd: string } | undefined {
+  const raw = store.getTopicThread(`${topicId}\0binding`)
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw) as { driver?: unknown; cwd?: unknown }
+    if (typeof parsed.driver === 'string' && typeof parsed.cwd === 'string') {
+      return { driver: parsed.driver, cwd: parsed.cwd }
+    }
+  } catch {
+    // ignore malformed binding metadata
+  }
+  return undefined
+}
+
+export function putTopicBinding(store: NodeStore, topicId: string, driver: string, cwd: string): void {
+  store.putTopicThread(`${topicId}\0binding`, JSON.stringify({ driver, cwd }))
+}
+
+export function clearTopicThread(store: NodeStore, topicId: string): void {
+  store.stmt('DELETE FROM topic_threads WHERE topic_id IN (?, ?)').run(topicId, `${topicId}\0binding`)
+}
+
 export class NodeWireAuthSession {
   private keyPair?: WireKeyPair
   private wireKey?: Buffer
@@ -121,7 +160,7 @@ export type ActiveLink = {
   readonly open: boolean
   readonly transport: 'ws' | 'http'
   send: (packet: ToHost) => void
-  close: () => void
+  close: () => void | Promise<void>
 }
 
 export type LinkConfig = {
@@ -139,6 +178,7 @@ export type NodeLinkHooks = {
 }
 
 const HTTP_LINK_WATCHDOG_MS = 45_000
+const HTTP_SEND_DRAIN_MS = 2_000
 const MAX_RECONNECT_MS = 10_000
 
 export function validateLinkBaseUrl(rawUrl: string): URL {
@@ -292,14 +332,26 @@ export class NodeLinkClient {
 
     let isOpen = false
     let closed = false
+    let closing = false
+    let closePromise: Promise<void> | undefined
     let sendChain = Promise.resolve()
     let watchdog: NodeJS.Timeout | undefined
 
+    const finalize = () => {
+      if (closed) return
+      closed = true
+      closing = true
+      isOpen = false
+      clearTimeout(watchdog)
+      abort.abort()
+      this.handleClosed(httpLink)
+    }
+
     const resetWatchdog = () => {
       clearTimeout(watchdog)
-      if (closed || this.hooks.isStopped()) return
+      if (closed || closing || this.hooks.isStopped()) return
       watchdog = setTimeout(() => {
-        httpLink.close()
+        finalize()
       }, HTTP_LINK_WATCHDOG_MS)
       watchdog.unref()
     }
@@ -307,13 +359,13 @@ export class NodeLinkClient {
     const httpLink: ActiveLink = {
       transport: 'http',
       get open() {
-        return isOpen && !closed
+        return isOpen && !closed && !closing
       },
       send: (packet: ToHost) => {
-        if (!isOpen || closed) return
+        if (!isOpen || closed || closing) return
         const payload = JSON.stringify(packet)
         sendChain = sendChain.then(async () => {
-          if (!isOpen || closed) return
+          if (closed) return
           try {
             const res = await fetch(sendUrl, {
               method: 'POST',
@@ -322,20 +374,38 @@ export class NodeLinkClient {
               signal: abort.signal,
             })
             if (res.status === 410 || res.status === 401 || res.status === 403 || !res.ok) {
-              httpLink.close()
+              finalize()
             }
           } catch {
-            httpLink.close()
+            finalize()
           }
         })
       },
       close: () => {
-        if (closed) return
-        closed = true
-        isOpen = false
+        if (closePromise) return closePromise
+        if (closed || !isOpen) {
+          finalize()
+          closePromise = Promise.resolve()
+          return closePromise
+        }
+        closing = true
         clearTimeout(watchdog)
-        abort.abort()
-        this.handleClosed(httpLink)
+        closePromise = (async () => {
+          let drainTimer: NodeJS.Timeout | undefined
+          try {
+            await Promise.race([
+              sendChain.catch(() => {}),
+              new Promise<void>((resolve) => {
+                drainTimer = setTimeout(resolve, HTTP_SEND_DRAIN_MS)
+                drainTimer.unref()
+              }),
+            ])
+          } finally {
+            clearTimeout(drainTimer)
+            finalize()
+          }
+        })()
+        return closePromise
       },
     }
 
@@ -353,7 +423,7 @@ export class NodeLinkClient {
         })
         const ct = res.headers.get('content-type') ?? ''
         if (!res.ok || !ct.includes('text/event-stream') || !res.body) {
-          httpLink.close()
+          finalize()
           return
         }
         isOpen = true
@@ -363,7 +433,7 @@ export class NodeLinkClient {
         const reader = res.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
-        while (!closed && !this.hooks.isStopped()) {
+        while (!closed && !closing && !this.hooks.isStopped()) {
           const { value, done } = await reader.read()
           if (done) break
           resetWatchdog()
@@ -379,9 +449,9 @@ export class NodeLinkClient {
           }
         }
       } catch {
-        // Handled by finally -> httpLink.close()
+        // Handled by finally -> finalize()
       } finally {
-        httpLink.close()
+        if (!closing) finalize()
       }
     })()
   }
@@ -442,9 +512,10 @@ export class NodeLinkClient {
     ws.on('close', () => this.handleClosed(wsLink))
   }
 
-  close(): void {
+  async close(): Promise<void> {
     clearTimeout(this.reconnect)
-    this.link?.close()
+    this.reconnect = undefined
+    await this.link?.close()
     this.ws?.close()
   }
 }

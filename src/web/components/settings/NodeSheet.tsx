@@ -1,43 +1,26 @@
 import {
-  AlertTriangle, ArrowUp, ChevronRight, FileText, Folder, FolderGit2, FolderOpen, FolderPlus,
+  AlertTriangle, ArrowUp, ChevronRight, Cpu, FileText, Folder, FolderGit2, FolderOpen, FolderPlus,
   Loader2, LogOut, Pencil, Plus, RefreshCw, Shield, ShieldAlert, ShieldCheck, ShieldOff, Terminal,
   Trash2,
 } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import type { Driver, Machine, Project } from '../../../contracts/api.ts'
-import { api } from '../../lib/api.ts'
+import type { Driver, Machine, NodeUpdateResult, Project } from '../../../contracts/api.ts'
+import { api, type ApiError } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
-  Button, Dialog, LoadingState, Lozenge, RadioCardGroup, SettingRow, SettingsGroup, Sheet,
-  StatusDot, Tooltip, cn, toast, type RadioCardOption,
+  Button, CodeSnippet, Dialog, LoadingState, Lozenge, RadioCardGroup, SettingRow, SettingsGroup,
+  Sheet, StatusDot, Tooltip, cn, toast, type RadioCardOption,
 } from '../ui/index.ts'
 import {
-  DriverAuthControl, Field, INPUT_CLS, SignInDialog, bytes, loginStateText, useConfirm,
+  Callout, DriverAuthControl, Field, INPUT_CLS, SignInDialog, bytes, loginStateText, useConfirm,
   type ConfirmSpec,
 } from './shared.tsx'
 
 export type NodeAccessMode = 'default_paired' | 'restricted' | 'none'
-export type PairedNodeUser = {
-  nodeId: string
-  user: string
-  platform: string
-  accessMode: NodeAccessMode
-  verifiedAt: number
-}
-export type NodeAccessRow = {
-  nodeId: string
-  currentUser?: string
-  currentPlatform?: string
-  paired: PairedNodeUser | null
-  matched?: boolean
-}
-type Directory = {
-  path: string
-  folders: string[]
-  files: { name: string; size: number }[]
-  parent?: string
-}
+export type PairedNodeUser = { nodeId: string; user: string; platform: string; accessMode: NodeAccessMode; verifiedAt: number }
+export type NodeAccessRow = { nodeId: string; currentUser?: string; currentPlatform?: string; paired: PairedNodeUser | null; matched?: boolean }
+type Directory = { path: string; folders: string[]; files: { name: string; size: number }[]; parent?: string }
 
 const basePlat = (p?: string) => (p || '').trim().toLowerCase().split(/\s+/)[0] || ''
 
@@ -149,79 +132,77 @@ export function NodeSheet({
   const [addingFolder, setAddingFolder] = useState(false)
   const [folderMutBusy, setFolderMutBusy] = useState(false)
   const [folderOpErr, setFolderOpErr] = useState<string | null>(null)
+  const [updatingNode, setUpdatingNode] = useState(false)
+  const [updateReceipt, setUpdateReceipt] = useState<string | null>(null)
+  const [updateErr, setUpdateErr] = useState<{ message: string; code?: string; manualCommand?: string } | null>(null)
 
   useEffect(() => {
-    setBrowsePath(null)
-    setDirData(null)
-    setDirErr(null)
-    setSheetErr(null)
-    setNewFolderPath('')
-    setFolderOpErr(null)
+    setBrowsePath(null); setDirData(null); setDirErr(null); setSheetErr(null)
+    setNewFolderPath(''); setFolderOpErr(null); setUpdateReceipt(null); setUpdateErr(null)
   }, [node?.id])
+
+  useEffect(() => { if (node && !node.buildOutdated) setUpdateErr(null) }, [node?.buildOutdated])
 
   const isWinNode = basePlat(node?.platform) === 'win32'
 
   const loadDir = async (n: Machine, path: string) => {
-    setBrowsePath(path)
-    setDirLoading(true)
-    setDirErr(null)
+    setBrowsePath(path); setDirLoading(true); setDirErr(null)
     try {
       setDirData(await api<Directory>(`/api/directories?${new URLSearchParams({ node: n.id, path })}`))
-    } catch (e) {
-      setDirErr((e as Error).message)
-    } finally {
-      setDirLoading(false)
-    }
+    } catch (e) { setDirErr((e as Error).message) } finally { setDirLoading(false) }
   }
 
   const saveAccess = async (mode: NodeAccessMode, msg: string) => {
     if (!node) return
-    setSaving(true)
-    setSheetErr(null)
+    setSaving(true); setSheetErr(null)
     try {
       await api('/api/operations/node-access', { node: node.id, accessMode: mode })
       toast({ title: msg, tone: 'success' })
       onUpdated()
-    } catch (e) {
-      setSheetErr((e as Error).message)
-    } finally {
-      setSaving(false)
-    }
+    } catch (e) { setSheetErr((e as Error).message) } finally { setSaving(false) }
   }
 
   const reprobe = async () => {
     if (!node) return
-    setProbing(true)
-    setSheetErr(null)
+    setProbing(true); setSheetErr(null)
     try {
       await api('/api/machines/reprobe', { node: node.id })
-      await sessionStore.refresh()
-      onUpdated()
+      await sessionStore.refresh(); onUpdated()
       toast({ title: tr('已刷新工具版本'), tone: 'success' })
+    } catch (e) { setSheetErr((e as Error).message) } finally { setProbing(false) }
+  }
+
+  const syncNodeBuild = async () => {
+    if (!node) return
+    setUpdatingNode(true); setUpdateErr(null); setUpdateReceipt(null)
+    try {
+      const res = await api<NodeUpdateResult>('/api/machines/update', { node: node.id })
+      const short = res.appliedBuildId.slice(0, 8)
+      const msg = res.alreadyCurrent
+        ? tr('节点已与主控版本一致（{0}）', short)
+        : tr('已应用主控版本 {0}，节点正在自动重启并重连…', short)
+      setUpdateReceipt(msg)
+      await sessionStore.refresh(); onUpdated()
+      toast({ title: msg, tone: 'success' })
     } catch (e) {
-      setSheetErr((e as Error).message)
-    } finally {
-      setProbing(false)
-    }
+      const err = e as ApiError
+      const detail = err.detail && typeof err.detail === 'object' ? (err.detail as { manualCommand?: unknown }) : undefined
+      const manualCommand =
+        typeof detail?.manualCommand === 'string' && detail.manualCommand.trim() ? detail.manualCommand : undefined
+      setUpdateErr({ message: err.message, code: err.code, manualCommand })
+    } finally { setUpdatingNode(false) }
   }
 
   const addWorkingFolder = async () => {
     if (!node) return
     const target = newFolderPath.trim()
     if (!target) return
-    setAddingFolder(true)
-    setFolderOpErr(null)
+    setAddingFolder(true); setFolderOpErr(null)
     try {
       await api('/api/machines/folders', { node: node.id, action: 'add', path: target })
-      setNewFolderPath('')
-      await sessionStore.refresh()
-      onUpdated()
+      setNewFolderPath(''); await sessionStore.refresh(); onUpdated()
       toast({ title: tr('已添加工作目录'), tone: 'success' })
-    } catch (e) {
-      setFolderOpErr((e as Error).message)
-    } finally {
-      setAddingFolder(false)
-    }
+    } catch (e) { setFolderOpErr((e as Error).message) } finally { setAddingFolder(false) }
   }
 
   const confirmRemoveFolder = (fp: string, refs: Project[]) => {
@@ -309,6 +290,24 @@ export function NodeSheet({
   const paired = access?.paired ?? null
   const matched = node ? accessMatched(node, access) : true
   const mode: NodeAccessMode = paired?.accessMode ?? 'default_paired'
+  const hostBuild = state.hostBuild
+  const plat = basePlat(node?.platform)
+  const manualLang = isWinNode ? 'powershell' : 'bash'
+  const manualTitle = isWinNode
+    ? 'Windows PowerShell'
+    : plat.includes('darwin') || plat.includes('mac')
+      ? 'macOS (launchctl)'
+      : 'Linux (systemd)'
+  const manualCmd =
+    updateErr?.manualCommand ||
+    node?.manualUpdateCommand ||
+    `tycho update --from <release-dir> --version ${hostBuild?.version || '3.0.0'} --force`
+  const showManualSnippet = Boolean(
+    node?.online &&
+      ((node.buildOutdated && !node.canSelfUpdate) ||
+        updateErr?.code === 'DEPS_CHANGED_MANUAL_UPDATE' ||
+        updateErr?.code === 'NODE_SELF_UPDATE_UNSUPPORTED'),
+  )
   const sep = dirData?.path.includes('\\') ? '\\' : '/'
   const joinPath = (base: string, name: string) => `${base.endsWith(sep) ? base : base + sep}${name}`
   const breadcrumbs = useMemo(() => splitBreadcrumbs(dirData?.path || browsePath || ''), [dirData?.path, browsePath])
@@ -361,6 +360,54 @@ export function NodeSheet({
       >
         {node && (
           <div className="flex flex-col gap-4">
+            <SettingsGroup
+              icon={<Cpu className="h-4 w-4" />}
+              title={tr('节点程序版本')}
+              badge={
+                !node.online ? <Lozenge tone="neutral">{tr('离线')}</Lozenge>
+                  : node.buildOutdated ? <Lozenge tone="warning">{tr('版本落后')}</Lozenge>
+                    : <Lozenge tone="success">{tr('已与主控同步')}</Lozenge>
+              }
+            >
+              <SettingRow
+                label={
+                  <code translate="no" className="font-code text-ui text-content tabular">
+                    {`${node.version || '—'} · ${node.buildId ? node.buildId.slice(0, 8) : tr('旧版')}`}
+                  </code>
+                }
+                description={hostBuild?.buildId ? `${tr('主控版本')}: ${hostBuild.version} · ${hostBuild.buildId.slice(0, 8)}` : undefined}
+              >
+                {node.online && node.buildOutdated && node.canSelfUpdate && (
+                  <Button size="sm" variant="primary" disabled={updatingNode} onClick={() => void syncNodeBuild()}>
+                    {updatingNode ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                    <span>{updatingNode ? tr('正在同步并重启…') : tr('同步至主控版本')}</span>
+                  </Button>
+                )}
+              </SettingRow>
+
+              {(updateReceipt || updateErr || showManualSnippet) && (
+                <div className="flex flex-col gap-3 px-4 py-3">
+                  {updateReceipt && <Callout tone="success"><span role="status" className="min-w-0 flex-1 text-caption">{updateReceipt}</span></Callout>}
+                  {updateErr && <Callout tone="danger"><span role="alert" className="min-w-0 flex-1 text-caption">{updateErr.message}</span></Callout>}
+                  {node.online && node.buildOutdated && !node.canSelfUpdate && (
+                    <Callout tone="warning">
+                      <span className="min-w-0 flex-1 text-caption">
+                        {tr('该节点尚未支持一键在线同步（旧版节点或开发仓库模式），本次手动更新后，后续更新即可直接在控制台一键同步')}
+                      </span>
+                    </Callout>
+                  )}
+                  {showManualSnippet && (
+                    <CodeSnippet
+                      key={`${node.id}-${manualLang}`}
+                      title={manualTitle}
+                      language={manualLang}
+                      code={manualCmd}
+                    />
+                  )}
+                </div>
+              )}
+            </SettingsGroup>
+
             <SettingsGroup
               icon={<ShieldCheck className="h-4 w-4" />}
               title={tr('跨机操作与用户指纹')}

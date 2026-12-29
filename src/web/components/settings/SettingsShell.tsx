@@ -6,6 +6,7 @@ import { Suspense, lazy, useMemo, useState, type ComponentType } from 'react'
 import { useLocale, type I18nKey } from '../../lib/i18n-react.ts'
 import { getReturnRoute, navigate, navigateSettings, type SettingsSection } from '../../lib/router.ts'
 import { Button, INPUT_CLS, Select, SkeletonCard, cn, type SelectOption } from '../ui/index.ts'
+import { UpdateAvailableBanner } from '../shell/UpdateAvailableBanner.tsx'
 import { AccountsPage } from './AccountsPage.tsx'
 import { GeneralPage } from './GeneralPage.tsx'
 import { NodesPage } from './NodesPage.tsx'
@@ -131,8 +132,10 @@ export function SettingsShell({ section }: { section: SettingsSection }) {
                       : <MaintenancePage tab={section === 'maintenance/receipts' ? 'receipts' : 'maintenance'} />
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-ground md:flex-row">
-      <div className="flex items-center gap-2 border-b border-border bg-rail px-3 py-2 md:hidden">
+    <div className="flex h-full min-h-0 w-full flex-col bg-ground">
+      <UpdateAvailableBanner />
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <div className="flex items-center gap-2 border-b border-border bg-rail px-3 py-2 md:hidden">
         <Button size="sm" variant="ghost" onClick={() => navigate(getReturnRoute())}>
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           <span>{tr('返回工作区')}</span>
@@ -243,6 +246,7 @@ export function SettingsShell({ section }: { section: SettingsSection }) {
           <Suspense fallback={<SkeletonCard rows={4} />}>{page}</Suspense>
         </div>
       </main>
+      </div>
     </div>
   )
 }

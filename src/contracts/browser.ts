@@ -329,7 +329,23 @@ export type AssetManifestEntry = {
 
 export type AssetManifest = {
   version: 1
+  buildId?: string
   files: Record<string, AssetManifestEntry>
+}
+
+export type HostBuildInfo = {
+  version: string
+  buildId: string
+  webBuildId?: string
+}
+
+export type NodeUpdateResult = {
+  ok: true
+  node: string
+  alreadyCurrent?: boolean
+  previousBuildId?: string
+  appliedBuildId: string
+  restarting?: boolean
 }
 
 export type ScheduleProjection = {

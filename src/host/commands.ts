@@ -14,7 +14,9 @@ import { ensure, options, required, uid } from '../contracts/errors.ts'
 import type { Command } from '../contracts/protocol.ts'
 import type { ProjectLoginScope } from '../modules/identity/groups.ts'
 import type { Store } from '../store/store.ts'
-import { applyManagedAccountSetting, resolveAdapterForDriver } from './node-link.ts'
+import { resolveHostBuildInfo } from '../util/build-id.ts'
+import { formatManualNodeUpdateCommand } from './node-bundle.ts'
+import { applyManagedAccountSetting, resolveAdapterForDriver, type NodeVersionMeta } from './node-link.ts'
 
 export const PERMISSION_SETTING_KEYS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy'])
 export const EPHEMERAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm'])
@@ -330,48 +332,45 @@ export function normalizePromptText(text: string): string {
   return text.replace(/\r\n/g, '\n').trim()
 }
 
-export function buildHubState(store: Store, live: ReadonlyMap<string, unknown>, seq: number): State {
+function readMetaMap<T>(store: Store, namespace: string, transform?: (raw: unknown) => T | undefined): Map<string, T> {
+  const rows = store
+    .stmt('SELECT key, value_json FROM meta_kv WHERE namespace = ?')
+    .all(namespace) as Array<{ key: string; value_json: string }>
+  const out = new Map<string, T>()
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(String(row.value_json))
+      const val = transform ? transform(parsed) : (parsed as T)
+      if (val !== undefined) out.set(String(row.key), val)
+    } catch {
+      // ignore malformed metadata
+    }
+  }
+  return out
+}
+
+export function buildHubState(
+  store: Store,
+  live: ReadonlyMap<string, unknown>,
+  seq: number,
+  opts?: { appRoot?: string; assetsDir?: string },
+): State {
+  const hostBuild = resolveHostBuildInfo(opts?.appRoot, opts?.assetsDir)
   const pinnedRows = store
     .stmt("SELECT key FROM meta_kv WHERE namespace = 'project-pinned' AND value_json = 'true'")
     .all() as Array<{ key: string }>
   const pinnedIds = new Set(pinnedRows.map((row) => String(row.key)))
-  const controlRows = store
-    .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'driver-controls'")
-    .all() as Array<{ key: string; value_json: string }>
-  const cachedControls = new Map<string, Control[]>()
-  for (const row of controlRows) {
-    try {
-      const parsed = JSON.parse(String(row.value_json)) as Control[]
-      if (Array.isArray(parsed) && parsed.length) cachedControls.set(String(row.key), parsed)
-    } catch {
-      // ignore malformed cache
-    }
-  }
-  const commandRows = store
-    .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'driver-commands'")
-    .all() as Array<{ key: string; value_json: string }>
-  const cachedCommands = new Map<string, NativeCommand[]>()
-  for (const row of commandRows) {
-    try {
-      const parsed = sanitizeNativeCommands(JSON.parse(String(row.value_json)))
-      if (parsed.length) cachedCommands.set(String(row.key), parsed)
-    } catch {
-      // ignore malformed cache
-    }
-  }
-  const scopeRows = store
-    .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'project-logins'")
-    .all() as Array<{ key: string; value_json: string }>
-  const scopeManaged = new Map<string, string>()
-  for (const row of scopeRows) {
-    try {
-      const parsed = JSON.parse(String(row.value_json)) as ProjectLoginScope
-      if (parsed?.managedAccountId) scopeManaged.set(String(row.key), parsed.managedAccountId)
-    } catch {
-      // ignore malformed scope
-    }
-  }
+  const cachedControls = readMetaMap<Control[]>(store, 'driver-controls', (raw) =>
+    Array.isArray(raw) && raw.length ? (raw as Control[]) : undefined,
+  )
+  const cachedCommands = readMetaMap<NativeCommand[]>(store, 'driver-commands', (raw) => {
+    const clean = sanitizeNativeCommands(raw)
+    return clean.length ? clean : undefined
+  })
+  const scopeManaged = readMetaMap<string>(store, 'project-logins', (raw) => (raw as ProjectLoginScope)?.managedAccountId)
+  const nodeVersions = readMetaMap<NodeVersionMeta>(store, 'node-version')
   return {
+    hostBuild,
     projects: store.listProjects().map((project) => {
       const managedAccountId = project.managedAccountId ?? scopeManaged.get(project.id)
       return {
@@ -390,24 +389,40 @@ export function buildHubState(store: Store, live: ReadonlyMap<string, unknown>, 
         ? { ...topic, settings: sanitizeTopicSettings(s, { preserveExistingTurbo: keepTurbo }) }
         : topic
     }),
-    nodes: store.listMachines().map((machine) => ({
-      ...machine,
-      online: live.has(machine.id),
-      drivers: machine.drivers.map((driver) => {
-        const cached = cachedControls.get(`${machine.id}:${driver.id}`)
-        const merged = mergeDriverControlCatalogs(driver.controls, cached)
-        const defaultFolder = machine.folders[0]
-        const cachedCmds =
-          cachedCommands.get(driverCommandKey(machine.id, driver.id)) ??
-          (defaultFolder ? cachedCommands.get(driverCommandKey(machine.id, driver.id, defaultFolder)) : undefined)
-        const mergedCmds = mergeDriverCommands(cachedCmds, driver.commands)
-        return {
-          ...driver,
-          ...(merged !== undefined ? { controls: merged } : {}),
-          ...(mergedCmds.length || driver.commands !== undefined ? { commands: mergedCmds } : {}),
-        }
-      }),
-    })),
+    nodes: store.listMachines().map((machine) => {
+      const online = live.has(machine.id)
+      const meta = nodeVersions.get(machine.id)
+      const buildId = meta?.buildId
+      const buildOutdated = online && buildId !== hostBuild.buildId
+      const canSelfUpdate = Boolean(meta?.canSelfUpdate)
+      return {
+        ...machine,
+        online,
+        ...(meta?.version !== undefined ? { version: meta.version } : {}),
+        ...(meta?.protocolVersion !== undefined ? { protocolVersion: meta.protocolVersion } : {}),
+        ...(meta?.versionMismatch !== undefined ? { versionMismatch: meta.versionMismatch } : {}),
+        ...(buildId ? { buildId } : {}),
+        buildOutdated,
+        canSelfUpdate,
+        ...(buildOutdated && !canSelfUpdate
+          ? { manualUpdateCommand: formatManualNodeUpdateCommand(machine.platform, hostBuild.version) }
+          : {}),
+        drivers: machine.drivers.map((driver) => {
+          const cached = cachedControls.get(`${machine.id}:${driver.id}`)
+          const merged = mergeDriverControlCatalogs(driver.controls, cached)
+          const defaultFolder = machine.folders[0]
+          const cachedCmds =
+            cachedCommands.get(driverCommandKey(machine.id, driver.id)) ??
+            (defaultFolder ? cachedCommands.get(driverCommandKey(machine.id, driver.id, defaultFolder)) : undefined)
+          const mergedCmds = mergeDriverCommands(cachedCmds, driver.commands)
+          return {
+            ...driver,
+            ...(merged !== undefined ? { controls: merged } : {}),
+            ...(mergedCmds.length || driver.commands !== undefined ? { commands: mergedCmds } : {}),
+          }
+        }),
+      }
+    }),
     seq,
   }
 }

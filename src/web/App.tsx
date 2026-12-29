@@ -14,6 +14,7 @@ import { CompanionPane, type CompanionTab } from './components/shell/CompanionPa
 import { LoginGate } from './components/shell/LoginGate.tsx'
 import { Sidebar } from './components/shell/Sidebar.tsx'
 import { Topbar } from './components/shell/Topbar.tsx'
+import { UpdateAvailableBanner } from './components/shell/UpdateAvailableBanner.tsx'
 import { Button, Dialog, EmptyState, INPUT_CLS, LoadingState, ToastProvider, toast } from './components/ui/index.ts'
 
 const SettingsShell = lazy(() => import('./components/settings/SettingsShell.tsx').then((m) => ({ default: m.SettingsShell })))
@@ -114,6 +115,7 @@ function WorkspaceApp() {
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar route={route} project={activeProject} topic={activeTopic} sidebarCollapsed={sidebarCollapsed} companionOpen={companionOpen}
           onToggleMobileSidebar={() => setMobileSidebar(true)} onToggleDesktopSidebar={() => setSidebarCollapsed((v) => !v)} onToggleCompanion={toggleCompanion} />
+        <UpdateAvailableBanner />
         {session.desktopRevoked && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-status-danger-stroke bg-status-danger-bg px-4 py-2 text-caption text-status-danger-fg">
             <span>{tr('本机桌面身份已被吊销，请重置后重新绑定。')}</span>

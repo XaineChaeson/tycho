@@ -22,6 +22,7 @@ import {
 } from '../modules/identity/managed.ts'
 import { deriveWireKey, encryptWireAuth, generateWireKeyPair, wireAuthAad } from '../modules/identity/wire-crypto.ts'
 import type { Store } from '../store/store.ts'
+import { DEFAULT_APP_ROOT, getCachedCodeBuildId } from '../util/build-id.ts'
 import type { AuthManager } from './auth.ts'
 import type { Connection, Hub } from './hub.ts'
 import { ensureTopicGrant } from './scope.ts'
@@ -145,9 +146,13 @@ export function encryptPacketAuth(
 
 export type NodeVersionMeta = {
   version?: string
+  buildId?: string
+  hostBuildId?: string
   protocolVersion: number
   hostVersion: string
   versionMismatch: boolean
+  buildMismatch: boolean
+  canSelfUpdate: boolean
   updatedAt: number
 }
 
@@ -198,11 +203,13 @@ export class NodeLinkServer {
   private readonly auth: AuthManager
   private readonly store: Store
   private readonly hub: Hub
+  private readonly appRoot: string
 
-  constructor(auth: AuthManager, store: Store, hub: Hub) {
+  constructor(auth: AuthManager, store: Store, hub: Hub, opts?: { appRoot?: string }) {
     this.auth = auth
     this.store = store
     this.hub = hub
+    this.appRoot = opts?.appRoot ?? DEFAULT_APP_ROOT
   }
 
   evictGrants(topicIds: Iterable<string>): void {
@@ -294,11 +301,19 @@ export class NodeLinkServer {
           const nodeVersion = msg.version ?? msg.machine.version
           const nodeProto = typeof msg.protocolVersion === 'number' ? msg.protocolVersion : 1
           const versionMismatch = computeVersionMismatch(nodeVersion, nodeProto)
+          const hostBuildId = getCachedCodeBuildId(this.appRoot).buildId
+          const nodeBuildId = typeof msg.buildId === 'string' && msg.buildId.trim() ? msg.buildId.trim() : undefined
+          const buildMismatch = !nodeBuildId || nodeBuildId !== hostBuildId
+          const canSelfUpdate = Boolean(nodeBuildId && msg.canSelfUpdate === true)
           this.store.putMeta<NodeVersionMeta>('node-version', nodeId, {
             version: nodeVersion,
+            ...(nodeBuildId ? { buildId: nodeBuildId } : {}),
+            hostBuildId,
             protocolVersion: nodeProto,
             hostVersion: TYCHO_VERSION,
             versionMismatch,
+            buildMismatch,
+            canSelfUpdate,
             updatedAt: Date.now(),
           })
           let hostPubKey: string | undefined
@@ -316,6 +331,8 @@ export class NodeLinkServer {
             version: TYCHO_VERSION,
             protocolVersion: TYCHO_PROTOCOL_VERSION,
             versionMismatch,
+            buildId: hostBuildId,
+            buildMismatch,
             ...(hostPubKey ? { pubKey: hostPubKey } : {}),
           })
           ready = true

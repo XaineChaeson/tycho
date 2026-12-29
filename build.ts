@@ -1,6 +1,7 @@
 import { compile, optimize } from '@tailwindcss/node'
 import { Scanner } from '@tailwindcss/oxide'
 import { build, type BuildResult } from 'esbuild'
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { icon } from './src/cli/icon.ts'
@@ -116,7 +117,32 @@ export async function buildWeb(dir: string = DEFAULT_OUT_DIR): Promise<AssetMani
   addMetafile(files, dir, appBuild)
   addMetafile(files, dir, swBuild)
   addEntry(files, 'app.css', false)
-  for (const name of ['index.html', 'favicon.svg', 'manifest.webmanifest']) {
+
+  const hashTargets = new Set<string>(['app.js', 'app.css'])
+  for (const entry of Object.values(files)) {
+    if (entry.path.startsWith('assets/')) hashTargets.add(entry.path)
+  }
+  const orderedHashTargets = [...hashTargets].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const webHash = createHash('sha256')
+  for (const rel of orderedHashTargets) {
+    const bytes = await readFile(join(dir, ...rel.split('/')))
+    webHash.update(rel)
+    webHash.update('\0')
+    webHash.update(bytes)
+    webHash.update('\n')
+  }
+  const webBuildId = webHash.digest('hex').slice(0, 16)
+
+  const rawIndex = await readFile(join(WEB_DIR, 'index.html'), 'utf8')
+  const cleanedIndex = rawIndex.replace(/\s*<meta\s+name="tycho-build"[^>]*>\s*/gi, '\n')
+  const metaTag = `<meta name="tycho-build" content="${webBuildId}" />`
+  const builtIndex = cleanedIndex.includes('</head>')
+    ? cleanedIndex.replace('</head>', `  ${metaTag}\n</head>`)
+    : `${metaTag}\n${cleanedIndex}`
+  await writeAtomic(join(dir, 'index.html'), builtIndex)
+  addEntry(files, 'index.html', false)
+
+  for (const name of ['favicon.svg', 'manifest.webmanifest']) {
     await copyFile(join(WEB_DIR, name), join(dir, name))
     addEntry(files, name, false)
   }
@@ -129,6 +155,7 @@ export async function buildWeb(dir: string = DEFAULT_OUT_DIR): Promise<AssetMani
 
   const manifest: AssetManifest = {
     version: 1,
+    buildId: webBuildId,
     files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))),
   }
   await writeAtomic(join(dir, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`)

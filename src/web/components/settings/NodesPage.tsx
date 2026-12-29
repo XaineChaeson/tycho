@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ChevronRight, Cpu, Laptop, Monitor, Plus, RefreshCw, ShieldCheck, Terminal, Trash2,
+  AlertTriangle, ChevronRight, Cpu, Laptop, Loader2, Monitor, Plus, RefreshCw, ShieldCheck,
+  Terminal, Trash2,
 } from 'lucide-react'
 import { Suspense, lazy, useMemo, useState } from 'react'
+import type { Machine, NodeUpdateResult } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateSettings } from '../../lib/router.ts'
@@ -15,7 +17,7 @@ import { JoinNodeSheet } from './JoinNodeSheet.tsx'
 import {
   NodeSheet, accessMatched, buildRemoveOfflineNodeConfirm, type NodeAccessRow,
 } from './NodeSheet.tsx'
-import { SimpleTable, useConfirm } from './shared.tsx'
+import { Callout, SimpleTable, useConfirm } from './shared.tsx'
 
 const DriverUpdatesTab = lazy(() =>
   import('./DriverUpdatesTab.tsx').then((m) => ({ default: m.DriverUpdatesTab })),
@@ -40,6 +42,8 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [joinOpen, setJoinOpen] = useState(false)
   const [probing, setProbing] = useState(false)
+  const [updatingAll, setUpdatingAll] = useState(false)
+  const [updatingIds, setUpdatingIds] = useState<Set<string>>(() => new Set())
 
   const accessQ = useQuery({
     queryKey: ['node-access'],
@@ -53,6 +57,15 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
   )
   const selectedNode = selectedId ? state.nodes.find((n) => n.id === selectedId) ?? null : null
 
+  const outdatedNodes = useMemo(
+    () => state.nodes.filter((n) => n.online && n.buildOutdated),
+    [state.nodes],
+  )
+  const updatableNodes = useMemo(
+    () => outdatedNodes.filter((n) => n.canSelfUpdate === true),
+    [outdatedNodes],
+  )
+
   const stats = useMemo(() => {
     const online = state.nodes.filter((n) => n.online).length
     const drivers = state.nodes.reduce((sum, n) => sum + n.drivers.length, 0)
@@ -60,7 +73,7 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
     let fpChanged = 0
     let verWarn = 0
     for (const n of state.nodes) {
-      if (n.versionMismatch) verWarn++
+      if (n.versionMismatch || (n.online && n.buildOutdated)) verWarn++
       const row = accessMap.get(n.id)
       if (row?.paired) {
         if (accessMatched(n, row)) verified++
@@ -69,6 +82,60 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
     }
     return { online, drivers, verified, fpChanged, verWarn }
   }, [state.nodes, accessMap])
+
+  const syncNode = async (node: Machine) => {
+    setUpdatingIds((prev) => new Set(prev).add(node.id))
+    try {
+      const res = await api<NodeUpdateResult>('/api/machines/update', { node: node.id })
+      await sessionStore.refresh()
+      toast({
+        title: res.alreadyCurrent
+          ? tr('「{0}」已与主控版本一致', node.name)
+          : tr('已向「{0}」下发同步更新，节点正在重启…', node.name),
+        tone: 'success',
+      })
+    } catch (e) {
+      toast(e as Error)
+    } finally {
+      setUpdatingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(node.id)
+        return next
+      })
+    }
+  }
+
+  const syncAllUpdatable = async () => {
+    if (!updatableNodes.length) return
+    setUpdatingAll(true)
+    const failed: string[] = []
+    let synced = 0
+    try {
+      for (const n of updatableNodes) {
+        setUpdatingIds((prev) => new Set(prev).add(n.id))
+        try {
+          await api<NodeUpdateResult>('/api/machines/update', { node: n.id })
+          synced++
+        } catch (e) {
+          failed.push(`${n.name} (${(e as Error).message})`)
+        } finally {
+          setUpdatingIds((prev) => {
+            const next = new Set(prev)
+            next.delete(n.id)
+            return next
+          })
+        }
+      }
+      await sessionStore.refresh()
+      toast(
+        failed.length
+          ? { title: tr('节点同步部分失败（成功 {0} 台）：{1}', synced, failed.join('; ')), tone: 'warning' }
+          : { title: tr('已向 {0} 台机器下发同步更新，节点正在重启…', synced), tone: 'success' },
+      )
+    } finally {
+      setUpdatingAll(false)
+    }
+  }
 
   const reprobeAll = async () => {
     const online = state.nodes.filter((n) => n.online)
@@ -175,6 +242,38 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
             <ErrorState message={(accessQ.error as Error).message} onRetry={() => void accessQ.refetch()} />
           )}
 
+          {outdatedNodes.length > 0 && (
+            <Callout tone="warning">
+              <div className="flex min-w-0 flex-1 items-center gap-2 text-caption font-medium">
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">
+                  {state.hostBuild?.buildId
+                    ? tr(
+                        '{0} 台在线机器的节点程序落后于主控版本（主控 {1}）',
+                        outdatedNodes.length,
+                        state.hostBuild.buildId.slice(0, 8),
+                      )
+                    : tr('{0} 台在线机器的节点程序落后于主控版本', outdatedNodes.length)}
+                </span>
+              </div>
+              {updatableNodes.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={updatingAll || updatingIds.size > 0}
+                  onClick={() => void syncAllUpdatable()}
+                >
+                  {updatingAll ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{updatingAll ? tr('正在同步节点…') : tr('一键同步可更新节点')}</span>
+                </Button>
+              )}
+            </Callout>
+          )}
+
           {state.nodes.length === 0 ? (
             <EmptyState
               icon={<Cpu className="h-5 w-5" />}
@@ -238,6 +337,16 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                       {n.versionMismatch && (
                         <Lozenge tone="warning">{tr('版本不一致 · {0}', n.version || '?')}</Lozenge>
                       )}
+                      {n.online && n.buildOutdated ? (
+                        <Lozenge tone="warning">{tr('版本落后')}</Lozenge>
+                      ) : n.online && !n.buildOutdated && n.buildId ? (
+                        <Lozenge tone="success">
+                          <span>{tr('已同步')}</span>
+                          <code translate="no" className="font-code text-micro opacity-80">
+                            {n.buildId.slice(0, 8)}
+                          </code>
+                        </Lozenge>
+                      ) : null}
                     </span>,
                     <div className="flex flex-wrap items-center gap-1">
                       {shownDrivers.length === 0 ? (
@@ -277,6 +386,24 @@ export function NodesPage({ tab }: { tab: 'nodes' | 'updates' }) {
                         <Lozenge tone="warning">{tr('指纹已变化')}</Lozenge>
                       )}
                       <div className="flex items-center gap-1">
+                        {n.online && n.buildOutdated && n.canSelfUpdate && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={updatingAll || updatingIds.has(n.id)}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void syncNode(n)
+                            }}
+                          >
+                            {updatingIds.has(n.id) ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{tr('同步更新')}</span>
+                          </Button>
+                        )}
                         {!n.online && (
                           <Button
                             size="icon"
