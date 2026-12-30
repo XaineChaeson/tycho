@@ -81,7 +81,10 @@ export function SkillSourcesSheet({
         onOpenChange(next)
       }}
       title={trLabel(undefined, '管理仓库源')}
-      description={tr('仅在登记和手动更新时从 Git 读取。内容有变化时，请重新选择可用机器。')}
+      description={trLabel(
+        'Fetched from Git on registration and manual refresh; when upstream updates, preview the diff and adopt & sync to authorized machines in one click',
+        '仅在登记和手动更新时从 Git 读取。上游有更新时，可预览差异后一键采纳并同步到已授权机器。',
+      )}
       widthClass="sm:w-[min(640px,94vw)]"
     >
       <div className="flex flex-col gap-4">

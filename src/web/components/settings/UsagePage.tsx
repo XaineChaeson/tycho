@@ -6,6 +6,7 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { dedupeQuotaEntries, extractQuotaMeters } from '../../lib/quota.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectLabel, formatProjectNameById } from '../../lib/ui-helpers.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
 import {
   Button, EmptyState, ErrorState, FilterBar, KpiStrip, Lozenge, MeterBar, PageHeader,
@@ -52,12 +53,14 @@ export function UsagePage() {
   })
 
   const usageQ = useQuery({
-    queryKey: ['usage', days, proj, range.tz],
+    queryKey: ['usage', days, proj, node, drv, range.tz],
     queryFn: () => {
       const q = new URLSearchParams({ tz: range.tz })
       if (range.from) q.set('from', String(range.from))
       if (range.to) q.set('to', String(range.to))
       if (proj) q.set('project', proj)
+      if (node) q.set('node', node)
+      if (drv) q.set('driver', drv)
       return api<UsageReply>(`/api/usage?${q}`)
     },
   })
@@ -78,15 +81,24 @@ export function UsagePage() {
     [usageQ.data?.byRoute, node, drv],
   )
 
-  const allDrivers = useMemo(
-    () => [...new Set(state.nodes.flatMap((n) => n.drivers.map((d) => d.id)))],
-    [state.nodes],
-  )
+  const allDrivers = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const n of state.nodes) {
+      for (const d of n.drivers) {
+        if (!map.has(d.id) || (map.get(d.id) === d.id && d.label)) {
+          map.set(d.id, d.label || d.id)
+        }
+      }
+    }
+    return [...map.entries()].map(([id, label]) => ({ value: id, label }))
+  }, [state.nodes])
 
   const projectOptions = useMemo<SelectOption[]>(
     () => [
       { value: '', label: tr('全部项目') },
-      ...state.projects.filter((p) => !p.archived).map((p) => ({ value: p.id, label: p.name })),
+      ...state.projects
+        .filter((p) => !p.archived)
+        .map((p) => ({ value: p.id, label: formatProjectLabel(p, state.projects) })),
     ],
     [state.projects, tr],
   )
@@ -104,10 +116,7 @@ export function UsagePage() {
   )
 
   const driverOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: '', label: tr('全部工具') },
-      ...allDrivers.map((d) => ({ value: d, label: d })),
-    ],
+    () => [{ value: '', label: tr('全部工具') }, ...allDrivers],
     [allDrivers, tr],
   )
 
@@ -120,11 +129,11 @@ export function UsagePage() {
       {
         id: 'project',
         header: tr('项目'),
-        accessorFn: (r) => state.projects.find((p) => p.id === r.project)?.name || tr('已归档项目'),
+        accessorFn: (r) => formatProjectNameById(r.project, state.projects, tr('已归档项目')),
         cell: ({ getValue }) => {
           const name = String(getValue())
           return (
-            <span title={name} className="block max-w-[190px] truncate font-medium text-content">
+            <span title={name} className="block max-w-[220px] truncate font-medium text-content">
               {name}
             </span>
           )
@@ -155,7 +164,9 @@ export function UsagePage() {
         id: 'driver',
         header: tr('工具'),
         accessorFn: (r) =>
-          state.nodes.find((n) => n.id === r.node)?.drivers.find((d) => d.id === r.driver)?.label || r.driver,
+          state.nodes.find((n) => n.id === r.node)?.drivers.find((d) => d.id === r.driver)?.label
+          || allDrivers.find((d) => d.value === r.driver)?.label
+          || r.driver,
         cell: ({ getValue }) => <Lozenge tone="neutral">{String(getValue())}</Lozenge>,
       },
       {
@@ -214,7 +225,7 @@ export function UsagePage() {
         ),
       },
     ],
-    [tr, state.projects, state.nodes, fmtNum],
+    [tr, state.projects, state.nodes, allDrivers, fmtNum],
   )
 
   const refreshQuota = async () => {

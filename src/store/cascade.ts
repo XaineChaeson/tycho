@@ -66,7 +66,7 @@ export type MachineRemoveCascadeResult = {
 }
 
 const NODE_META_KEY_NAMESPACES = [
-  'paired-node-auth', 'paired-node-user', 'node-version',
+  'paired-node-auth', 'paired-node-user', 'node-version', 'skill-sync-state',
   'quota-snapshot', 'machine-meta', 'identity-login-policy', 'legacyMachine',
 ] as const
 
@@ -85,19 +85,17 @@ const PROJECT_META_NAMESPACES = [
   'project-pinned', 'project-meta', 'lead-meta', 'project-logins', 'projectNativeMachines',
   'projectIdentity', 'router-model', 'legacy-entry-grant', 'legacy-node-grant', 'im-dnd',
   'im-digest', 'im-external-queue', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
-  'schedule-cursor', 'proposal-meta', 'action-card', 'review-queue', 'mail-meta', 'transfer-meta',
-  'checkpoint', 'handoff-copy', 'legacy-usage', 'legacy-front-desk', 'legacy-unassigned-message',
-  'legacy-run', 'legacy-approval', 'taskSource', 'nativeWorkspace', 'nativeWork',
-  'topic-permission', 'topic-permission-report', 'priorThread', 'inbound-state',
+  'schedule-cursor', 'proposal-meta', 'action-card', 'review-queue', 'mail-meta', 'mail-wake',
+  'mail-wake-rate', 'transfer-meta', 'checkpoint', 'handoff-copy', 'legacy-usage', 'legacy-front-desk',
+  'legacy-unassigned-message', 'legacy-run', 'legacy-approval', 'taskSource', 'nativeWorkspace', 'nativeWork',
+  'topic-permission', 'topic-permission-report', 'priorThread', 'inbound-state', 'topic-create', 'topic-wiki-resident',
 ] as const
 
 const TOPIC_META_KEY_NAMESPACES = [
-  'priorThread',
-  'checkpoint',
-  'nativeWorkspace',
-  'nativeWork',
-  'topic-permission',
-  'topic-permission-report',
+  'priorThread', 'checkpoint', 'nativeWorkspace', 'nativeWork',
+  'topic-permission', 'topic-permission-report',
+  'mail-wake',
+  'topic-wiki-resident',
 ] as const
 
 const TOPIC_META_SCOPE_NAMESPACES = ['legacy-turn', 'dead-letter'] as const
@@ -374,6 +372,14 @@ function scrubTopicScopedMeta(
         (val?.copyTopicId && topicSet.has(val.copyTopicId))
       ) {
         store.removeMeta('handoff-copy', key)
+      }
+    }
+    const createRows = store
+      .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'topic-create'")
+      .all() as Array<{ key: string; value_json: string }>
+    for (const row of createRows) {
+      if (topicSet.has(parseJsonSafe<{ topicId?: string }>(row.value_json)?.topicId ?? '')) {
+        store.removeMeta('topic-create', String(row.key))
       }
     }
   }

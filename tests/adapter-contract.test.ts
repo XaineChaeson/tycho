@@ -189,13 +189,15 @@ test('Node LRU idle session pool evicts oldest idle session, spares busy/pending
   await until(() => closed.includes(busyTag))
   assert.equal(r.node.sessions.has(tBusy.id), false)
 
-  // MCP grant change on idle t3 recycles handle cleanly so next send gets new MCP grant
+  // Built-in chat MCP grant is auto-mounted on non-archived projects; rotating/revoking it on idle t3 recycles handle cleanly
+  const firstGrant = openedMcpGrants.at(-1)
+  assert.ok(firstGrant, 'expected built-in chat session to auto-mount MCP grant without project.mcp')
   const beforeOpens = openedMcpGrants.length
-  await r.api('project', { id: t3.project, mcp: true })
-  await r.send(t3, 'with-mcp')
+  r.host.store.deleteScopesByProject(t3.project)
+  await r.send(t3, 'with-rotated-mcp')
   await r.done(t3, 2)
   assert.equal(openedMcpGrants.length, beforeOpens + 1)
-  assert.ok(openedMcpGrants.at(-1), 'expected refreshed session to receive MCP grant')
+  assert.ok(openedMcpGrants.at(-1) && openedMcpGrants.at(-1) !== firstGrant, 'expected refreshed session to receive rotated MCP grant')
 })
 
 test('Host/Node inspector routes: list_threads, preview_thread, reprobe_drivers, topic/prior, and sign-in/cancel in tmpdir', async (t) => {

@@ -2,12 +2,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { once } from 'node:events'
 import { lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import type { Entry, State } from '../contracts/api.ts'
+import type { State } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import type { NativeEvent } from '../contracts/native.ts'
 import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { handleManagedAccountsRoute } from '../modules/identity/managed.ts'
 import { encryptLegacyAccountSecrets } from '../modules/identity/secrets.ts'
+import { redeemImLoginToken } from '../modules/im/core.ts'
 import { Store, type StoredFile } from '../store/store.ts'
 import { DEFAULT_APP_ROOT, resolveHostBuildInfo } from '../util/build-id.ts'
 import { inside } from '../util/path.ts'
@@ -23,6 +23,7 @@ import { AuthManager } from './auth.ts'
 import { buildHubState } from './commands.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
 import { DriverUpdateManager } from './driver-updates.ts'
+import { readPagedEntries, readTurnAlignedEntries, type TurnAlignedEntriesResult } from './entries.ts'
 import { hasAuthoritativeCatalog, Hub, overlayDriverControls } from './hub.ts'
 import { serveHostNodeBundle } from './node-bundle.ts'
 import { NodeLinkServer } from './node-link.ts'
@@ -85,32 +86,7 @@ export function json(res: ServerResponse, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
-export function readPagedEntries(store: Store, topicId: string, after: number, before?: number, limit?: number): Entry[] {
-  const safeAfter = Number.isSafeInteger(after) && after > 0 ? after : 0
-  const conditions = ['topic_id = ?', 'data_json IS NOT NULL', 'seq > ?']
-  const params: Array<string | number> = [topicId, safeAfter]
-  if (before !== undefined) {
-    conditions.push('seq < ?')
-    params.push(before)
-  }
-  // Forward catch-up when `after` is supplied so reconnects over >2,000 events never skip middle events.
-  const forward = safeAfter > 0
-  const sql = `SELECT seq, topic_id, time, data_json FROM events WHERE ${conditions.join(' AND ')} ORDER BY seq ${forward ? 'ASC' : 'DESC'} LIMIT ?`
-  params.push(limit ?? 200)
-  const rows = store.stmt(sql).all(...params) as Array<{
-    seq: number
-    topic_id: string
-    time: number
-    data_json: string
-  }>
-  const ordered = forward ? rows : rows.reverse()
-  return ordered.map((row) => ({
-    ...(JSON.parse(row.data_json) as NativeEvent),
-    seq: Number(row.seq),
-    time: Number(row.time),
-    topic: String(row.topic_id),
-  }))
-}
+export { readPagedEntries, readTurnAlignedEntries, type TurnAlignedEntriesResult }
 
 export class Host {
   config: Config
@@ -317,15 +293,22 @@ export class Host {
         })
       }
 
-      // One-time login link redirect (GET /login?token=...) for `tycho open` / WeCom `登录`
+      // One-time login link redirect (GET /login?token=... or ?im_token=...) for `tycho open` / WeCom / Weixin `登录`
       if (method === 'GET' && path === '/login') {
         const ip = this.auth.clientIp(req)
         this.auth.checkRateLimit(`login:${ip}`)
         try {
-          const redeemed = this.auth.redeemLoginToken(store, url.searchParams.get('token'))
+          const imToken = url.searchParams.get('im_token')
+          let remember = false
+          if (imToken) {
+            redeemImLoginToken(store, imToken)
+          } else {
+            const redeemed = this.auth.redeemLoginToken(store, url.searchParams.get('token'))
+            remember = redeemed.remember
+          }
           this.auth.clearFailures(`login:${ip}`)
           const session = this.auth.createSession(store, req.headers['user-agent'], {
-            remember: redeemed.remember,
+            remember,
             req,
             ip,
           })
@@ -617,6 +600,16 @@ export class Host {
         const topicId = param('topic')
         const beforeRaw = url.searchParams.get('before')
         const limitRaw = url.searchParams.get('limit')
+        const turnsRaw = url.searchParams.get('turns')
+        const envelopeRaw = url.searchParams.get('envelope')
+        const wantEnvelope = envelopeRaw === '1' || envelopeRaw === 'true'
+        if (turnsRaw !== null || wantEnvelope) {
+          const before = beforeRaw !== null ? Number(beforeRaw) : undefined
+          const turns = turnsRaw !== null ? Number(turnsRaw) : 25
+          if (before !== undefined) ensure(Number.isSafeInteger(before) && before > 0, 'before 参数无效')
+          ensure(Number.isSafeInteger(turns) && turns > 0, 'turns 参数无效')
+          return json(res, readTurnAlignedEntries(store, topicId, { before, turns }))
+        }
         if (beforeRaw !== null || limitRaw !== null) {
           const before = beforeRaw !== null ? Number(beforeRaw) : undefined
           const limit = limitRaw !== null ? Number(limitRaw) : undefined

@@ -13,6 +13,7 @@ import type {
 import { ensure, options, required, uid } from '../contracts/errors.ts'
 import type { Command } from '../contracts/protocol.ts'
 import type { ProjectLoginScope } from '../modules/identity/groups.ts'
+import { getManagedAccount, isManagedAccountId } from '../modules/identity/managed.ts'
 import type { Store } from '../store/store.ts'
 import { resolveHostBuildInfo } from '../util/build-id.ts'
 import { formatManualNodeUpdateCommand } from './node-bundle.ts'
@@ -404,7 +405,8 @@ export function mutateTopic(
         .get(existing.id) as { n: number }
       ensure(Number(inflightRow.n) === 0, '当前话题有未完成的在途消息，无法切换绑定', 409, 'TOPIC_INFLIGHT')
       const project = ctx.store.needProject(existing.project)
-      ensure(!project.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+      const parent = project.parent ? ctx.store.getProject(project.parent) : undefined
+      ensure(!project.archived && (!project.parent || (parent && !parent.archived)), '项目已归档', 409, 'PROJECT_ARCHIVED')
       const nextNode = patch.node !== undefined ? required(patch.node, '机器') : existing.node
       const nextDriver = patch.driver !== undefined ? required(patch.driver, '工具') : existing.driver
       const nextCwd = patch.cwd !== undefined ? required(patch.cwd, '目录', 4000) : existing.cwd
@@ -441,7 +443,10 @@ export function mutateTopic(
       existing.updated = Date.now()
       if (driverChanged && !patch.settings) existing.settings = {}
       ctx.store.removeMeta('priorThread', existing.id)
-      if (bindingChanged) ctx.record(existing.id, { type: 'controls', controls: [] })
+      if (bindingChanged) {
+        ctx.store.removeMeta('topic-wiki-resident', existing.id)
+        ctx.record(existing.id, { type: 'controls', controls: [] })
+      }
     }
 
     const rawSettings = patch.settings !== undefined ? normalizeSettings(patch.settings) : existing.settings
@@ -463,11 +468,12 @@ export function mutateTopic(
   }
 
   const project = ctx.store.needProject(required(patch.project, '项目'))
-  ensure(!project.archived, '项目已归档')
-  const machine = ctx.store.needMachine(required(patch.node ?? project.node, '机器'))
+  const parent = project.parent ? ctx.store.getProject(project.parent) : undefined
+  ensure(!project.archived && (!project.parent || (parent && !parent.archived)), '项目已归档', 409, 'PROJECT_ARCHIVED')
+  const machine = ctx.store.needMachine(required(patch.node ?? project.node ?? parent?.node, '机器'))
   ctx.allowed(project, machine.id)
-  const cwd = required(patch.cwd ?? project.cwd, '目录', 4000)
-  const driver = required(patch.driver ?? project.driver, '工具')
+  const cwd = required(patch.cwd ?? project.cwd ?? parent?.cwd, '目录', 4000)
+  const driver = required(patch.driver ?? project.driver ?? parent?.driver, '工具')
   ensure(machine.folders.includes(cwd), '请选择已登记的目录')
   ensure(machine.drivers.some((d) => d.id === driver), '机器没有该工具')
 
@@ -590,6 +596,25 @@ export function buildProjectMutation(
         : patch.account
   const baseSettings = normalizeSettings(patch.settings ?? existing?.settings)
   const adapter = next.driver ? resolveAdapterForDriver(store, next.node, next.driver) : undefined
+  let clearIncompatibleScope = false
+  if (existing && next.driver && existing.driver !== next.driver && rawAccount === undefined && adapter) {
+    const scopeManaged = store.getMeta<ProjectLoginScope>('project-logins', next.id)?.managedAccountId
+    const checkId = baseSettings.managedAccountId ?? baseSettings.accountId
+    if (isManagedAccountId(checkId)) {
+      const acc = getManagedAccount(store, checkId)
+      if (acc && acc.adapter.toLowerCase() !== adapter.toLowerCase()) {
+        delete baseSettings.managedAccountId
+        delete baseSettings.accountId
+        clearIncompatibleScope = true
+      }
+    }
+    if (isManagedAccountId(scopeManaged)) {
+      const scopeAcc = getManagedAccount(store, scopeManaged)
+      if (scopeAcc && scopeAcc.adapter.toLowerCase() !== adapter.toLowerCase()) {
+        clearIncompatibleScope = true
+      }
+    }
+  }
   const bound = applyManagedAccountSetting(store, dataDir, baseSettings, rawAccount, {
     adapter,
     nodeId: next.node,
@@ -629,7 +654,7 @@ export function buildProjectMutation(
   if (!next.parent) {
     ensureGroupInOrder(store, next.group)
   }
-  return { existing, next, pinned, clearScopeManaged: bound.cleared }
+  return { existing, next, pinned, clearScopeManaged: bound.cleared || clearIncompatibleScope }
 }
 
 export function matchLegacyTurn(store: Store, topicId: string, event: NativeEvent): boolean {

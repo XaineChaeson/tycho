@@ -19,7 +19,7 @@ import {
 } from './groups.ts'
 import {
   getManagedAccount,
-  handleManagedAccountsRoute,
+  isNativeOverride,
   listManagedAccounts,
   MANAGED_PREFERRED_PREFIX,
   stripManagedPrefix,
@@ -48,6 +48,7 @@ export {
   getManagedAccount,
   getManagedAccountDeleteImpact,
   isManagedAccountId,
+  isNativeOverride,
   listManagedAccounts,
   MANAGED_PREFERRED_PREFIX,
   normalizeManagedApi,
@@ -112,10 +113,15 @@ export function setProjectLoginScope(
   if (input.managedAccountId === null || input.managedAccountId === '') {
     managedAccountId = undefined
   } else if (input.managedAccountId !== undefined) {
-    const cleanId = stripManagedPrefix(required(input.managedAccountId, '托管账号编号'))
-    const acc = getManagedAccount(store, cleanId)
-    ensure(acc, '托管账号不存在', 404, 'MANAGED_ACCOUNT_NOT_FOUND')
-    managedAccountId = acc.id
+    const raw = required(input.managedAccountId, '托管账号编号').trim()
+    if (isNativeOverride(raw)) {
+      managedAccountId = 'native'
+    } else {
+      const cleanId = stripManagedPrefix(raw)
+      const acc = getManagedAccount(store, cleanId)
+      ensure(acc, '托管账号不存在', 404, 'MANAGED_ACCOUNT_NOT_FOUND')
+      managedAccountId = acc.id
+    }
   }
   const next: ProjectLoginScope = {
     projectId,
@@ -125,6 +131,19 @@ export function setProjectLoginScope(
     updatedAt: Date.now(),
   }
   store.putMeta('project-logins', projectId, next, projectId)
+  if (input.managedAccountId !== undefined) {
+    const project = store.needProject(projectId)
+    const nextSettings = { ...(project.settings ?? {}) }
+    delete nextSettings.accountId
+    if (managedAccountId) nextSettings.managedAccountId = managedAccountId
+    else delete nextSettings.managedAccountId
+    const { managedAccountId: _prev, ...projectRest } = project
+    store.putProject({
+      ...projectRest,
+      ...(managedAccountId ? { managedAccountId } : {}),
+      ...(Object.keys(nextSettings).length || project.settings ? { settings: nextSettings } : {}),
+    })
+  }
   return next
 }
 
@@ -152,10 +171,25 @@ function findNodeForManaged(
 export function preferred(hub: Hub, node?: string, driver?: string, projectId?: string) {
   const nodes = hub.state().nodes
   const allGroups = groups(nodes)
-  const scope = projectId ? getProjectLoginScope(hub.store, projectId) : undefined
+  const ownScope = projectId ? getProjectLoginScope(hub.store, projectId) : undefined
+  const projObj = projectId ? hub.store.getProject(projectId) : undefined
+  const parentObj = projObj?.parent ? hub.store.getProject(projObj.parent) : undefined
+  const parentScope = parentObj && !parentObj.archived ? getProjectLoginScope(hub.store, parentObj.id) : undefined
+  const ownManaged = ownScope?.managedAccountId ?? projObj?.managedAccountId
+  const parentManaged = parentObj && !parentObj.archived ? (parentScope?.managedAccountId ?? parentObj.managedAccountId) : undefined
+  const scope: ProjectLoginScope | undefined =
+    ownScope || parentScope || ownManaged || parentManaged
+      ? {
+          projectId: projectId!,
+          managedAccountId: ownManaged ?? parentManaged,
+          pinned: ownScope?.pinned ?? parentScope?.pinned,
+          allowlist: ownScope?.allowlist?.length ? ownScope.allowlist : parentScope?.allowlist,
+          updatedAt: ownScope?.updatedAt ?? parentScope?.updatedAt ?? 0,
+        }
+      : undefined
 
   // 1. Explicit per-project managed account or pinned machine+driver takes priority.
-  if (scope?.managedAccountId) {
+  if (scope?.managedAccountId && !isNativeOverride(scope.managedAccountId)) {
     const managed = getManagedAccount(hub.store, scope.managedAccountId)
     if (managed) {
       const hit = findNodeForManaged(nodes, managed, node ?? scope.pinned?.node, driver ?? scope.pinned?.driver)
@@ -179,7 +213,7 @@ export function preferred(hub: Hub, node?: string, driver?: string, projectId?: 
 
   // 2. Central preferred registration or global managed default (respecting project allowlist when set).
   const key = hub.store.getMeta<string>('accounts', 'default')
-  if (key?.startsWith(MANAGED_PREFERRED_PREFIX)) {
+  if (key?.startsWith(MANAGED_PREFERRED_PREFIX) && !isNativeOverride(scope?.managedAccountId)) {
     const managed = getManagedAccount(hub.store, key)
     if (managed) {
       const hit = findNodeForManaged(nodes, managed, node, driver)
@@ -324,7 +358,7 @@ function parseTimestamp(raw: string | null): number | undefined {
 
 export function queryUsage(
   store: Store,
-  opts: { from?: number; to?: number; tz?: string; project?: string; account?: string } = {},
+  opts: { from?: number; to?: number; tz?: string; project?: string; account?: string; node?: string; driver?: string } = {},
 ) {
   const tz = opts.tz?.trim() || 'UTC'
   try {
@@ -347,6 +381,14 @@ export function queryUsage(
     clauses.push('t.project_id = ?')
     params.push(opts.project)
   }
+  if (opts.node) {
+    clauses.push('t.node = ?')
+    params.push(opts.node)
+  }
+  if (opts.driver) {
+    clauses.push('t.driver = ?')
+    params.push(opts.driver)
+  }
 
   const rows = store
     .stmt(
@@ -358,7 +400,7 @@ export function queryUsage(
     )
     .all(...params) as Array<{ time: number; data_json: string; project_id: string; node: string; driver: string }>
 
-  const summary = emptyUsage('*', '*', opts.project ?? '*')
+  const summary = emptyUsage(opts.node ?? '*', opts.driver ?? '*', opts.project ?? '*')
   const byRoute = new Map<string, Usage>()
   const byDay = new Map<string, Omit<Usage, 'node' | 'driver' | 'project'> & { day: string }>()
 
@@ -483,6 +525,8 @@ export const route: Route = ({ method, url, body, store, hub, data }) => {
       tz: q.get('tz') || undefined,
       project: q.get('project') || undefined,
       account: q.get('account') || undefined,
+      node: q.get('node') || undefined,
+      driver: q.get('driver') || undefined,
     })
   }
 
@@ -510,10 +554,6 @@ export const route: Route = ({ method, url, body, store, hub, data }) => {
     )
     hub.changed()
     return updated
-  }
-
-  if (path === '/api/accounts/managed' || path === '/api/accounts/managed/test') {
-    return handleManagedAccountsRoute(hub, store, data, method, url, body)
   }
 
   if (path !== '/api/accounts') return

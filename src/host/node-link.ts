@@ -21,6 +21,7 @@ import {
   validateManagedAccountBinding,
 } from '../modules/identity/managed.ts'
 import { deriveWireKey, encryptWireAuth, generateWireKeyPair, wireAuthAad } from '../modules/identity/wire-crypto.ts'
+import { buildResidentWikiContext, hasAccessibleVault } from '../modules/wiki/index.ts'
 import type { Store } from '../store/store.ts'
 import { DEFAULT_APP_ROOT, getCachedCodeBuildId } from '../util/build-id.ts'
 import type { AuthManager } from './auth.ts'
@@ -248,19 +249,72 @@ export class NodeLinkServer {
   }
 
   private attachChannel(nodeId: string, channel: PeerChannel) {
+    let sendChain: Promise<void> | undefined
+    const enqueueSend = (task: () => Promise<void>) => {
+      const prev = sendChain ?? Promise.resolve()
+      const next = prev.then(task, task)
+      sendChain = next
+      void next.finally(() => {
+        if (sendChain === next) sendChain = undefined
+      })
+    }
+
     const link: Connection = {
       deliver: (packet: ToNode) => {
         if (!channel.open) return
         let outgoing = packet
+        let injectResidentTopic: { id: string; project: string } | undefined
         if (packet.type === 'job' && packet.job.command.op !== 'unobserve') {
           const topic = packet.job.topic
           const project = this.store.getProject(topic.project)
-          if (project?.mcp) {
+          const parent = project?.parent ? this.store.getProject(project.parent) : undefined
+          const active = Boolean(project && !project.archived && (!project.parent || (parent && !parent.archived)))
+          if (active) {
             const grant = ensureTopicGrant(this.store, this.grants, topic.id, topic.project, nodeId)
             outgoing = { ...packet, grant }
+            if (packet.job.command.op === 'send') {
+              if (hasAccessibleVault(this.store, topic.project)) {
+                injectResidentTopic = { id: topic.id, project: topic.project }
+              } else if (this.store.getMeta<string>('topic-wiki-resident', topic.id) !== undefined) {
+                this.store.removeMeta('topic-wiki-resident', topic.id)
+              }
+            }
           }
         }
-        channel.send(JSON.stringify(outgoing))
+        if (!injectResidentTopic && !sendChain) {
+          channel.send(JSON.stringify(outgoing))
+          return
+        }
+        enqueueSend(async () => {
+          if (!channel.open) return
+          let finalPacket = outgoing
+          if (injectResidentTopic && finalPacket.type === 'job') {
+            try {
+              const bundle = await buildResidentWikiContext(this.hub, injectResidentTopic.project)
+              if (channel.open) {
+                if (!bundle) {
+                  if (this.store.getMeta<string>('topic-wiki-resident', injectResidentTopic.id) !== undefined) {
+                    this.store.removeMeta('topic-wiki-resident', injectResidentTopic.id)
+                  }
+                } else {
+                  const prevSha = this.store.getMeta<string>('topic-wiki-resident', injectResidentTopic.id)
+                  if (prevSha !== bundle.bundleSha256) {
+                    finalPacket = { ...finalPacket, job: { ...finalPacket.job, residentContext: bundle.text } }
+                    this.store.putMeta(
+                      'topic-wiki-resident',
+                      injectResidentTopic.id,
+                      bundle.bundleSha256,
+                      injectResidentTopic.project,
+                    )
+                  }
+                }
+              }
+            } catch {
+              // Never fail chat delivery if a Wiki vault cannot be read
+            }
+          }
+          if (channel.open) channel.send(JSON.stringify(finalPacket))
+        })
       },
       close: () => channel.close(),
     }

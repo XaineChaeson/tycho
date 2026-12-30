@@ -241,7 +241,7 @@ export type ResolveManagedAuthInput = {
   projectSettings?: Record<string, string>
 }
 
-const isNativeOverride = (value: unknown): boolean => value === 'native' || value === '__native__'
+export const isNativeOverride = (value: unknown): boolean => value === 'native' || value === '__native__'
 
 export function resolveManagedAuth(
   store: Store,
@@ -261,10 +261,27 @@ export function resolveManagedAuth(
     candidateId = stripManagedPrefix(explicitRaw)
     explicit = true
   } else {
-    const projectRaw =
+    const proj = input.projectId ? store.getProject(input.projectId) : undefined
+    const ownProjectRaw =
       input.projectSettings?.managedAccountId ??
       input.projectSettings?.accountId ??
-      (input.projectId ? store.getMeta<ProjectLoginScope>('project-logins', input.projectId)?.managedAccountId : undefined)
+      (input.projectId ? store.getMeta<ProjectLoginScope>('project-logins', input.projectId)?.managedAccountId : undefined) ??
+      proj?.managedAccountId ??
+      proj?.settings?.managedAccountId ??
+      proj?.settings?.accountId
+    if (isNativeOverride(ownProjectRaw)) return undefined
+
+    let projectRaw = ownProjectRaw
+    if (!projectRaw && proj?.parent) {
+      const parent = store.getProject(proj.parent)
+      if (parent && !parent.archived) {
+        projectRaw =
+          parent.managedAccountId ??
+          parent.settings?.managedAccountId ??
+          parent.settings?.accountId ??
+          store.getMeta<ProjectLoginScope>('project-logins', parent.id)?.managedAccountId
+      }
+    }
     if (isNativeOverride(projectRaw)) return undefined
     if (isManagedAccountId(projectRaw)) {
       candidateId = stripManagedPrefix(projectRaw)

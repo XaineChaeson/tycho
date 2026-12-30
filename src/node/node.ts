@@ -731,7 +731,11 @@ export class AgentNode {
       attempted = true
       activeSession.busy = true
       activeSession.owned.add(input.id)
-      await activeSession.native.send({ ...input, files })
+      const outboundText = !job.residentContext
+        ? input.text
+        : !input.text ? job.residentContext
+          : /^\s*\//.test(input.text) ? `${input.text}\n\n${job.residentContext}` : `${job.residentContext}\n\n${input.text}`
+      await activeSession.native.send({ ...input, text: outboundText, files })
     } catch (err) {
       if (!this.stopped && (attempted || (this.link === link && link.open))) {
         const activeAuth = this.managedAuth.get(topicId)

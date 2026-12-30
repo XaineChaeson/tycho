@@ -1071,7 +1071,7 @@ export const route: Route = async (req) => {
   if (url.pathname === '/api/activity') {
     ensure(method === 'GET', '请求方法不支持', 405)
     const topic = store.needTopic(required(url.searchParams.get('topic')))
-    hub.allowed(store.needProject(topic.project), topic.node)
+    hub.allowed(store.needProject(topic.project), topic.node, { requireChat: false })
     return hub.query(topic.node, 'activity', JSON.stringify({ cwd: topic.cwd }))
   }
 

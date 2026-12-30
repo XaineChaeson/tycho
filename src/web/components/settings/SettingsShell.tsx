@@ -1,5 +1,5 @@
 import {
-  Activity, ArrowLeft, BookOpen, Cpu, KeyRound, MessageSquare, Search, Shield, Sliders, Sparkles,
+  Activity, ArrowLeft, Cpu, KeyRound, MessageSquare, Search, Shield, Sliders,
   Webhook, Wrench, X,
 } from 'lucide-react'
 import { Suspense, lazy, useMemo, useState, type ComponentType } from 'react'
@@ -16,8 +16,6 @@ import { SecurityPage } from './SecurityPage.tsx'
 const UsagePage = lazy(() => import('./UsagePage.tsx').then((m) => ({ default: m.UsagePage })))
 const ChannelsPage = lazy(() => import('./ChannelsPage.tsx').then((m) => ({ default: m.ChannelsPage })))
 const WebhooksPage = lazy(() => import('./WebhooksPage.tsx').then((m) => ({ default: m.WebhooksPage })))
-const SkillsPage = lazy(() => import('./SkillsPage.tsx').then((m) => ({ default: m.SkillsPage })))
-const WikiAdminPage = lazy(() => import('./WikiAdminPage.tsx').then((m) => ({ default: m.WikiAdminPage })))
 const MaintenancePage = lazy(() => import('./MaintenancePage.tsx').then((m) => ({ default: m.MaintenancePage })))
 
 type NavItem = {
@@ -51,13 +49,6 @@ const GROUPS: Array<{ titleKey: I18nKey; items: NavItem[] }> = [
     ],
   },
   {
-    titleKey: '知识与技能',
-    items: [
-      { id: 'skills', matches: ['skills'], labelKey: '个人技能', keywords: 'skills git grants adopt rollback 技能 授权 回滚', icon: Sparkles },
-      { id: 'wiki', matches: ['wiki'], labelKey: '知识库管理', keywords: 'wiki vault git sync lint grants 知识库 同步 权限', icon: BookOpen },
-    ],
-  },
-  {
     titleKey: '安全与系统',
     items: [
       { id: 'security', matches: ['security'], labelKey: '安全', keywords: 'security admissions passphrase desktop sessions 准入 口令 桌面端 会话', icon: Shield },
@@ -67,7 +58,7 @@ const GROUPS: Array<{ titleKey: I18nKey; items: NavItem[] }> = [
 ]
 
 const WIDE = new Set<SettingsSection>([
-  'usage', 'nodes', 'nodes/updates', 'webhooks', 'skills', 'wiki', 'maintenance', 'maintenance/receipts',
+  'usage', 'nodes', 'nodes/updates', 'webhooks', 'maintenance', 'maintenance/receipts',
 ])
 
 function HighlightText({ text, query }: { text: string; query: string }) {
@@ -127,10 +118,8 @@ export function SettingsShell({ section }: { section: SettingsSection }) {
           : section === 'nodes' || section === 'nodes/updates' ? <NodesPage tab={section === 'nodes/updates' ? 'updates' : 'nodes'} />
             : section === 'channels' || section === 'channels/notifications' ? <ChannelsPage tab={section === 'channels/notifications' ? 'notifications' : 'channels'} />
               : section === 'webhooks' ? <WebhooksPage />
-                : section === 'skills' ? <SkillsPage />
-                  : section === 'wiki' ? <WikiAdminPage />
-                    : section === 'security' ? <SecurityPage />
-                      : <MaintenancePage tab={section === 'maintenance/receipts' ? 'receipts' : 'maintenance'} />
+                : section === 'security' ? <SecurityPage />
+                  : <MaintenancePage tab={section === 'maintenance/receipts' ? 'receipts' : 'maintenance'} />
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-ground">

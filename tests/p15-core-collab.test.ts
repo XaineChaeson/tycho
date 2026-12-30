@@ -327,10 +327,8 @@ test('p15 collab: wake=true creates non-Turbo topic with clean send_mail envelop
     cwd,
     settings: turboSettings,
   })
-  const unconfiguredLead = await r.api('project', {
-    name: 'Unconfigured Lead',
-    parent: parent.id,
-    mcp: true,
+  const unconfiguredTarget = await r.api('project', {
+    name: 'Unconfigured Target',
   })
   const chatOffLead = await r.api('project', {
     name: 'ChatOff Lead',
@@ -463,11 +461,12 @@ test('p15 collab: wake=true creates non-Turbo topic with clean send_mail envelop
   await until(() => deliveries.length === 6)
 
   // 3. Safety guards: every blocked wake still persists the mail cleanly
-  //    a) target_unconfigured
-  const uncfg = sendMail(r.host.hub, parent.id, unconfiguredLead.id, '未配置节点', { wake: true })
+  //    a) target_unconfigured (top-level project with no parent defaults)
+  r.host.hub.project({ id: parent.id, contacts: [unconfiguredTarget.id] })
+  const uncfg = sendMail(r.host.hub, parent.id, unconfiguredTarget.id, '未配置节点', { wake: true })
   assert.equal(uncfg.woken, false)
   assert.equal(uncfg.wakeReason, 'target_unconfigured')
-  assert.ok(listMail(r.host.store, unconfiguredLead.id).some((m) => m.deliveryId === uncfg.deliveryId))
+  assert.ok(listMail(r.host.store, unconfiguredTarget.id).some((m) => m.deliveryId === uncfg.deliveryId))
 
   //    b) chat_disabled
   const chatOff = sendMail(r.host.hub, parent.id, chatOffLead.id, '对话暂停', { wake: true })

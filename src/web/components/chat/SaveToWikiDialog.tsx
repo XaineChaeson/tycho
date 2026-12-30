@@ -10,8 +10,9 @@ import {
   Button, Dialog, EmptyState, INPUT_CLS, LoadingState, Select, cn, toast, type SelectOption,
 } from '../ui/index.ts'
 import {
-  buildFolderLabels, buildPagePath, extractFolderOptions, isProjectVaultReadOnly,
-  parsePageFrontmatter, serializePageFrontmatter, slugifyTitle, wt,
+  buildFolderLabels, buildPagePath, extractFolderOptions, getProjectDefaultFolder,
+  isProjectVaultReadOnly, parsePageFrontmatter, resolveEffectiveAccess,
+  serializePageFrontmatter, slugifyTitle, wt,
   type PageSummary, type Vault,
 } from '../wiki/wiki-helpers.ts'
 
@@ -54,22 +55,25 @@ export function SaveToWikiDialog({ open, onOpenChange, filename, content, source
 
   useEffect(() => {
     if (!open || !vaults.length || vaults.some((v) => v.id === vaultId)) return
-    const pref = project ? vaults.find((v) => v.projects.includes(project.id) || Boolean(v.grants?.[project.id])) : undefined
+    const pref = project
+      ? vaults.find((v) => resolveEffectiveAccess(v, project, state.projects).mode !== 'none')
+      : undefined
     setVaultId(pref?.id ?? vaults[0]!.id)
-  }, [open, vaults, vaultId, project])
+  }, [open, vaults, vaultId, project, state.projects])
 
   const vault = vaults.find((v) => v.id === vaultId)
   const scopedProjectId =
-    project && vault && (vault.projects.includes(project.id) || Boolean(vault.grants?.[project.id])) ? project.id : undefined
+    project && vault && resolveEffectiveAccess(vault, project, state.projects).mode !== 'none'
+      ? project.id
+      : undefined
   const readOnly = useMemo(
     () => (scopedProjectId ? isProjectVaultReadOnly(vault, project, state.projects) : false),
     [scopedProjectId, vault, project, state.projects],
   )
-  const defaultFolder = useMemo(() => {
-    if (!project || !vault) return ''
-    const first = (vault.grants?.[project.id]?.writePrefixes?.[0] ?? vault.writePrefixes?.[0])?.trim().replace(/^\/+|\/+$/g, '')
-    return first || (scopedProjectId ? `projects/${project.id}` : '')
-  }, [project, vault, scopedProjectId])
+  const defaultFolder = useMemo(
+    () => (scopedProjectId ? getProjectDefaultFolder(vault, project, state.projects) : ''),
+    [scopedProjectId, vault, project, state.projects],
+  )
 
   const pagesQ = useQuery({
     queryKey: ['wiki-pages', scopedProjectId ?? 'global', vaultId, false],
@@ -124,7 +128,14 @@ export function SaveToWikiDialog({ open, onOpenChange, filename, content, source
       footer={savedPath ? (
         <>
           <Button onClick={() => onOpenChange(false)}>{tr('关闭')}</Button>
-          <Button variant="primary" onClick={() => { window.location.hash = `#wiki?path=${encodeURIComponent(savedPath)}`; onOpenChange(false) }}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              const qs = new URLSearchParams({ ...(vault ? { vault: vault.id } : {}), path: savedPath })
+              window.location.hash = `#wiki?${qs.toString()}`
+              onOpenChange(false)
+            }}
+          >
             <span>{t('在知识库中打开', 'Open in Wiki')}</span><ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </>

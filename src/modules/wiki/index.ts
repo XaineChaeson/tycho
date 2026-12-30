@@ -6,6 +6,17 @@ import type { Hub } from '../../host/hub.ts'
 import type { Route } from '../../host/server.ts'
 import type { Store } from '../../store/store.ts'
 import {
+  computeEffectiveAccess,
+  computePageAudience,
+  extractVaultFolders,
+  formatResidentWikiBundle,
+  MAX_RESIDENT_INLINE_BYTES,
+  type EffectiveVaultAccess,
+  type PageAudienceProject,
+  type ResidentWikiContext,
+  type VaultFolderEntry,
+} from './access.ts'
+import {
   allowedCloneRoots, checkout, commitChangedFiles, dirty, exclusive, historyWithFiles,
   initialize, location, move, pageUpdatedTimes, push, remove, revertCommitFiles, save,
   snapshot, sync, verifyCommit, type Vault,
@@ -14,6 +25,15 @@ import {
   allProjectsReadPrefixes, canReadPath, canWritePath, change, describe, lintPages, markdown, normalizePrefix,
   sha, summary, visible, type AccessPolicy, type LintIssue, type Page,
 } from './pages.ts'
+
+export {
+  extractVaultFolders,
+  MAX_RESIDENT_INLINE_BYTES,
+  type EffectiveVaultAccess,
+  type PageAudienceProject,
+  type ResidentWikiContext,
+  type VaultFolderEntry,
+}
 
 export const DEFAULT_VAULT_ID = 'default'
 const GRANT_NS = 'wiki-grant'
@@ -98,11 +118,20 @@ function resolvePolicy(hub: Hub, vault: Vault, projectId: string): AccessPolicy 
   }
 }
 
-function vaultAccessible(hub: Hub, vault: Vault, projectId: string): boolean {
-  const project = hub.store.needProject(projectId)
-  if (hasDirectAccess(hub.store, vault, project.id)) return true
-  const parent = project.parent ? hub.store.getProject(project.parent) : undefined
-  return Boolean(parent && !parent.archived && hasDirectAccess(hub.store, vault, parent.id))
+const resolveStore = (hubOrStore: Hub | Store): Store => ('store' in hubOrStore ? hubOrStore.store : hubOrStore)
+
+export function vaultAccessible(hubOrStore: Hub | Store, vault: Vault, projectId: string): boolean {
+  const store = resolveStore(hubOrStore)
+  const project = store.getProject(projectId)
+  if (!project) return false
+  if (hasDirectAccess(store, vault, project.id)) return true
+  const parent = project.parent ? store.getProject(project.parent) : undefined
+  return Boolean(parent && !parent.archived && hasDirectAccess(store, vault, parent.id))
+}
+
+export function hasAccessibleVault(hubOrStore: Hub | Store, projectId: string): boolean {
+  const store = resolveStore(hubOrStore)
+  return store.listVaults<Vault>().some((v) => vaultAccessible(store, v, projectId))
 }
 
 function listVaults(hub: Hub, project?: string, vaultId?: string): Vault[] {
@@ -140,12 +169,19 @@ const probePath = (p: string) => (/\.md$/i.test(p) ? p : `${p}/_probe.md`)
 
 function effectiveWritePrefixes(vault: Vault, policy: AccessPolicy): string[] {
   if (policy.pinnedCommit) return []
-  const base =
-    policy.writePrefixes ??
-    policy.parent?.writePrefixes ??
-    [...policy.ownerProjects.map((id) => `projects/${id}`), ...(vault.writePrefixes ?? [])]
+  const base = policy.writePrefixes ?? policy.parent?.writePrefixes ?? (vault.writePrefixes ?? [])
   const candidates = policy.narrowPrefixes !== undefined ? policy.narrowPrefixes : base
   return [...new Set(candidates.filter((p) => canWritePath(vault, policy, probePath(p), false)).map(formatPrefix))]
+}
+
+function effectiveAccessForVault(hub: Hub, vault: Vault): Record<string, EffectiveVaultAccess> {
+  const hasGrant = (store: Store, vaultId: string, projectId: string) => Boolean(getGrant(store, vaultId, projectId))
+  return computeEffectiveAccess(hub, vault, { hasDirectAccess, hasGrant, resolvePolicy })
+}
+
+async function vaultFoldersSafe(hub: Hub, vault: Vault): Promise<VaultFolderEntry[]> {
+  try { const dir = location(hub, vault.id); return extractVaultFolders((await snapshot(dir, await checkout(dir, vault))).pages) }
+  catch { return [] }
 }
 
 function vaultGrantsMap(store: Store, vaultId: string): Record<string, WikiGrant> {
@@ -170,6 +206,31 @@ export async function ensureDefaultVault(hub: Hub, opts?: string | { id?: string
   })
 }
 
+export async function resetGrant(
+  hub: Hub,
+  input: { vault_id: string; project: string },
+): Promise<{ reset: true; vaultId: string; projectId: string; inherited: boolean }> {
+  const vault = oneVault(hub, undefined, required(input.vault_id, '知识库编号'))
+  const project = hub.store.needProject(required(input.project, '项目编号'))
+  const dir = location(hub, vault.id)
+  return exclusive(dir, async () => {
+    const parent = project.parent ? hub.store.getProject(project.parent) : undefined
+    const parentHas = Boolean(parent && !parent.archived && hasDirectAccess(hub.store, vault, parent.id))
+    hub.store.write(() => {
+      hub.store.removeMeta(GRANT_NS, grantKey(vault.id, project.id))
+      if (parentHas && vault.projects.includes(project.id)) {
+        hub.store.putVault({ ...vault, projects: vault.projects.filter((id) => id !== project.id) })
+      }
+      const leadMeta = hub.store.getMeta<Record<string, unknown>>('lead-meta', project.id)
+      if (leadMeta && Object.hasOwn(leadMeta, 'wiki_prefixes')) {
+        const { wiki_prefixes: _drop, ...rest } = leadMeta
+        hub.store.putMeta('lead-meta', project.id, rest, project.parent ?? project.id)
+      }
+    })
+    return { reset: true as const, vaultId: vault.id, projectId: project.id, inherited: parentHas }
+  })
+}
+
 export async function setGrant(
   hub: Hub,
   input: { vault_id: string; project: string; readPrefixes?: string[] | null; writePrefixes?: string[] | null; pinnedCommit?: string | null },
@@ -187,8 +248,9 @@ export async function setGrant(
     if (input.writePrefixes !== undefined) {
       if (input.writePrefixes === null) delete next.writePrefixes
       else next.writePrefixes = parsePrefixes(input.writePrefixes, '写入前缀')
-    } else if (!prev && input.readPrefixes !== undefined && input.readPrefixes !== null) {
-      next.writePrefixes = []
+    }
+    if (next.readPrefixes?.length && next.writePrefixes?.length) {
+      next.readPrefixes = [...new Set([...next.readPrefixes, ...next.writePrefixes])]
     }
     if (input.pinnedCommit !== undefined) {
       if (input.pinnedCommit === null || (typeof input.pinnedCommit === 'string' && !input.pinnedCommit.trim())) {
@@ -198,7 +260,7 @@ export async function setGrant(
         next.pinnedCommit = await verifyCommit(dir, required(input.pinnedCommit, '固定提交号', 128).trim())
       }
     }
-    const parentHas = Boolean(project.parent && hasDirectAccess(hub.store, vault, project.parent))
+    const parentHas = Boolean(project.parent && !hub.store.getProject(project.parent)?.archived && hasDirectAccess(hub.store, vault, project.parent))
     hub.store.write(() => {
       if (!vault.projects.includes(project.id) && !parentHas) hub.store.putVault({ ...vault, projects: [...vault.projects, project.id] })
       hub.store.putMeta(GRANT_NS, grantKey(vault.id, project.id), next, vault.id)
@@ -285,7 +347,17 @@ async function readPage(hub: Hub, project: string, cite: string, manual: boolean
   verifyUnchanged(hub, vault, project, policy)
   if (!manual) return { ...page, backlinks }
   const updatedAt = (await pageUpdatedTimes(dir, snap.commit)).get(page.path)
-  return { ...page, ...(updatedAt ? { updated_at: updatedAt } : {}), backlinks, content: raw.content }
+  const audienceProjects =
+    page.always_load || page.loading === 'resident'
+      ? computePageAudience(hub, vault, page, effectiveAccessForVault(hub, vault), resolvePolicy)
+      : undefined
+  return {
+    ...page,
+    ...(updatedAt ? { updated_at: updatedAt } : {}),
+    ...(audienceProjects ? { audienceProjects } : {}),
+    backlinks,
+    content: raw.content,
+  }
 }
 
 async function readVaultPage(hub: Hub, vaultId: string, ref: string, revision?: string) {
@@ -299,7 +371,17 @@ async function readVaultPage(hub: Hub, vaultId: string, ref: string, revision?: 
   const page = matches[0], raw = snap.pages.find((f) => f.path === page.path)!
   const backlinks = pages.filter((p) => linksToPage(p, page)).map(summary)
   const updatedAt = (await pageUpdatedTimes(dir, snap.commit)).get(page.path)
-  return { ...page, ...(updatedAt ? { updated_at: updatedAt } : {}), backlinks, content: raw.content }
+  const audienceProjects =
+    page.always_load || page.loading === 'resident'
+      ? computePageAudience(hub, vault, page, effectiveAccessForVault(hub, vault), resolvePolicy)
+      : undefined
+  return {
+    ...page,
+    ...(updatedAt ? { updated_at: updatedAt } : {}),
+    ...(audienceProjects ? { audienceProjects } : {}),
+    backlinks,
+    content: raw.content,
+  }
 }
 
 async function writePage(hub: Hub, project: string | undefined, args: any, manual: boolean) {
@@ -420,6 +502,8 @@ async function listVaultFirstPages(
       count: found.length,
       projects: vault.projects,
       grants: vaultGrantsMap(hub.store, vault.id),
+      effectiveAccess: effectiveAccessForVault(hub, vault),
+      folders: extractVaultFolders(snap.pages),
     })
     for (const page of found) entries.push({ page, updated_at: updatedMap.get(page.path) })
   }
@@ -472,6 +556,11 @@ export async function residentPages(hub: Hub, projectId: string, opts?: { vaultI
   return { project_id: project.id, read_at: readAt, bundle_sha256: sha(items.map((p) => `${p.cite}:${p.content_sha256}`).sort().join('\n')), pages: items }
 }
 
+export async function buildResidentWikiContext(hub: Hub, projectId: string): Promise<ResidentWikiContext | null> {
+  const res = await residentPages(hub, projectId)
+  return formatResidentWikiBundle(res.bundle_sha256, res.pages)
+}
+
 export async function tool(hub: Hub, project: string, name: string, args: any): Promise<unknown> {
   required(project, '项目')
   const params = args ?? {}
@@ -479,10 +568,17 @@ export async function tool(hub: Hub, project: string, name: string, args: any): 
   if (name === 'write_wiki') return writePage(hub, project, params, false)
   ensure(name === 'list_wiki' || name === 'search_wiki', '未知的知识库操作')
   const terms = name === 'search_wiki' ? required(params.query, '关键词', 300).toLowerCase().trim().split(/\s+/) : []
+  const projectObj = hub.store.needProject(project)
+  const pinnedByVault = new Map<string, Set<string>>()
   const vaults = [], pages: Page[] = []
   for (const vault of listVaults(hub, project, params.vault_id)) {
     const policy = resolvePolicy(hub, vault, project), dir = location(hub, vault.id)
     const snap = await snapshot(dir, await resolveBaseCommit(dir, vault, policy))
+    const pinnedPaths = new Set([
+      ...(hub.store.getMeta<string[]>(PINNED_NS, `${projectObj.id}:${vault.id}`) ?? []),
+      ...(projectObj.parent ? (hub.store.getMeta<string[]>(PINNED_NS, `${projectObj.parent}:${vault.id}`) ?? []) : []),
+    ])
+    pinnedByVault.set(vault.id, pinnedPaths)
     const found = pageSet(vault, policy, snap).filter((p) =>
       (!params.path_prefix || p.path.startsWith(params.path_prefix)) &&
       (!params.loading || p.loading === params.loading) &&
@@ -492,7 +588,14 @@ export async function tool(hub: Hub, project: string, name: string, args: any): 
     pages.push(...found)
   }
   if (!terms.length) {
-    return { project_id: project, vaults, pages: pages.map(summary), resident: pages.filter((p) => p.loading === 'resident').map((p) => ({ ...summary(p), content_sha256: p.content_sha256 })) }
+    return {
+      project_id: project,
+      vaults,
+      pages: pages.map(summary),
+      resident: pages
+        .filter((p) => p.status !== 'deprecated' && (p.loading === 'resident' || pinnedByVault.get(p.vault_id)?.has(p.path)))
+        .map((p) => ({ ...summary(p), content_sha256: p.content_sha256 })),
+    }
   }
   const matches = pages
     .map((page) => ({ score: scorePageSearch(page, terms), page }))
@@ -544,7 +647,21 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
   const q = url.searchParams
   if (method === 'GET' && path === '/api/wiki') {
     const project = q.get('project') || undefined
-    return { vaults: listVaults(hub, project).map((v) => ({ ...v, grants: vaultGrantsMap(store, v.id) })) }
+    const vaults = await Promise.all(
+      listVaults(hub, project).map(async (v) => ({
+        ...v,
+        grants: vaultGrantsMap(store, v.id),
+        effectiveAccess: effectiveAccessForVault(hub, v),
+        folders: await vaultFoldersSafe(hub, v),
+      })),
+    )
+    return { vaults }
+  }
+  if (method === 'GET' && path === '/api/wiki/folders') {
+    const vault = oneVault(hub, undefined, required(q.get('vault_id'), '知识库编号'))
+    const dir = location(hub, vault.id)
+    const snap = await snapshot(dir, await checkout(dir, vault))
+    return { vault_id: vault.id, commit: snap.commit, folders: extractVaultFolders(snap.pages) }
   }
   if (method === 'POST' && path === '/api/wiki/default') return ensureDefaultVault(hub, body)
   if (method === 'POST' && path === '/api/wiki/register') {
@@ -574,6 +691,12 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
     return proj ? { grant: getGrant(store, vault.id, proj) ?? null } : { grants: Object.values(vaultGrantsMap(store, vault.id)) }
   }
   if (method === 'POST' && path === '/api/wiki/grants') {
+    if (body.reset === true) {
+      return resetGrant(hub, {
+        vault_id: required(body.vault_id, '知识库编号'),
+        project: required(body.project, '项目编号'),
+      })
+    }
     return setGrant(hub, {
       vault_id: required(body.vault_id, '知识库编号'),
       project: required(body.project, '项目编号'),
@@ -588,9 +711,20 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
       if (typeof body.project === 'string' && body.project.trim()) {
         const pid = required(body.project, '项目编号').trim()
         store.removeMeta(GRANT_NS, grantKey(vault.id, pid))
+        store.removeMeta(PINNED_NS, `${pid}:${vault.id}`)
+        for (const lead of store.listProjects()) {
+          if (lead.parent === pid && !vault.projects.includes(lead.id)) {
+            store.removeMeta(GRANT_NS, grantKey(vault.id, lead.id))
+            store.removeMeta(PINNED_NS, `${lead.id}:${vault.id}`)
+          }
+        }
         return { vault: store.putVault({ ...vault, projects: vault.projects.filter((id) => id !== pid) }), detached: pid }
       }
       store.stmt('DELETE FROM meta_kv WHERE namespace = ? AND scope = ?').run(GRANT_NS, vault.id)
+      const suffix = `:${vault.id}`
+      for (const row of store.stmt('SELECT key FROM meta_kv WHERE namespace = ?').all(PINNED_NS) as Array<{ key: string }>) {
+        if (String(row.key).endsWith(suffix)) store.removeMeta(PINNED_NS, String(row.key))
+      }
       store.removeMeta('wiki-vault-meta', vault.id)
       store.stmt('DELETE FROM wiki_vaults WHERE id = ?').run(vault.id)
       return { detached: vault.id }
@@ -604,51 +738,34 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
   if (method === 'GET' && path === '/api/wiki/lint') return lint(hub, required(q.get('vault_id'), '知识库编号'), { project: q.get('project') || undefined })
   if (method === 'GET' && path === '/api/wiki/resident') return residentPages(hub, required(q.get('project'), '项目编号'), { vaultId: q.get('vault_id') || undefined })
   if (method === 'GET' && path === '/api/wiki/history') {
-    const project = q.get('project') || undefined
-    const vaultId = required(q.get('vault_id'), '知识库编号')
-    const page = q.get('path') || undefined
-    if (project) {
-      const vault = oneVault(hub, project, vaultId)
-      const policy = resolvePolicy(hub, vault, project), dir = location(hub, vault.id)
-      const commit = await resolveBaseCommit(dir, vault, policy)
-      if (page) await readPage(hub, project, `wiki:${vault.id}/${markdown(page)}`, false)
-      const commits = (await historyWithFiles(dir, page, commit))
-        .filter((e) => e.files.length > 0 && e.files.every((file) => canReadPath(vault, policy, file)))
-        .map(({ commit: c, parent, time, title }) => ({ commit: c, ...(parent ? { parent } : {}), time, title }))
-      return { commit, dirty: await dirty(dir), commits }
-    }
-    const vault = oneVault(hub, undefined, vaultId), dir = location(hub, vault.id)
-    const commit = await checkout(dir, vault)
-    const targetPath = page ? markdown(page) : undefined
+    const project = q.get('project') || undefined, vaultId = required(q.get('vault_id'), '知识库编号'), page = q.get('path') || undefined
+    const vault = oneVault(hub, project, vaultId), dir = location(hub, vault.id)
+    const policy = project ? resolvePolicy(hub, vault, project) : undefined
+    const commit = policy ? await resolveBaseCommit(dir, vault, policy) : await checkout(dir, vault)
+    if (project && page) await readPage(hub, project, `wiki:${vault.id}/${markdown(page)}`, false)
+    const targetPath = page ? (project ? page : markdown(page)) : undefined
     const commits = (await historyWithFiles(dir, targetPath, commit))
-      .filter((e) => e.files.length > 0)
+      .filter((e) => e.files.length > 0 && (!policy || e.files.every((file) => canReadPath(vault, policy, file))))
       .map(({ commit: c, parent, time, title }) => ({ commit: c, ...(parent ? { parent } : {}), time, title }))
     return { commit, dirty: await dirty(dir), commits }
   }
   if (method === 'GET' && path === '/api/wiki/page') {
-    const project = q.get('project') || undefined
-    const target = resolvePageTarget(q)
+    const project = q.get('project') || undefined, target = resolvePageTarget(q)
     return project ? readPage(hub, project, target.cite, true) : readVaultPage(hub, target.vaultId, target.ref, target.revision)
   }
   if (method === 'POST' && path === '/api/wiki/page') {
-    const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : undefined
-    return writePage(hub, project, body, true)
+    return writePage(hub, typeof body.project === 'string' && body.project.trim() ? body.project.trim() : undefined, body, true)
   }
   if (method === 'POST' && path === '/api/wiki/page/delete') return deletePage(hub, body)
   if (method === 'POST' && path === '/api/wiki/page/move') return movePage(hub, body)
   if (method === 'GET' && path === '/api/wiki/pages') {
-    const project = q.get('project') || undefined
-    const includeDeprecated = q.get('include_deprecated') === 'true'
+    const project = q.get('project') || undefined, includeDeprecated = q.get('include_deprecated') === 'true'
     if (!project) {
-      const rawLimit = q.get('limit')
-      const limit = rawLimit ? Number(rawLimit) : 50
+      const limit = q.get('limit') ? Number(q.get('limit')) : 50
       return listVaultFirstPages(hub, {
-        vault_id: q.get('vault_id') || undefined,
-        path_prefix: q.get('path_prefix') || undefined,
-        query: q.get('query') || undefined,
-        loading: q.get('loading') || undefined,
-        include_deprecated: includeDeprecated,
-        limit: Number.isInteger(limit) ? limit : 50,
+        vault_id: q.get('vault_id') || undefined, path_prefix: q.get('path_prefix') || undefined,
+        query: q.get('query') || undefined, loading: q.get('loading') || undefined,
+        include_deprecated: includeDeprecated, limit: Number.isInteger(limit) ? limit : 50,
       })
     }
     const res = (await tool(hub, project, q.get('query') ? 'search_wiki' : 'list_wiki', {
@@ -660,10 +777,7 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
       for (const item of list) {
         const key = `${item.vault_id}@${item.commit}`
         let map = timesByVault.get(key)
-        if (!map) {
-          map = await pageUpdatedTimes(location(hub, item.vault_id), item.commit)
-          timesByVault.set(key, map)
-        }
+        if (!map) { map = await pageUpdatedTimes(location(hub, item.vault_id), item.commit); timesByVault.set(key, map) }
         const updatedAt = map.get(item.path)
         if (updatedAt) item.updated_at = updatedAt
       }

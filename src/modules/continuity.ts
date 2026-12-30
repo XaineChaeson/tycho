@@ -1,6 +1,8 @@
 import { ensure, required } from '../contracts/errors.ts'
 import type { Route } from '../host/server.ts'
 import type { Store } from '../store/store.ts'
+import type { Vault } from './wiki/git.ts'
+import { vaultAccessible } from './wiki/index.ts'
 import { effective, listWork, type Work } from './work.ts'
 
 export const MAX_CONTINUITY_CHARS = 32_768
@@ -189,7 +191,7 @@ export function contextPreview(store: Store, topicId: string, opts: { maxChars?:
   const files = store.listFiles(source.project)
   if (files.length) onDemand.push({ kind: 'files', count: files.length, label: `项目附件 (${files.length} 个，未内联发送)`, ids: files.map((f) => f.path) })
   if (otherWork.length) onDemand.push({ kind: 'work', count: otherWork.length, label: `项目其他工作记录 (${otherWork.length} 项，按需查看)`, ids: otherWork.map((w) => w.id) })
-  const vaults = store.listVaults<{ id: string; projects: string[] }>().filter((v) => v.projects.includes(source.project))
+  const vaults = store.listVaults<Vault>().filter((v) => vaultAccessible(store, v, source.project))
   if (vaults.length) onDemand.push({ kind: 'wiki', count: vaults.length, label: `关联 Wiki 知识库 (${vaults.length} 个，按需查询)`, ids: vaults.map((v) => v.id) })
 
   return { source: source.id, topic: topic.id, text: finalText, chars: finalText.length, budget, truncated, sent, onDemand, receipted }

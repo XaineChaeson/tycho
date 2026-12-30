@@ -278,6 +278,23 @@ export class Hub {
           const { managedAccountId: _drop, ...rest } = scope
           this.store.putMeta('project-logins', next.id, { ...rest, updatedAt: Date.now() }, next.id)
         }
+      } else if (next.managedAccountId) {
+        const scope = this.store.getMeta<Record<string, unknown>>('project-logins', next.id)
+        if (scope && scope.managedAccountId !== next.managedAccountId) {
+          this.store.putMeta(
+            'project-logins',
+            next.id,
+            { ...scope, managedAccountId: next.managedAccountId, updatedAt: Date.now() },
+            next.id,
+          )
+        } else if (!scope && next.managedAccountId === 'native') {
+          this.store.putMeta(
+            'project-logins',
+            next.id,
+            { projectId: next.id, managedAccountId: 'native', updatedAt: Date.now() },
+            next.id,
+          )
+        }
       }
     })
     this.changed()

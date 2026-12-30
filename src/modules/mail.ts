@@ -95,11 +95,19 @@ export function canContact(from: Project, to: Project): boolean {
   return contactRelation(from, to) !== null
 }
 
+function isProjectArchived(store: Store, project: Project): boolean {
+  if (project.archived) return true
+  if (!project.parent) return false
+  const parent = store.getProject(project.parent)
+  return !parent || Boolean(parent.archived)
+}
+
 export function listContactableProjects(hubOrStore: Hub | Store, from: Project): ContactEntry[] {
   const store = resolveStore(hubOrStore)
-  if (from.archived) return []
+  if (isProjectArchived(store, from)) return []
   const items: ContactEntry[] = []
   for (const project of store.listProjects()) {
+    if (isProjectArchived(store, project)) continue
     const relation = contactRelation(from, project)
     if (relation) items.push({ project, relation })
   }
@@ -130,8 +138,8 @@ export type ResolveMailTargetOptions = {
   allowMailOnlyReply?: boolean
 }
 
-function authorizeReplySender(from: Project, sender: Project, allowMailOnlyReply?: boolean): Project {
-  ensure(!sender.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+function authorizeReplySender(store: Store, from: Project, sender: Project, allowMailOnlyReply?: boolean): Project {
+  ensure(!isProjectArchived(store, sender), '项目已归档', 409, 'PROJECT_ARCHIVED')
   ensure(
     canContact(from, sender) || canContact(sender, from) || Boolean(allowMailOnlyReply),
     '项目联系授权已撤销',
@@ -148,7 +156,7 @@ export function resolveMailTarget(
   opts?: ResolveMailTargetOptions,
 ): Project {
   const store = resolveStore(hubOrStore)
-  ensure(!from.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+  ensure(!isProjectArchived(store, from), '项目已归档', 409, 'PROJECT_ARCHIVED')
   const target = required(targetRaw, '收件项目', 256).trim()
   const normTarget = normalizeLookup(target)
   const normQualified = normalizeQualifiedLookup(target)
@@ -159,16 +167,16 @@ export function resolveMailTarget(
     replySender &&
     (replySender.id === target || matchesContactName(store, replySender, normTarget, normQualified))
   ) {
-    return authorizeReplySender(from, replySender, opts.allowMailOnlyReply)
+    return authorizeReplySender(store, from, replySender, opts.allowMailOnlyReply)
   }
 
   // Direct ID match preserves exact legacy errors (409 PROJECT_ARCHIVED / 403 CONTACT_DENIED).
   const byId = store.getProject(target)
   if (byId) {
-    ensure(!byId.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+    ensure(!isProjectArchived(store, byId), '项目已归档', 409, 'PROJECT_ARCHIVED')
     if (canContact(from, byId)) return byId
     if (replySender && byId.id === replySender.id) {
-      return authorizeReplySender(from, byId, opts?.allowMailOnlyReply)
+      return authorizeReplySender(store, from, byId, opts?.allowMailOnlyReply)
     }
     throw new Fault('没有此联系对象', 403, 'CONTACT_DENIED')
   }
@@ -179,7 +187,7 @@ export function resolveMailTarget(
   )
   if (matches.length === 0) {
     if (replySender && matchesContactName(store, replySender, normTarget, normQualified)) {
-      return authorizeReplySender(from, replySender, opts?.allowMailOnlyReply)
+      return authorizeReplySender(store, from, replySender, opts?.allowMailOnlyReply)
     }
     throw new Fault('未找到可联系的目标项目', 404, 'NOT_FOUND')
   }
@@ -366,7 +374,8 @@ function tryWakeRecipient(
   if (hub.paused) {
     return { ...msg, woken: false, wakeReason: 'maintenance_paused' }
   }
-  if (to.chat === false) {
+  const toParent = to.parent ? hub.store.getProject(to.parent) : undefined
+  if (to.chat === false || toParent?.chat === false) {
     return { ...msg, woken: false, wakeReason: 'chat_disabled' }
   }
 
@@ -400,7 +409,12 @@ function tryWakeRecipient(
     }
   }
 
-  const fallbackErr = checkTargetBinding(hub, to, to)
+  const resolvedBinding = {
+    node: to.node ?? toParent?.node,
+    driver: to.driver ?? toParent?.driver,
+    cwd: to.cwd ?? toParent?.cwd,
+  }
+  const fallbackErr = checkTargetBinding(hub, to, resolvedBinding)
   if (fallbackErr) {
     const wakeReason =
       directErr && directErr !== 'target_unconfigured' && fallbackErr === 'target_unconfigured'
@@ -416,9 +430,9 @@ function tryWakeRecipient(
     const wakeTopicId = hub.store.write(() => {
       const session = hub.topic({
         project: to.id,
-        node: to.node,
-        driver: to.driver,
-        cwd: to.cwd,
+        node: resolvedBinding.node,
+        driver: resolvedBinding.driver,
+        cwd: resolvedBinding.cwd,
         name: topicName,
         settings: wakeSettings,
       })
@@ -461,7 +475,7 @@ export function sendMail(
   const { store } = hub
   const { msg, from, to, replyTargetTopic } = store.write(() => {
     const fromProject = store.needProject(required(fromProjectId, '发件项目'))
-    ensure(!fromProject.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+    ensure(!isProjectArchived(store, fromProject), '项目已归档', 409, 'PROJECT_ARCHIVED')
     const bodyText = required(text, '内容', 8_192)
     const validFromTopic = validTopicForProject(store, opts.fromTopic, fromProject.id)
     const wakeCtx = validFromTopic ? store.getMeta<MailWakeMeta>('mail-wake', validFromTopic) : undefined

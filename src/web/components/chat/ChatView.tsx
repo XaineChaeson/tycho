@@ -29,11 +29,28 @@ import { parseFileHref, type RemoteFileTarget } from './remote-file-helpers.ts'
 import { extractContextUsage, pathBasename } from './timeline-model.ts'
 
 type StoredDraft = { text: string; files: FileRef[]; clientCreateId?: string }
+type EntriesEnvelope = { entries: Entry[]; hasMore?: boolean; oldestSeq?: number | null }
 
-const PAGE_LIMIT = 200
+const TURNS_PAGE_SIZE = 25
+const LEGACY_PAGE_LIMIT = 200
 const MIME_EXT: Record<string, string> = {
   'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
   'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json',
+}
+
+function parseEntriesResponse(
+  raw: Entry[] | EntriesEnvelope | null | undefined,
+  isLoadEarlier: boolean,
+): { entries: Entry[]; hasMore: boolean; oldestSeq: number | null } {
+  if (Array.isArray(raw)) {
+    const oldestSeq = raw[0]?.seq ?? null
+    const isFull = isLoadEarlier ? raw.length >= LEGACY_PAGE_LIMIT : raw.length === LEGACY_PAGE_LIMIT
+    return { entries: raw, hasMore: isFull && (oldestSeq ?? 0) > 1, oldestSeq }
+  }
+  const entries = Array.isArray(raw?.entries) ? raw.entries : []
+  const rawOldest = raw?.oldestSeq
+  const oldestSeq = typeof rawOldest === 'number' && Number.isFinite(rawOldest) && rawOldest > 0 ? rawOldest : (entries[0]?.seq ?? null)
+  return { entries, hasMore: isLoadEarlier ? Boolean(raw?.hasMore && entries.length > 0) : Boolean(raw?.hasMore), oldestSeq }
 }
 
 const readDraft = (key: string): StoredDraft => {
@@ -77,6 +94,9 @@ export function ChatView({
   const [entries, setEntries] = useState<Entry[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
+  const [prependToken, setPrependToken] = useState(0)
+  const [initialLoaded, setInitialLoaded] = useState(() => !topic)
   const [liveControls, setLiveControls] = useState<Control[]>([])
   const [liveCommands, setLiveCommands] = useState<NativeCommand[]>([])
   const [probedMap, setProbedMap] = useState<Record<string, Control[]>>({})
@@ -106,6 +126,8 @@ export function ChatView({
   const createdRef = useRef<Topic | undefined>(undefined)
   const lastSeqRef = useRef(0)
   const firstSeqRef = useRef(0)
+  const loadingEarlierRef = useRef(false)
+  const historyGenRef = useRef(0)
   const ackRevRef = useRef(topic?.revision ?? 0)
   const mutatingRef = useRef(false)
   const draftTouchedRef = useRef(false)
@@ -184,8 +206,11 @@ export function ChatView({
 
   useEffect(() => {
     const d = readDraft(draftKey)
+    historyGenRef.current += 1
+    loadingEarlierRef.current = false
     setText(d.text); setFiles(d.files); createIdRef.current = d.clientCreateId || randomId(); createdRef.current = undefined
-    setEntries([]); setHasMore(false); setLiveControls([]); setLiveCommands([])
+    setEntries([]); setHasMore(false); setLoadingEarlier(false); setLoadEarlierError(null)
+    setPrependToken(0); setInitialLoaded(!topic); setLiveControls([]); setLiveCommands([])
     setConflictMsg(null); setHelpError(null); setPrior(undefined); setAttachedSkills([]); setSelectedCommand(null)
     setDismissedTrigger(null); setQuote(null); setCursor(d.text.length)
     lastSeqRef.current = firstSeqRef.current = 0; ackRevRef.current = topic?.revision ?? 0
@@ -304,33 +329,50 @@ export function ChatView({
   }, [env.node?.id, env.node?.online, env.driver?.id, env.cwd, probedMap])
   useEffect(() => { if (!liveControls.length) void refreshControls(false) }, [probeKey, liveControls.length])
 
-  const mergeEntries = (inc: Entry[], updateMeta = false) => {
+  const mergeEntries = useCallback((inc: Entry[], opts?: { updateMeta?: boolean; oldestSeq?: number | null }) => {
+    if (opts?.updateMeta && inc.length) {
+      const ordered = [...inc].sort((a, b) => a.seq - b.seq)
+      const lc = [...ordered].reverse().find((e) => e.type === 'controls')
+      if (lc?.controls) setLiveControls(lc.controls)
+      const lcmd = [...ordered].reverse().find((e) => e.type === 'commands')
+      if (lcmd?.commands) setLiveCommands(lcmd.commands)
+    }
     setEntries((prev) => {
       const m = new Map(prev.map((e) => [e.seq, e]))
       for (const e of inc) m.set(e.seq, e)
       const sorted = [...m.values()].sort((a, b) => a.seq - b.seq)
-      if (sorted.length) { firstSeqRef.current = sorted[0]!.seq; lastSeqRef.current = sorted[sorted.length - 1]!.seq }
-      if (updateMeta) {
-        const lc = [...sorted].reverse().find((e) => e.type === 'controls')
-        if (lc?.controls) setLiveControls(lc.controls)
-        const lcmd = [...sorted].reverse().find((e) => e.type === 'commands')
-        if (lcmd?.commands) setLiveCommands(lcmd.commands)
+      if (sorted.length) {
+        const minSeq = sorted[0]!.seq
+        firstSeqRef.current = opts?.oldestSeq && opts.oldestSeq < minSeq ? opts.oldestSeq : minSeq
+        lastSeqRef.current = sorted[sorted.length - 1]!.seq
+      } else if (opts?.oldestSeq && opts.oldestSeq > 0) {
+        firstSeqRef.current = opts.oldestSeq
       }
       return sorted
     })
-  }
+  }, [])
 
   const syncEntries = useCallback(async (initial: boolean) => {
     if (!topic) return
+    const gen = historyGenRef.current
+    const useInitial = initial || lastSeqRef.current === 0
     try {
-      const url = initial
-        ? `/api/entries?topic=${encodeURIComponent(topic.id)}&limit=${PAGE_LIMIT}`
+      const url = useInitial
+        ? `/api/entries?topic=${encodeURIComponent(topic.id)}&turns=${TURNS_PAGE_SIZE}&envelope=1`
         : `/api/entries?topic=${encodeURIComponent(topic.id)}&after=${lastSeqRef.current}`
-      const inc = await api<Entry[]>(url)
-      if (inc.length || initial) mergeEntries(inc, true)
-      if (initial && inc.length >= PAGE_LIMIT && (inc[0]?.seq ?? 0) > 1) setHasMore(true)
-    } catch (err) { setHelpError((err as Error).message) }
-  }, [topic?.id])
+      const raw = await api<Entry[] | EntriesEnvelope>(url)
+      if (gen !== historyGenRef.current) return
+      const parsed = useInitial
+        ? parseEntriesResponse(raw, false)
+        : { entries: Array.isArray(raw) ? raw : (raw?.entries ?? []), hasMore: false, oldestSeq: null }
+      if (parsed.entries.length || useInitial) mergeEntries(parsed.entries, { updateMeta: true, oldestSeq: parsed.oldestSeq })
+      if (useInitial) { setHasMore(parsed.hasMore); setInitialLoaded(true) }
+    } catch (err) {
+      if (gen !== historyGenRef.current) return
+      setHelpError((err as Error).message)
+      if (initial) setInitialLoaded(true)
+    }
+  }, [topic?.id, mergeEntries])
 
   useEffect(() => {
     if (!topic) return
@@ -356,14 +398,26 @@ export function ChatView({
   const timelineEntries = useMemo(() => entries.filter((e) => e.type !== 'commands'), [entries])
   const contextUsage = useMemo(() => extractContextUsage(timelineEntries), [timelineEntries])
 
-  const loadEarlier = async () => {
-    if (!topic || !hasMore || !firstSeqRef.current || loadingEarlier) return
-    setLoadingEarlier(true)
+  const loadEarlier = useCallback(async () => {
+    if (!topic || !hasMore || !firstSeqRef.current || loadingEarlierRef.current) return
+    const gen = historyGenRef.current
+    loadingEarlierRef.current = true
+    setLoadingEarlier(true); setLoadEarlierError(null)
     try {
-      const older = await api<Entry[]>(`/api/entries?topic=${encodeURIComponent(topic.id)}&before=${firstSeqRef.current}&limit=${PAGE_LIMIT}`)
-      mergeEntries(older); setHasMore(older.length >= PAGE_LIMIT && (older[0]?.seq ?? 0) > 1)
-    } catch (err) { toast(err as Error) } finally { setLoadingEarlier(false) }
-  }
+      const url = `/api/entries?topic=${encodeURIComponent(topic.id)}&before=${firstSeqRef.current}&turns=${TURNS_PAGE_SIZE}&envelope=1`
+      const raw = await api<Entry[] | EntriesEnvelope>(url)
+      if (gen !== historyGenRef.current) return
+      const parsed = parseEntriesResponse(raw, true)
+      if (parsed.entries.length) mergeEntries(parsed.entries, { oldestSeq: parsed.oldestSeq })
+      setHasMore(parsed.hasMore)
+      setPrependToken((n) => n + 1)
+    } catch (err) {
+      if (gen !== historyGenRef.current) return
+      setLoadEarlierError((err as Error).message || 'load_earlier_failed')
+    } finally {
+      if (gen === historyGenRef.current) { loadingEarlierRef.current = false; setLoadingEarlier(false) }
+    }
+  }, [topic?.id, hasMore, mergeEntries])
 
   const commitSettings = useCallback(async (nextSettings: Record<string, string>) => {
     const clean = cloneSettings(nextSettings)
@@ -583,6 +637,9 @@ export function ChatView({
           openRequestIds={openRequestIds}
           hasMore={hasMore}
           loadingEarlier={loadingEarlier}
+          loadEarlierError={loadEarlierError}
+          prependToken={prependToken}
+          initialLoaded={initialLoaded}
           onLoadEarlier={() => void loadEarlier()}
           onQuote={(q) => { setQuote(q); editorRef.current?.focus() }}
           onSideQuestion={!isArchived ? (q) => sideQ.openWith({ quote: q }) : undefined}

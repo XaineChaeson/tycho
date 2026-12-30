@@ -213,7 +213,7 @@ function WorkspaceApp() {
                 {route.tab === 'overview' && <OverviewView />}
                 {route.tab === 'inbox' && <InboxView />}
                 {route.tab === 'schedules' && <SchedulesView project={activeProject} />}
-                {route.tab === 'wiki' && <WikiWorkspace />}
+                {route.tab === 'wiki' && <WikiWorkspace initialVaultId={route.wikiVault} initialPath={route.wikiPath} />}
                 {route.tab === 'skills' && <SkillsWorkspace />}
               </div>
             ) : !activeProject ? (
@@ -286,7 +286,17 @@ function WorkspaceApp() {
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} activeProjectId={activeProject?.id} onOpenShortcuts={() => setShortcutsOpen(true)} />
       <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} title={tr('键盘快捷键')} size="sm">
         <div className="flex flex-col gap-2 text-ui">
-          {[[tr('搜索'), `${mod}K`], [tr('新建对话'), `${mod}O`], [tr('收起侧栏'), `${mod}B`], [tr('添加附件'), `${mod}Shift + U`], [tr('聚焦输入框'), `${mod}Shift + F`], [tr('键盘快捷键'), `${mod}/`], [tr('换行'), 'Shift + Enter']].map(([lbl, k]) => (
+          {[
+            [tr('搜索'), `${mod}K`],
+            [tr('新建对话'), `${mod}O`],
+            [tr('收起侧栏'), `${mod}B`],
+            [tr('聚焦输入框'), `${mod}Shift + F`],
+            [tr('添加附件'), `${mod}Shift + U`],
+            [tr('侧边追问'), 'Alt + B'],
+            [tr('发送消息'), 'Enter'],
+            [tr('换行'), 'Shift + Enter'],
+            [tr('键盘快捷键'), `${mod}/`],
+          ].map(([lbl, k]) => (
             <div key={lbl} className="flex items-center justify-between gap-2"><span>{lbl}</span><kbd className="rounded-chip border border-border-subtle bg-subtle px-1.5 py-0.5 font-code text-micro text-content-secondary">{k}</kbd></div>
           ))}
           <small className="pt-1 text-caption text-content-secondary">{tr('将文件拖到对话，或直接粘贴到输入框。')}</small>

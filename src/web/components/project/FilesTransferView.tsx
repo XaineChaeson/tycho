@@ -10,10 +10,11 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectLabel } from '../../lib/ui-helpers.ts'
 import { AttachmentLightbox } from '../chat/AttachmentLightbox.tsx'
 import type { RemoteDirEntry, RemoteFileTarget } from '../chat/remote-file-helpers.ts'
 import {
-  Button, Checkbox, Collapsible, Dialog, ErrorState, IdChip, LoadingState,
+  Button, Checkbox, Collapsible, Dialog, ErrorState, FolderPickerField, IdChip, LoadingState,
   Lozenge, PageHeader, Select, SettingsGroup, cn, toast,
 } from '../ui/index.ts'
 import { CODE_BLOCK_CLS, Callout, INPUT_CLS, SimpleTable, bytes, useConfirm } from '../settings/shared.tsx'
@@ -235,7 +236,7 @@ export function FilesTransferView({
         <div className="flex min-w-0 flex-col gap-4">
           <PageHeader
             title={tr('项目文件')}
-            subtitle={project.name}
+            subtitle={formatProjectLabel(project, state.projects)}
             actions={
               <>
                 <input
@@ -700,11 +701,11 @@ export function FilesTransferView({
                     />
                   </Field>
                   <Field label={tr('目标父目录')}>
-                    <Select
+                    <FolderPickerField
+                      node={sel}
                       ariaLabel={tr('目标父目录')}
                       value={dlg.cwd}
-                      options={(sel?.folders ?? []).map((f) => ({ value: f, label: f, mono: true }))}
-                      onValueChange={(val) => setDlg((p) => (p?.kind === 'tx' ? { ...p, cwd: val } : p))}
+                      onChange={(val) => setDlg((p) => (p?.kind === 'tx' ? { ...p, cwd: val } : p))}
                     />
                   </Field>
                   <Field label={tr('原生工具')}>
@@ -724,7 +725,6 @@ export function FilesTransferView({
         {dlg?.kind === 'hb' && (() => {
           const origin = dlg.topic.from ? state.topics.find((t) => t.id === dlg.topic.from) : undefined
           const originCwd = dlg.rec?.sourceCwd || origin?.cwd || hbDest?.folders[0] || ''
-          const folders = hbDest ? [...new Set([originCwd, ...hbDest.folders].filter(Boolean))] : originCwd ? [originCwd] : []
           return (
             <div className="flex flex-col gap-3">
               <div className="font-medium text-content">{`${dlg.topic.name} → ${hbDest?.name || '?'} · ${originCwd}`}</div>
@@ -735,20 +735,21 @@ export function FilesTransferView({
               />
               {!dlg.inPlace ? (
                 <Field label={tr('原目标目录')}>
-                  <Select
+                  <FolderPickerField
+                    node={hbDest}
                     ariaLabel={tr('原目标目录')}
                     value={dlg.targetFolder}
-                    options={folders.map((f) => ({ value: f, label: f, mono: true }))}
-                    onValueChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, targetFolder: val } : p))}
+                    onChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, targetFolder: val } : p))}
                   />
                 </Field>
               ) : (
                 <Field label={tr('暂存目录（可选，原目录有改动时使用）')}>
-                  <Select
+                  <FolderPickerField
+                    node={hbDest}
                     ariaLabel={tr('暂存目录（可选，原目录有改动时使用）')}
                     value={dlg.staging}
-                    options={[{ value: '', label: tr('不指定暂存目录') }, ...folders.map((f) => ({ value: f, label: f, mono: true }))]}
-                    onValueChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, staging: val } : p))}
+                    emptyOptionLabel={tr('不指定暂存目录')}
+                    onChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, staging: val } : p))}
                   />
                 </Field>
               )}

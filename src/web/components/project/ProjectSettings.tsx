@@ -1,10 +1,11 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle, Archive, ArchiveRestore, ArrowRight, Cpu, FolderCog, Share2, Sliders,
   Sparkles, Trash2, Users, Webhook,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import type { Control, Driver, Machine, Project } from '../../../contracts/api.ts'
+import type { Catalog } from '../../../modules/identity/groups.ts'
 import { api } from '../../lib/api.ts'
 import {
   applyModelChange, effectiveEffortControl, eligibleMachines, isEffortControl,
@@ -16,21 +17,23 @@ import {
 } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
-  Button, Checkbox, FolderPickerField, Lozenge, PageHeader, Select, SettingRow, SettingsGroup,
+  Button, CategorySelect, Checkbox, FolderPickerField, Lozenge, PageHeader, Select, SettingRow, SettingsGroup,
   StatusDot, Switch, TypedDeleteDialog, cn, toast, type SelectOption,
 } from '../ui/index.ts'
 import {
   Callout, DriverAuthControl, Field, INPUT_CLS, SecretDialog, SignInDialog, SimpleTable,
   TEXTAREA_CLS, loginStateText, useConfirm,
 } from '../settings/shared.tsx'
-import { ProjectAccountSection } from './ProjectAccountSection.tsx'
+import { ProjectWikiMountSection } from '../wiki/WikiFolderScopePicker.tsx'
+import { wt } from '../wiki/wiki-helpers.ts'
+import { ProjectAccountSection, type ProjectAccountActions } from './ProjectAccountSection.tsx'
 
 type ImSourceBrief = { id: string; name: string; project?: string; mode?: string; enabled?: boolean }
 type ImStatusBrief = { sources?: ImSourceBrief[] }
 
 const sigOf = (p: Project) =>
   JSON.stringify([
-    p.name, p.icon, p.group, p.note, p.chat, p.mcp, p.node, p.driver, p.cwd, p.machines, p.contacts,
+    p.name, p.icon, p.group, p.note, p.chat, p.node, p.driver, p.cwd, p.machines, p.contacts,
     p.settings,
   ])
 
@@ -38,15 +41,18 @@ const cloneSettings = (settings?: Record<string, string>): Record<string, string
 
 const toDraft = (p: Project) => ({
   name: p.name, icon: p.icon || '', group: p.group || '', note: p.note || '',
-  chat: p.chat !== false, mcp: Boolean(p.mcp), limited: Boolean(p.machines?.length),
+  chat: p.chat !== false, limited: Boolean(p.machines?.length),
   machines: p.machines ?? [], contacts: p.contacts ?? [],
   node: p.node || '', driver: p.driver || '', cwd: p.cwd || '', settings: cloneSettings(p.settings),
 })
 
-function SelectField({ label, children }: { label: ReactNode; children: ReactNode }) {
+function SelectField({ label, badge, children }: { label: ReactNode; badge?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-caption font-medium text-content-secondary">{label}</span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-caption font-medium text-content-secondary">{label}</span>
+        {badge}
+      </div>
       {children}
     </div>
   )
@@ -59,8 +65,10 @@ export function ProjectSettings({
   project: Project
   section?: ProjectSettingsSection
 }) {
-  const { tr, trLabel } = useLocale()
+  const { tr, trLabel, lang } = useLocale()
+  const t = (zh: string, en: string, ...vals: Array<string | number>) => wt(trLabel, lang, zh, en, ...vals)
   const state = useStateSnapshot()
+  const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
 
   const live = state.projects.find((x) => x.id === project.id) ?? project
@@ -74,6 +82,8 @@ export function ProjectSettings({
   const [baseSig, setBaseSig] = useState(liveSig)
   const [d, setD] = useState(() => toDraft(live))
   const [dirty, setDirty] = useState(false)
+  const [accountDirty, setAccountDirty] = useState(false)
+  const accountActionsRef = useRef<ProjectAccountActions | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveErr, setSaveErr] = useState<string | null>(null)
   const [signInTarget, setSignInTarget] = useState<{ node: Machine; driver: Driver } | null>(null)
@@ -84,16 +94,19 @@ export function ProjectSettings({
   const [probed, setProbed] = useState<Control[] | null>(null)
 
   const syncLive = (p: Project) => { setBaseSig(sigOf(p)); setD(toDraft(p)); setDirty(false); setSaveErr(null) }
+  const discardAll = () => { syncLive(live); accountActionsRef.current?.reset(); setAccountDirty(false) }
   const patch = (next: Partial<typeof d>) => { setD((prev) => ({ ...prev, ...next })); setDirty(true); setSaveErr(null) }
+  const anyDirty = dirty || (section === 'execution' && accountDirty)
 
-  useEffect(() => { syncLive(live) }, [live.id])
+  useEffect(() => { syncLive(live); setAccountDirty(false) }, [live.id])
+  useEffect(() => { if (section !== 'execution') setAccountDirty(false) }, [section])
   useEffect(() => { if (!dirty && liveSig !== baseSig) syncLive(live) }, [liveSig, dirty, baseSig])
   useEffect(() => {
-    if (!dirty) return
+    if (!anyDirty) return
     const onUnload = (e: BeforeUnloadEvent) => { e.preventDefault() }
     window.addEventListener('beforeunload', onUnload)
     return () => window.removeEventListener('beforeunload', onUnload)
-  }, [dirty])
+  }, [anyDirty])
 
   const imQ = useQuery({
     queryKey: ['im-status'],
@@ -102,29 +115,37 @@ export function ProjectSettings({
   })
 
   const eligibleList = d.limited ? allowedNodes.filter((n) => d.machines.includes(n.id)) : allowedNodes
+  const parentNode = parent?.node ? eligibleList.find((n) => n.id === parent.node) : undefined
   const activeNode = eligibleList.find((n) => n.id === d.node)
-  const activeDriver = activeNode
-    ? d.driver
-      ? activeNode.drivers.find((x) => x.id === d.driver)
-      : activeNode.drivers.length === 1
-        ? activeNode.drivers[0]
-        : undefined
+  const effectiveNode = activeNode ?? parentNode
+  const parentDriver = parentNode && parent?.driver
+    ? parentNode.drivers.find((x) => x.id === parent.driver)
     : undefined
+  const activeDriver = effectiveNode
+    ? d.driver
+      ? effectiveNode.drivers.find((x) => x.id === d.driver)
+      : !d.node && parent?.driver
+        ? effectiveNode.drivers.find((x) => x.id === parent.driver)
+        : effectiveNode.drivers.length === 1
+          ? effectiveNode.drivers[0]
+          : undefined
+    : undefined
+  const effectiveCwd = d.cwd || parent?.cwd || ''
 
   useEffect(() => {
     setProbed(null)
-    if (section !== 'execution' || !activeNode?.online || !activeDriver) return
-    if (activeDriver.controls?.some(isModelControl) && !d.cwd) return
+    if (section !== 'execution' || !effectiveNode?.online || !activeDriver) return
+    if (activeDriver.controls?.some(isModelControl) && !effectiveCwd) return
     let alive = true
     api<{ controls?: Control[] }>('/api/driver/controls', {
-      node: activeNode.id,
+      node: effectiveNode.id,
       driver: activeDriver.id,
-      cwd: d.cwd || undefined,
+      cwd: effectiveCwd || undefined,
     })
       .then((r) => { if (alive && r?.controls?.length) setProbed(r.controls) })
       .catch(() => {})
     return () => { alive = false }
-  }, [section, activeNode?.id, activeNode?.online, activeDriver?.id, d.cwd])
+  }, [section, effectiveNode?.id, effectiveNode?.online, activeDriver?.id, effectiveCwd])
 
   const controls = useMemo(
     () => normalizeDriverControls(probed ?? activeDriver?.controls ?? [], activeDriver),
@@ -142,7 +163,7 @@ export function ProjectSettings({
 
   const switchSection = (next: ProjectSettingsSection) => {
     if (next === section) return
-    if (!dirty) {
+    if (!anyDirty) {
       navigateProject(live.id, undefined, 'settings', next)
       return
     }
@@ -152,30 +173,45 @@ export function ProjectSettings({
       label: tr('放弃更改'),
       danger: true,
       run: () => {
-        syncLive(live)
+        discardAll()
         navigateProject(live.id, undefined, 'settings', next)
       },
     })
   }
 
   const saveProject = async () => {
-    if (section === 'general' && !d.name.trim()) { setSaveErr(tr('请填写项目名称')); return }
-    if (section === 'collaboration' && d.limited && d.machines.length === 0) {
+    if (dirty && section === 'general' && !d.name.trim()) { setSaveErr(tr('请填写项目名称')); return }
+    if (dirty && section === 'collaboration' && d.limited && d.machines.length === 0) {
       setSaveErr(tr('请勾选至少一台机器。'))
       return
     }
     setSaving(true)
     setSaveErr(null)
-    const body =
-      section === 'general'
-        ? { id: live.id, name: d.name.trim(), icon: d.icon.trim(), ...(parent ? {} : { group: d.group.trim() }), note: d.note }
-        : section === 'execution'
-          ? { id: live.id, chat: d.chat, node: d.node, driver: d.driver, cwd: d.cwd, settings: cloneSettings(d.settings) }
-          : { id: live.id, mcp: d.mcp, contacts: d.contacts, machines: d.limited ? d.machines : [] }
     try {
-      await api('/api/project', body)
-      setDirty(false)
+      if (dirty) {
+        let clearManaged = false
+        if (section === 'execution' && d.driver !== (live.driver || '') && !accountDirty && live.managedAccountId && live.managedAccountId !== 'native' && live.managedAccountId !== '__native__') {
+          const newAdapter = (activeDriver?.adapter || activeDriver?.id || d.driver || '').toLowerCase()
+          const acc = qc.getQueryData<Catalog>(['accounts'])?.managed?.find((m) => m.id === live.managedAccountId)
+          clearManaged = !acc || !newAdapter || acc.adapter.toLowerCase() !== newAdapter
+        }
+        const body =
+          section === 'general'
+            ? { id: live.id, name: d.name.trim(), icon: d.icon.trim(), ...(parent ? {} : { group: d.group.trim() }), note: d.note }
+            : section === 'execution'
+              ? { id: live.id, chat: d.chat, node: d.node, driver: d.driver, cwd: d.cwd, settings: cloneSettings(d.settings), ...(clearManaged ? { managedAccountId: null } : {}) }
+              : { id: live.id, contacts: d.contacts, machines: d.limited ? d.machines : [] }
+        await api('/api/project', body)
+        setDirty(false)
+      }
+      if (section === 'execution' && accountDirty && accountActionsRef.current) {
+        await accountActionsRef.current.save()
+        setAccountDirty(false)
+      }
       await sessionStore.refresh()
+      if (section === 'execution') {
+        await Promise.all([qc.invalidateQueries({ queryKey: ['project-scope', live.id] }), qc.invalidateQueries({ queryKey: ['project-accounts', live.id] })])
+      }
       toast({ title: tr('项目设置已保存'), tone: 'success' })
     } catch (e) {
       setSaveErr((e as Error).message)
@@ -213,19 +249,29 @@ export function ProjectSettings({
     checked ? [...new Set([...list, id])] : list.filter((x) => x !== id)
 
   const nodeOptions = useMemo<SelectOption[]>(() => [
-    { value: '', label: tr('跟随可用机器') },
+    {
+      value: '',
+      label: parent && parentNode
+        ? t('继承主项目（{0}）', 'Inherit parent ({0})', parentNode.name)
+        : tr('跟随可用机器'),
+    },
     ...eligibleList.map((n) => ({
       value: n.id, label: n.name, description: n.online ? n.platform : tr('离线'),
       statusDot: (n.online ? 'online' : 'offline') as 'online' | 'offline',
     })),
-  ], [eligibleList, tr])
+  ], [eligibleList, parent, parentNode, tr, trLabel, lang])
 
   const driverOptions = useMemo<SelectOption[]>(() => [
-    { value: '', label: tr('使用机器默认工具') },
-    ...(activeNode?.drivers ?? []).map((dr) => ({
+    {
+      value: '',
+      label: parent && (parentDriver?.label || parent.driver)
+        ? t('继承主项目（{0}）', 'Inherit parent ({0})', parentDriver?.label || parent.driver || '')
+        : tr('使用机器默认工具'),
+    },
+    ...(effectiveNode?.drivers ?? []).map((dr) => ({
       value: dr.id, label: dr.label, description: dr.account || dr.version,
     })),
-  ], [activeNode?.drivers, tr])
+  ], [effectiveNode?.drivers, parent, parentDriver, tr, trLabel, lang])
 
   const projectWebhooks = useMemo(
     () => (imQ.data?.sources ?? []).filter((s) => s.project === live.id),
@@ -338,9 +384,13 @@ export function ProjectSettings({
                     </div>
                   </Field>
                   {!parent && (
-                    <Field label={tr('项目分组')} className="sm:col-span-2">
-                      <input value={d.group} onChange={(e) => patch({ group: e.target.value })} className={INPUT_CLS} />
-                    </Field>
+                    <SelectField label={tr('项目分组')}>
+                      <CategorySelect
+                        ariaLabel={tr('项目分组')}
+                        value={d.group}
+                        onValueChange={(group) => patch({ group })}
+                      />
+                    </SelectField>
                   )}
                   <Field label={tr('项目说明')} className="sm:col-span-2">
                     <textarea rows={5} value={d.note} onChange={(e) => patch({ note: e.target.value })} className={TEXTAREA_CLS} />
@@ -363,7 +413,10 @@ export function ProjectSettings({
                   description={tr('这些设置用于新对话，正在运行的回合沿用原生设置。可在对话中切换原生模型和权限。')}
                 >
                   <div className="grid grid-cols-1 gap-3.5 p-4 sm:grid-cols-2">
-                    <SelectField label={tr('运行位置')}>
+                    <SelectField
+                      label={tr('运行位置')}
+                      badge={!d.node && parent && parentNode ? <Lozenge tone="info">{t('继承主项目', 'Inherited')}</Lozenge> : undefined}
+                    >
                       <Select
                         ariaLabel={tr('运行位置')}
                         value={d.node}
@@ -371,33 +424,43 @@ export function ProjectSettings({
                         options={nodeOptions}
                       />
                     </SelectField>
-                    <SelectField label={tr('对话工作目录')}>
+                    <SelectField
+                      label={tr('对话工作目录')}
+                      badge={!d.cwd && parent?.cwd ? <Lozenge tone="info">{t('继承主项目', 'Inherited')}</Lozenge> : undefined}
+                    >
                       <FolderPickerField
-                        node={activeNode}
+                        node={effectiveNode}
                         value={d.cwd}
                         onChange={(cwd) => patch({ cwd })}
                         ariaLabel={tr('对话工作目录')}
-                        emptyOptionLabel={tr('使用机器默认目录')}
-                        disabled={!activeNode}
+                        emptyOptionLabel={
+                          parent?.cwd
+                            ? t('继承主项目（{0}）', 'Inherit parent ({0})', parent.cwd)
+                            : tr('使用机器默认目录')
+                        }
+                        disabled={!effectiveNode}
                       />
                     </SelectField>
-                    <SelectField label={tr('Harness 与账号')}>
+                    <SelectField
+                      label={tr('Harness 与账号')}
+                      badge={!d.driver && parent?.driver ? <Lozenge tone="info">{t('继承主项目', 'Inherited')}</Lozenge> : undefined}
+                    >
                       <Select
                         ariaLabel={tr('Harness 与账号')}
-                        disabled={!activeNode}
+                        disabled={!effectiveNode}
                         value={d.driver}
                         onValueChange={(driver) => patch({ driver, settings: {} })}
                         options={driverOptions}
                       />
                     </SelectField>
-                    {activeNode && activeDriver && (
+                    {effectiveNode && activeDriver && (
                       <div className="flex items-end justify-between gap-2 pb-0.5">
                         <StatusDot
                           tone={activeDriver.login === true ? 'ok' : activeDriver.login === false ? 'warn' : 'muted'}
-                          label={`${activeNode.name} · ${loginStateText(activeDriver, tr)}`}
+                          label={`${effectiveNode.name} · ${loginStateText(activeDriver, tr)}`}
                         />
                         <DriverAuthControl
-                          node={activeNode}
+                          node={effectiveNode}
                           driver={activeDriver}
                           onSignIn={(n, dr) => setSignInTarget({ node: n, driver: dr })}
                         />
@@ -448,7 +511,14 @@ export function ProjectSettings({
                   </SettingsGroup>
                 )}
 
-                <ProjectAccountSection project={live} activeNode={activeNode} activeDriver={activeDriver} />
+                <ProjectAccountSection
+                  project={live}
+                  parent={parent}
+                  activeNode={effectiveNode}
+                  activeDriver={activeDriver}
+                  onDirtyChange={setAccountDirty}
+                  actionsRef={accountActionsRef}
+                />
               </>
             )}
 
@@ -461,7 +531,7 @@ export function ProjectSettings({
                   actions={
                     <Button size="sm" onClick={() => navigateSettings('nodes')}>
                       <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{tr('前往账号与机器')}</span>
+                      <span>{t('前往节点与工具', 'Open nodes & tools')}</span>
                     </Button>
                   }
                 >
@@ -577,33 +647,27 @@ export function ProjectSettings({
                   )}
                 </SettingsGroup>
 
+                <ProjectWikiMountSection project={live} parent={parent} allProjects={state.projects} />
+
                 <SettingsGroup
                   icon={<Share2 className="h-4 w-4" />}
-                  title={tr('外部客户端')}
-                  description={tr('先启用项目 MCP 并保存设置，再为每个外部客户端单独生成密钥。关闭 MCP 并保存会撤销已有密钥。')}
+                  title={t('外部客户端连接', 'External client connections')}
+                  description={t(
+                    'Tycho 内置对话已自动按项目授权挂载知识库与协作工具，此处仅用于给 Cursor / VS Code / 外部终端生成或撤销外部接入密钥。',
+                    'Built-in Tycho chats automatically mount project wikis and collaboration tools. Use this section only to mint or revoke access keys for Cursor, VS Code, or CLI clients.',
+                  )}
                 >
-                  <SettingRow label={tr('启用项目 MCP')} description={tr('允许外部 MCP 客户端访问此项目。')}>
-                    <Switch
-                      ariaLabel={tr('启用项目 MCP')}
-                      checked={d.mcp}
-                      onCheckedChange={(v) => {
-                        if (!v && live.mcp) {
-                          ask({
-                            title: tr('确认关闭项目 MCP'),
-                            desc: tr('关闭项目 MCP 将立即撤销所有已颁发的外部客户端密钥，确定继续？'),
-                            label: tr('确定'),
-                            danger: true,
-                            run: () => patch({ mcp: false }),
-                          })
-                        } else {
-                          patch({ mcp: v })
-                        }
-                      }}
-                    />
-                  </SettingRow>
-                  <SettingRow label={tr('外部客户端')}>
+                  <SettingRow
+                    label={t('外部客户端接入密钥', 'External access keys')}
+                    description={
+                      live.archived
+                        ? t('已归档项目无法生成外部密钥。', 'Archived projects cannot mint external keys.')
+                        : t('可随时为任意外部 MCP 客户端独立生成密钥，或一键撤销全部外部密钥。', 'Mint keys for external MCP clients directly or revoke all issued keys anytime.')
+                    }
+                  >
                     <Button
                       size="sm"
+                      disabled={Boolean(live.archived)}
                       onClick={async () => {
                         try {
                           const r = await api<{ secret: string }>('/api/mcp', { project: live.id })
@@ -703,12 +767,12 @@ export function ProjectSettings({
         </div>
       </div>
 
-      {dirty && section !== 'danger' && (
+      {anyDirty && section !== 'danger' && (
         <div className="shrink-0 border-t border-accent-stroke bg-panel px-4 py-2.5 shadow-popover">
           <div className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-2 sm:px-2">
             <span className="text-ui font-medium text-content">{tr('未保存的修改')}</span>
             <div className="flex items-center gap-2">
-              <Button size="sm" disabled={saving} onClick={() => syncLive(live)}>{tr('取消')}</Button>
+              <Button size="sm" disabled={saving} onClick={discardAll}>{tr('取消')}</Button>
               <Button size="sm" variant="primary" disabled={saving} onClick={() => void saveProject()}>{tr('保存')}</Button>
             </div>
           </div>

@@ -402,7 +402,10 @@ export function SkillsWorkspace({ embedded = false }: { embedded?: boolean }) {
         <>
           <PageHeader
             title={trLabel(undefined, '技能中心')}
-            subtitle={tr('仅在登记和手动更新时从 Git 读取。内容有变化时，请重新选择可用机器。')}
+            subtitle={trLabel(
+              'Fetched from Git on registration and manual refresh; when upstream updates, preview the diff and adopt & sync to authorized machines in one click',
+              '仅在登记和手动更新时从 Git 读取。上游有更新时，可预览差异后一键采纳并同步到已授权机器。',
+            )}
             actions={
               <>
                 <Button size="sm" onClick={() => setSourcesOpen(true)}>
@@ -435,7 +438,10 @@ export function SkillsWorkspace({ embedded = false }: { embedded?: boolean }) {
           ) : !sources.length && !legacy.length ? (
             <EmptyState
               icon={<Sparkles className="h-5 w-5" aria-hidden="true" />} title={tr('还没有登记个人技能源。')}
-              description={tr('仅在登记和手动更新时从 Git 读取。内容有变化时，请重新选择可用机器。')}
+              description={trLabel(
+                'Fetched from Git on registration and manual refresh; when upstream updates, preview the diff and adopt & sync to authorized machines in one click',
+                '仅在登记和手动更新时从 Git 读取。上游有更新时，可预览差异后一键采纳并同步到已授权机器。',
+              )}
               action={<Button size="sm" variant="primary" onClick={() => setSourcesOpen(true)}><Plus className={ICO} aria-hidden="true" />{tr('登记技能源')}</Button>}
             />
           ) : (

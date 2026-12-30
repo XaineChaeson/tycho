@@ -5,9 +5,10 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateGlobal, navigateProject, useRoute } from '../../lib/router.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectLabel, formatProjectNameById } from '../../lib/ui-helpers.ts'
 import {
   Button, Dialog, ErrorState, LoadingState, Lozenge, PageHeader,
-  SegmentedControl, Select, SettingsGroup, Sheet, toast, type StatusTone,
+  SegmentedControl, Select, SettingsGroup, Sheet, TimezoneSelect, cn, toast, type StatusTone,
 } from '../ui/index.ts'
 import { Callout, Field, INPUT_CLS, TEXTAREA_CLS, useConfirm } from '../settings/shared.tsx'
 import type { StatusFilter } from './ScheduleTimeline.tsx'
@@ -115,8 +116,17 @@ export function SchedulesView({ project }: { project?: Project }) {
   const [saveErr, setSaveErr] = useState<string | null>(null)
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['schedules'] })
-  const pName = (id: string) => state.projects.find((p) => p.id === id)?.name || tr('已归档')
+  const pName = (id: string) => formatProjectNameById(id, state.projects, tr('已归档'))
   const modeLabel = (m: string) => ({ independent: tr('独立执行'), work: tr('跟进工作'), conversation: tr('接续原会话') }[m] ?? m)
+  const cronPresets = useMemo(
+    () => [
+      { label: trLabel('Daily 09:00', '每天 09:00'), cron: '0 9 * * *' },
+      { label: trLabel('Weekdays 09:00', '工作日 09:00'), cron: '0 9 * * 1-5' },
+      { label: trLabel('Hourly', '每小时'), cron: '0 * * * *' },
+      { label: trLabel('Mondays 09:00', '每周一 09:00'), cron: '0 9 * * 1' },
+    ],
+    [trLabel],
+  )
 
   const scheduleBadge = (r: Rule) => r.kind === 'interval' || r.everyMs
     ? (
@@ -333,17 +343,18 @@ export function SchedulesView({ project }: { project?: Project }) {
         actions={
           <>
             {!project && (
-              <Select
-                size="sm"
-                className="w-44"
-                ariaLabel={tr('筛选项目')}
-                value={filterPid}
-                onValueChange={(val) => navigateGlobal('schedules', val || undefined)}
-                options={[
-                  { value: '', label: tr('全部项目') },
-                  ...activeProjects.map((p) => ({ value: p.id, label: p.name })),
-                ]}
-              />
+              <div className="w-44">
+                <Select
+                  size="sm"
+                  ariaLabel={tr('筛选项目')}
+                  value={filterPid}
+                  onValueChange={(val) => navigateGlobal('schedules', val || undefined)}
+                  options={[
+                    { value: '', label: tr('全部项目') },
+                    ...activeProjects.map((p) => ({ value: p.id, label: formatProjectLabel(p, state.projects) })),
+                  ]}
+                />
+              </div>
             )}
             {activeProjects.length > 0 && (
               <Button size="sm" variant="primary" onClick={() => openEditor()}>{tr('新建定时')}</Button>
@@ -407,9 +418,9 @@ export function SchedulesView({ project }: { project?: Project }) {
           </SettingsGroup>
 
           <SettingsGroup title={tr('执行记录')}>
-            {q.data.fires.length === 0
+            {filteredFires.length === 0
               ? <div className="px-4 py-4 text-caption text-content-secondary">—</div>
-              : [...q.data.fires].reverse().map((fi) => renderFire(fi, {
+              : [...filteredFires].reverse().map((fi) => renderFire(fi, {
                 title: q.data.rules.find((r) => r.id === fi.rule)?.title || tr('已删除的定时'),
                 btnLabel: tr('打开记录'),
               }))}
@@ -505,7 +516,7 @@ export function SchedulesView({ project }: { project?: Project }) {
                 ariaLabel={tr('项目')}
                 disabled={Boolean(editId || project)}
                 value={f.project}
-                options={activeProjects.map((p) => ({ value: p.id, label: p.name }))}
+                options={activeProjects.map((p) => ({ value: p.id, label: formatProjectLabel(p, state.projects) }))}
                 onValueChange={(val) => setF((p) => ({ ...p, project: val, work: '' }))}
               />
             </div>
@@ -619,22 +630,49 @@ export function SchedulesView({ project }: { project?: Project }) {
           )}
 
           {f.kind === 'cron' && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label={tr('Cron 表达式')}>
-                <input
-                  value={f.cron}
-                  onChange={(e) => setF((p) => ({ ...p, cron: e.target.value }))}
-                  placeholder={tr('例如 0 9 * * 1-5')}
-                  className={INPUT_CLS}
-                />
-              </Field>
-              <Field label={tr('时区')}>
-                <input
-                  value={f.tz}
-                  onChange={(e) => setF((p) => ({ ...p, tz: e.target.value }))}
-                  className={INPUT_CLS}
-                />
-              </Field>
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={trLabel('Common schedules', '常用预设')}>
+                {cronPresets.map((preset) => {
+                  const active = f.cron.trim() === preset.cron
+                  return (
+                    <button
+                      key={preset.cron}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setF((p) => ({ ...p, cron: preset.cron }))}
+                      className={cn(
+                        'inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1.5 rounded-control border px-2.5 py-1 text-caption font-medium cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui',
+                        active
+                          ? 'border-accent-stroke bg-selected text-accent font-semibold'
+                          : 'border-border bg-card text-content-secondary hover:bg-hover hover:text-content',
+                      )}
+                    >
+                      <span>{preset.label}</span>
+                      <code translate="no" className={cn('font-code text-micro', !active && 'text-content-tertiary')}>
+                        {preset.cron}
+                      </code>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label={tr('Cron 表达式')}>
+                  <input
+                    value={f.cron}
+                    onChange={(e) => setF((p) => ({ ...p, cron: e.target.value }))}
+                    placeholder={tr('例如 0 9 * * 1-5')}
+                    className={cn(INPUT_CLS, 'font-code')}
+                  />
+                </Field>
+                <div className="flex flex-col gap-1">
+                  <span className="text-caption font-medium text-content-secondary">{tr('时区')}</span>
+                  <TimezoneSelect
+                    ariaLabel={tr('时区')}
+                    value={f.tz}
+                    onValueChange={(tz) => setF((p) => ({ ...p, tz }))}
+                  />
+                </div>
+              </div>
             </div>
           )}
 

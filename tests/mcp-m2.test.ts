@@ -123,7 +123,10 @@ test('scoped MCP driver snapshots, single approval, scheduled policy and revalid
   await assert.rejects(callTool(base, await grant('wiki'), statusTool))
   await assert.rejects(callTool(base, token, upgradeTool, { ...baseArgs, automatic: true }))
   await assert.rejects(callTool(base, token, upgradeTool, { ...baseArgs, command: 'no' }))
-  await assert.rejects(callTool(base, nodeToken, upgradeTool, { ...baseArgs, project_id: parent.id }))
+  const outOfScope = await api('project', { name: 'PeerOnly', machines: [peer.id] })
+  const archivedProj = await api('project', { name: 'ArchivedProj', archived: true, machines: ['local', peer.id] })
+  await assert.rejects(callTool(base, nodeToken, upgradeTool, { ...baseArgs, project_id: outOfScope.id }))
+  await assert.rejects(callTool(base, nodeToken, upgradeTool, { ...baseArgs, project_id: archivedProj.id }))
 
   // 2. Idempotent pending request, atomic single approval, and stripped receipt output
   const first = await requestUpgrade('one')

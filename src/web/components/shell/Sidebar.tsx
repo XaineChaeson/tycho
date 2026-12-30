@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
   ArchiveRestore,
@@ -23,7 +24,9 @@ import { api } from '../../lib/api.ts'
 import { useLocale, useTheme } from '../../lib/i18n-react.ts'
 import { navigateGlobal, navigateProject, navigateSettings, type Route } from '../../lib/router.ts'
 import { sessionStore, useSession } from '../../lib/store.ts'
+import { formatProjectLabel } from '../../lib/ui-helpers.ts'
 import { TychoLogo } from '../ui/BrandMark.tsx'
+import { CategorySelect } from '../ui/CategorySelect.tsx'
 import { Menu, MenuItem } from '../ui/Menu.tsx'
 import { AlertDialog, Dialog } from '../ui/overlays.tsx'
 import { Button, INPUT_CLS, Lozenge, cn } from '../ui/primitives.tsx'
@@ -61,7 +64,7 @@ export function Sidebar({
 }) {
   const { tr, lang, setLanguage } = useLocale()
   const { theme, setTheme } = useTheme()
-  const { state, streamOnline } = useSession()
+  const { state, status, streamOnline } = useSession()
 
   const [folds, setFolds] = useState<Record<string, boolean>>({})
   const [archivedOpen, setArchivedOpen] = useState(false)
@@ -162,7 +165,28 @@ export function Sidebar({
     return s
   }, [state.activity?.inflightTopicIds, state.topics])
 
-  const pendingCount = state.activity?.pendingNativeRequests.length ?? 0
+  const inboxExtraQ = useQuery({
+    queryKey: ['inbox', 'badge'],
+    staleTime: 30_000,
+    enabled: status === 'ready',
+    queryFn: async () => {
+      const [propRes, cardRes, handoffs, ops] = await Promise.all([
+        api<{ items?: Array<{ state: string }> }>('/api/proposals').catch(() => ({ items: [] })),
+        api<{ items?: Array<{ status: string }> }>('/api/action-cards').catch(() => ({ items: [] })),
+        api<Array<{ state: string }>>('/api/handoffs').catch(() => []),
+        api<Array<{ state: string; at: number }>>('/api/operations').catch(() => []),
+      ])
+      const cutoff = Date.now() - 900_000
+      return (
+        (propRes.items ?? []).filter((p) => p.state === 'pending').length +
+        (cardRes.items ?? []).filter((c) => c.status === 'open' || c.status === 'in_progress').length +
+        handoffs.filter((h) => h.state === 'pending').length +
+        ops.filter((op) => op.state === 'pending' && op.at >= cutoff).length
+      )
+    },
+  })
+
+  const pendingCount = (state.activity?.pendingNativeRequests.length ?? 0) + (inboxExtraQ.data ?? 0)
   const onlineCount = state.nodes.filter((n) => n.online).length
   const projectGroupOrder = state.projectGroupOrder
 
@@ -294,13 +318,15 @@ export function Sidebar({
                 <small className="ml-auto tabular">{archived.length}</small>
               </button>
               {archivedOpen &&
-                archived.map((ap) => (
+                archived.map((ap) => {
+                  const apLabel = formatProjectLabel(ap, state.projects)
+                  return (
                   <div
                     key={ap.id}
                     className="flex items-center gap-1.5 rounded-control px-2 py-1 text-caption text-content-secondary"
                   >
                     <ProjectBadge project={ap} />
-                    <span className="min-w-0 flex-1 truncate">{ap.name}</span>
+                    <span title={apLabel} className="min-w-0 flex-1 truncate">{apLabel}</span>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -310,7 +336,7 @@ export function Sidebar({
                       onClick={async () => {
                         try {
                           await api('/api/project', { id: ap.id, archived: false })
-                          toast({ title: tr('已恢复项目「{0}」', ap.name), tone: 'success' })
+                          toast({ title: tr('已恢复项目「{0}」', apLabel), tone: 'success' })
                           await sessionStore.refresh()
                         } catch (e) {
                           toast(e as Error)
@@ -330,7 +356,8 @@ export function Sidebar({
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
                   </div>
-                ))}
+                  )
+                })}
             </div>
           ) : undefined
         }
@@ -726,15 +753,14 @@ function ProjectEditorDialog({
           />
         </label>
         {!parent && !p?.parent && (
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-caption font-medium text-content-secondary">{tr('分组')}</span>
-            <input
+            <CategorySelect
+              ariaLabel={tr('分组')}
               value={group}
-              placeholder={tr('未分类')}
-              onChange={(e) => setGroup(e.target.value)}
-              className={INPUT_CLS}
+              onValueChange={setGroup}
             />
-          </label>
+          </div>
         )}
         <label className="flex flex-col gap-1">
           <span className="text-caption font-medium text-content-secondary">{tr('说明')}</span>

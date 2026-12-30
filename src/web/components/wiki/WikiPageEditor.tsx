@@ -12,7 +12,8 @@ import {
   Switch, Tooltip, cn, toast,
 } from '../ui/index.ts'
 import {
-  humanizeFolderPath, parsePageFrontmatter, serializePageFrontmatter, wt,
+  derivePageAudienceProjects, formatWikiProjectLabel, humanizeFolderPath,
+  parsePageFrontmatter, serializePageFrontmatter, wt,
   type FrontmatterFields, type FullPage, type PageSummary, type Vault,
 } from './wiki-helpers.ts'
 
@@ -32,6 +33,7 @@ export type WikiPageEditorProps = {
   allPages: PageSummary[]
   folderLabels: Readonly<Record<string, string>>
   project?: Project
+  projects?: Project[]
   onSaved: (savedPath: string, status?: string) => Promise<void>
   onCancel: () => void
   onDirtyChange?: (dirty: boolean) => void
@@ -50,7 +52,7 @@ function validateSourceYaml(raw: string): boolean {
 
 export function WikiPageEditor(props: WikiPageEditorProps) {
   const {
-    vault, page, targetPath, initialTitle, allPages, folderLabels, project,
+    vault, page, targetPath, initialTitle, allPages, folderLabels, project, projects = [],
     onSaved, onCancel, onDirtyChange,
   } = props
   const { tr, trLabel, lang } = useLocale()
@@ -232,6 +234,12 @@ export function WikiPageEditor(props: WikiPageEditorProps) {
 
   const folderDir = targetPath.split('/').slice(0, -1).join('/')
   const folderHuman = humanizeFolderPath(folderDir, folderLabels, lang)
+  const audienceProjects = useMemo(
+    () => (fields.alwaysLoad
+      ? derivePageAudienceProjects(targetPath, vault, projects, page?.path === targetPath ? page.audienceProjects : undefined)
+      : []),
+    [fields.alwaysLoad, targetPath, vault, projects, page?.path, page?.audienceProjects],
+  )
   const propSummaryCount =
     fields.tags.length +
     (fields.summary.trim() ? 1 : 0) +
@@ -353,23 +361,52 @@ export function WikiPageEditor(props: WikiPageEditorProps) {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-control border border-border-subtle bg-card px-3 py-2">
-                <Tooltip content={t('开启后，该页面会自动带入关联项目的 AI 对话上下文', 'Automatically included in linked project AI context')}>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Sparkles className={`${ICO} shrink-0 text-status-info-fg`} aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-ui font-medium text-content">{t('AI 自动加载', 'AI auto-load')}</div>
-                      <div className="text-micro text-content-secondary">
-                        {t('自动带入关联项目的 AI 上下文', 'Auto-load into project AI chats')}
+              <div className="flex flex-col gap-2 rounded-control border border-border-subtle bg-card px-3 py-2">
+                <div className="flex items-center justify-between gap-3">
+                  <Tooltip content={t('开启后，该页面会自动带入关联项目的 AI 对话上下文', 'Automatically included in linked project AI context')}>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Sparkles className={`${ICO} shrink-0 text-status-info-fg`} aria-hidden="true" />
+                      <div className="min-w-0">
+                        <div className="text-ui font-medium text-content">{t('AI 自动加载', 'AI auto-load')}</div>
+                        <div className="text-micro text-content-secondary">
+                          {t('自动带入关联项目的 AI 上下文', 'Auto-load into project AI chats')}
+                        </div>
                       </div>
                     </div>
+                  </Tooltip>
+                  <Switch
+                    checked={fields.alwaysLoad}
+                    onCheckedChange={(checked) => setFields((prev) => ({ ...prev, alwaysLoad: checked }))}
+                    ariaLabel={t('AI 自动加载', 'AI auto-load')}
+                  />
+                </div>
+                {fields.alwaysLoad && (
+                  <div className="flex flex-wrap items-center gap-1 border-t border-border-subtle pt-2 text-micro">
+                    <span className="text-content-secondary">{t('生效项目：', 'Applies to:')}</span>
+                    {audienceProjects.length > 0 ? (
+                      <>
+                        {audienceProjects.slice(0, 6).map((ap) => (
+                          <span
+                            key={ap.id}
+                            className="inline-flex items-center gap-1 rounded-lozenge border border-border-subtle bg-subtle px-1.5 py-0.5 text-content"
+                          >
+                            <span>{formatWikiProjectLabel(ap, projects)}</span>
+                            {ap.mode === 'inherited' && (
+                              <span className="text-content-tertiary">{t('继承', 'inherited')}</span>
+                            )}
+                          </span>
+                        ))}
+                        {audienceProjects.length > 6 && (
+                          <span className="text-content-tertiary tabular">{`+${audienceProjects.length - 6}`}</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-content-tertiary">
+                        {t('暂无项目可读此目录', 'No projects can read this folder')}
+                      </span>
+                    )}
                   </div>
-                </Tooltip>
-                <Switch
-                  checked={fields.alwaysLoad}
-                  onCheckedChange={(checked) => setFields((prev) => ({ ...prev, alwaysLoad: checked }))}
-                  ariaLabel={t('AI 自动加载', 'AI auto-load')}
-                />
+                )}
               </div>
 
               <div className="flex flex-col gap-1">

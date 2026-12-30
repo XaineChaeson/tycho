@@ -15,6 +15,7 @@ import { beginDrain, checkDrainComplete, route as maintenance } from '../host/ma
 import { route as admin } from '../host/routes/inspect.ts'
 import { Host, type Config } from '../host/server.ts'
 import { applyDeltaToStagedLegacy, exportPostCutoverDelta, verifyDeltaBundle } from '../migration/delta.ts'
+import { cancelActionCard, completeActionCard, startActionCard, type ActionCard } from '../modules/action-cards.ts'
 import { backupRoute, createBackup, restoreBackup, runDoctor, verifyBackup } from '../modules/backup.ts'
 import { route as continuity } from '../modules/continuity.ts'
 import { Handoff, route as handoff } from '../modules/handoff.ts'
@@ -109,6 +110,83 @@ export function createHost(config: Config): Host {
     ...config,
     publicRoute: (req) => (req.url.pathname === '/mcp' || req.url.pathname === '/wiki-mcp' ? mcp.publicRoute(req) : im.publicRoute(req)),
     routes: [admin, maintenance, backupRoute(), proposals, operations.route, continuity, sideQuestion, accounts.route, skills.route, handoff, work.route, mcp.route, wiki.route, im.route],
+  })
+  const resolveOrigin = () => {
+    const pub = host.config.publicUrl?.replace(/\/+$/, '')
+    if (pub) return pub
+    const addr = host.server.address()
+    if (addr && typeof addr !== 'string') return `http://127.0.0.1:${addr.port}`
+    return host.config.port ? `http://127.0.0.1:${host.config.port}` : ''
+  }
+  const decideNodeAdmission = (taskId: string, approved: boolean, actor: string) => {
+    const byId = host.auth.listAdmissions(host.store).find((a) => a.id === taskId)
+    const decided = host.auth.decideAdmission(host.store, {
+      ...(byId ? { id: byId.id } : { code: taskId }),
+      decision: approved ? 'approve' : 'deny',
+    })
+    host.hub.changed()
+    const target = decided.issuedNodeId ?? decided.nodeName ?? decided.nodeId ?? decided.id
+    return {
+      accepted: true,
+      title: approved ? '已允许接入' : '已拒绝接入',
+      summary: `操作人：${actor} · 目标：${target}`,
+    }
+  }
+  im.setImHooks(host.hub, {
+    baseUrl: resolveOrigin(),
+    onLoginCommand: (ctx) => {
+      const minted = host.auth.createLoginToken(host.store, { label: `im:${ctx.channel}:${ctx.actor}` })
+      const base = resolveOrigin()
+      return { url: `${base}/login?token=${minted.token}`, expiresAt: minted.expiresAt }
+    },
+    onNodeAdmission: (ctx) => decideNodeAdmission(ctx.taskId, ctx.approved, ctx.actor),
+    onCardAction: async (ctx) => {
+      const approved = /(?:^|:)approve(?::|$)/.test(ctx.eventKey)
+      const rejected = /(?:^|:)reject(?::|$)/.test(ctx.eventKey)
+      ensure(approved || rejected, '不支持的审批动作', 400)
+      const card = host.store.getMeta<ActionCard>('action-card', ctx.taskId)
+      if (card) {
+        if (approved) {
+          if (card.status === 'open') startActionCard(host.hub, card.id, `wecom:${ctx.actor}`)
+          completeActionCard(host.hub, card.id, { actor: `wecom:${ctx.actor}`, summary: `已由企微 ${ctx.actor} 确认` })
+          return { accepted: true, title: '已批准', summary: `${card.title} · 操作人：${ctx.actor}` }
+        }
+        cancelActionCard(host.hub, card.id, { actor: `wecom:${ctx.actor}`, reason: `企微 ${ctx.actor} 拒绝` })
+        return { accepted: true, title: '已拒绝', summary: `${card.title} · 操作人：${ctx.actor}` }
+      }
+      if (host.auth.listAdmissions(host.store).some((a) => a.id === ctx.taskId)) {
+        return decideNodeAdmission(ctx.taskId, approved, ctx.actor)
+      }
+      const op = host.store.getOperation<operations.Operation>(ctx.taskId)
+      if (op && op.state === 'pending') {
+        await operations.route({
+          url: new URL('http://localhost/api/operations'),
+          method: 'POST',
+          body: { id: op.id, decision: approved ? 'approve' : 'reject' },
+          store: host.store,
+          hub: host.hub,
+          driverUpdates: host.driverUpdates,
+          data: host.config.data,
+          login: `wecom:${ctx.actor}`,
+        } as any)
+        return { accepted: true, title: approved ? '已批准' : '已拒绝', summary: `操作 ${op.id} · 操作人：${ctx.actor}` }
+      }
+      const pendingProp = host.store.listPendingProposals<{ id: string }>().find((p) => p.id === ctx.taskId)
+      if (pendingProp) {
+        await proposals({
+          url: new URL('http://localhost/api/proposals'),
+          method: 'POST',
+          body: { id: pendingProp.id, decision: approved ? 'apply' : 'reject' },
+          store: host.store,
+          hub: host.hub,
+          driverUpdates: host.driverUpdates,
+          data: host.config.data,
+          login: `wecom:${ctx.actor}`,
+        } as any)
+        return { accepted: true, title: approved ? '已应用' : '已拒绝', summary: `提议 ${pendingProp.id} · 操作人：${ctx.actor}` }
+      }
+      return { accepted: false, title: '未找到审批单', summary: '未找到对应的待审批记录或已在控制台处理。' }
+    },
   })
   host.onClose.push(accounts.attach(host.hub), operations.attach(host.hub), work.attach(host.hub), im.attach(host.hub))
   return host

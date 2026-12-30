@@ -17,8 +17,9 @@ import {
   Menu, MenuItem, MenuSeparator, SegmentedControl, Sheet, Tooltip, cn, toast,
 } from '../ui/index.ts'
 import {
-  buildWikiPageParams, formatMetaValue, formatReviewDate, humanizeBreadcrumbs,
-  humanizeFolderPath, parsePageFrontmatter, resolveWikiTarget, splitLockedSections, wt,
+  buildWikiPageParams, derivePageAudienceProjects, formatMetaValue, formatReviewDate,
+  formatWikiProjectLabel, humanizeBreadcrumbs, humanizeFolderPath, parsePageFrontmatter,
+  resolveWikiTarget, splitLockedSections, wt,
   type FullPage, type PageSummary, type Revision, type TocItem, type Vault,
 } from './wiki-helpers.ts'
 
@@ -38,6 +39,7 @@ export type WikiPageReaderProps = {
   allPages: PageSummary[]
   folderLabels: Readonly<Record<string, string>>
   project?: Project
+  projects?: Project[]
   readOnly: boolean
   compact?: boolean
   onSelectPath: (path: string) => void
@@ -82,7 +84,7 @@ function stripDuplicateH1(body: string, title: string): string {
 
 export function WikiPageReader(props: WikiPageReaderProps) {
   const {
-    vault, page, allPages, folderLabels, project, readOnly, compact,
+    vault, page, allPages, folderLabels, project, projects = [], readOnly, compact,
     onSelectPath, onGoHome, onEdit, onMove, onDelete, onOpenGraph, onReverted,
   } = props
   const { tr, trLabel, lang, fmtDate } = useLocale()
@@ -100,6 +102,10 @@ export function WikiPageReader(props: WikiPageReaderProps) {
   const parsedFm = useMemo(() => parsePageFrontmatter(page.content || '', page.title), [page.content, page.title])
   const tags = useMemo(() => (page.tags?.length ? page.tags : parsedFm.tags), [page.tags, parsedFm.tags])
   const isAlwaysLoad = Boolean(page.always_load || page.loading === 'resident' || parsedFm.alwaysLoad)
+  const audienceProjects = useMemo(
+    () => (isAlwaysLoad ? derivePageAudienceProjects(page.path, vault, projects, page.audienceProjects) : []),
+    [isAlwaysLoad, page.path, vault, projects, page.audienceProjects],
+  )
   const reviewDate = formatReviewDate(page.review_after ?? parsedFm.reviewAfter)
   const supersededBy = formatMetaValue(page.superseded_by)
   const owner = formatMetaValue(page.owner)
@@ -298,6 +304,38 @@ export function WikiPageReader(props: WikiPageReaderProps) {
                     <span>{tag}</span>
                   </Lozenge>
                 ))}
+              </div>
+            )}
+            {isAlwaysLoad && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-control border border-status-info-stroke bg-status-info-bg/40 px-2.5 py-1.5 text-caption">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-status-info-fg" aria-hidden="true" />
+                <span className="font-medium text-status-info-fg">
+                  {t('自动加载至项目：', 'Auto-loaded in:')}
+                </span>
+                {audienceProjects.length > 0 ? (
+                  <>
+                    {audienceProjects.slice(0, 8).map((ap) => (
+                      <span
+                        key={ap.id}
+                        className="inline-flex items-center gap-1 rounded-lozenge border border-border-subtle bg-card px-2 py-0.5 text-micro text-content"
+                      >
+                        <span>{formatWikiProjectLabel(ap, projects)}</span>
+                        {ap.mode === 'inherited' && (
+                          <span className="text-content-tertiary">{t('继承', 'inherited')}</span>
+                        )}
+                      </span>
+                    ))}
+                    {audienceProjects.length > 8 && (
+                      <span className="text-micro text-content-secondary tabular">
+                        {`+${audienceProjects.length - 8}`}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-content-secondary">
+                    {t('暂无项目可读此目录，请在知识库设置中授权', 'No projects currently have read access to this folder')}
+                  </span>
+                )}
               </div>
             )}
           </header>

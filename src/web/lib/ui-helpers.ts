@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import type { Project } from '../../contracts/api.ts'
 import { toast } from '../components/ui/Toast.tsx'
 import type { StatusTone } from '../components/ui/primitives.tsx'
 import { translator } from '../i18n.ts'
@@ -74,4 +75,28 @@ export function useAsyncForm() {
   }, [])
 
   return { busy, error, setError, reset, run }
+}
+
+export type ProjectLabelInput = Pick<Project, 'id' | 'name' | 'parent'>
+
+/** Formats a project as `Parent · Lead` for child Leads and `project.name` for top-level projects. */
+export function formatProjectLabel(
+  project: ProjectLabelInput,
+  allProjects: ReadonlyArray<ProjectLabelInput>,
+): string {
+  if (!project.parent) return project.name
+  const parent = allProjects.find((p) => p.id === project.parent)
+  return parent ? `${parent.name} · ${project.name}` : project.name
+}
+
+/** Looks up a project by ID and formats it as `Parent · Lead` (or returns fallback when missing). */
+export function formatProjectNameById(
+  id: string | undefined | null,
+  allProjects: ReadonlyArray<ProjectLabelInput>,
+  fallback?: string,
+): string {
+  if (!id) return fallback ?? '—'
+  const project = allProjects.find((p) => p.id === id)
+  if (!project) return fallback ?? translator(getLanguage())('已归档项目')
+  return formatProjectLabel(project, allProjects)
 }

@@ -8,7 +8,7 @@ import { sessionStore } from '../../lib/store.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
 import {
   Button, Checkbox, CodeSnippet, Collapsible, Dialog, EmptyState, ErrorState, Lozenge,
-  SkeletonTable, StatusDot, Switch, Tooltip, cn, toast,
+  SkeletonTable, StatusDot, Switch, TimezoneSelect, Tooltip, cn, toast,
 } from '../ui/index.ts'
 import { Field, INPUT_CLS } from './shared.tsx'
 
@@ -417,14 +417,14 @@ export function DriverUpdatesTab() {
                 className={INPUT_CLS}
               />
             </Field>
-            <Field label={tr('时区')}>
-              <input
+            <div className="flex flex-col gap-1">
+              <span className="text-caption font-medium text-content-secondary">{tr('时区')}</span>
+              <TimezoneSelect
+                ariaLabel={tr('时区')}
                 value={pol.tz}
-                onChange={(e) => setPol((p) => ({ ...p, tz: e.target.value }))}
-                placeholder="Asia/Shanghai"
-                className={INPUT_CLS}
+                onValueChange={(tz) => setPol((p) => ({ ...p, tz }))}
               />
-            </Field>
+            </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3">
             <div className="flex flex-wrap items-center gap-4">

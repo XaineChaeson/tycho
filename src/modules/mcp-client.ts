@@ -133,12 +133,21 @@ export async function runStdioBridge(opts: StdioBridgeOptions): Promise<void> {
   await Promise.allSettled(inFlight)
 }
 
+export function resolveStdioBridgeSecret(env: NodeJS.ProcessEnv = process.env, endpoint?: string): string {
+  const ep = endpoint ?? (env.TYCHO_MCP_ENDPOINT === '/wiki-mcp' ? '/wiki-mcp' : '/mcp')
+  const tokenEnv = typeof env.TYCHO_MCP_TOKEN_ENV === 'string' ? env.TYCHO_MCP_TOKEN_ENV.trim() : ''
+  if (tokenEnv && /^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv)) {
+    const indirect = env[tokenEnv]
+    if (indirect) return indirect
+  }
+  return ep === '/wiki-mcp'
+    ? (env.TYCHO_KNOWLEDGE_TOKEN ?? env.TYCHO_MCP_GRANT ?? '')
+    : (env.TYCHO_MCP_GRANT ?? '')
+}
+
 if (pathToFileURL(process.argv[1] ?? '').href === import.meta.url) {
   const endpoint = process.env.TYCHO_MCP_ENDPOINT === '/wiki-mcp' ? '/wiki-mcp' : '/mcp'
   const url = new URL(endpoint, process.env.TYCHO_MCP_URL)
-  const secret =
-    endpoint === '/wiki-mcp'
-      ? (process.env.TYCHO_KNOWLEDGE_TOKEN ?? process.env.TYCHO_MCP_GRANT ?? '')
-      : (process.env.TYCHO_MCP_GRANT ?? '')
+  const secret = resolveStdioBridgeSecret(process.env, endpoint)
   await runStdioBridge({ url, secret })
 }

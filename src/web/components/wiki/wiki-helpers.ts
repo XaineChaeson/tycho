@@ -7,9 +7,23 @@ export const PINNED_WIKI_PATHS = ['index.md', 'README.md', 'SCHEMA.md'] as const
 export type VaultGrant = {
   readPrefixes?: string[]; writePrefixes?: string[]; pinnedCommit?: string; unrestrictedRead?: boolean
 }
+export type EffectiveVaultAccess = {
+  mode: 'direct' | 'inherited' | 'override' | 'none'
+  inheritedFrom?: string
+  readPrefixes?: string[]
+  writePrefixes?: string[]
+  pinnedCommit?: string
+  writable: boolean
+}
+export type VaultFolderEntry = { path: string; count: number }
+export type AudienceProject = {
+  id: string; name: string; parent?: string; mode: 'direct' | 'inherited' | 'override'
+}
 export type Vault = {
   id: string; name: string; projects: string[]; branch: string; remote?: string; commit?: string; count?: number
   readPrefixes?: string[]; writePrefixes?: string[]; pinnedCommit?: string; grants?: Record<string, VaultGrant>
+  effectiveAccess?: Record<string, EffectiveVaultAccess>
+  folders?: VaultFolderEntry[]
 }
 export type PageSummary = {
   page_id: string; path: string; title: string; summary?: string; status?: string; loading?: string
@@ -20,6 +34,7 @@ export type FullPage = PageSummary & {
   content: string; body: string; blob: string; commit: string; cite: string; content_sha256?: string
   raw_frontmatter?: string; owner?: unknown; scope?: unknown; superseded_by?: unknown
   locked_sections?: string[]; links?: string[]; backlinks: PageSummary[]
+  audienceProjects?: AudienceProject[]
 }
 export type Revision = { time: string; commit: string; parent?: string; title: string }
 export type LintIssueRow = {
@@ -380,16 +395,253 @@ export function extractTopLevelFolders(pages: ReadonlyArray<PageSummary>): strin
   return [...dirs].sort()
 }
 
-export function isProjectVaultReadOnly(vault: Vault | undefined, project: Project | undefined, allProjects: ReadonlyArray<Project>): boolean {
+export function normalizeFolderPrefix(raw: string): string {
+  return raw.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').trim()
+}
+
+export function uniqueFolderPrefixes(list: ReadonlyArray<string>): string[] {
+  return [...new Set(list.map(normalizeFolderPrefix).filter(Boolean))]
+}
+
+export function pathMatchesPrefix(pagePath: string, prefix: string): boolean {
+  const normPath = pagePath.replaceAll('\\', '/').replace(/^\/+/, '')
+  const normPrefix = normalizeFolderPrefix(prefix)
+  if (!normPrefix) return true
+  return normPath === normPrefix || normPath.startsWith(`${normPrefix}/`)
+}
+
+/** Merge writable prefixes into scoped readable prefixes so 403 contradictions cannot be saved. */
+export function ensureWriteReadable(
+  readPrefixes: ReadonlyArray<string>,
+  writePrefixes: ReadonlyArray<string>,
+): string[] {
+  const reads = uniqueFolderPrefixes(readPrefixes)
+  const writes = uniqueFolderPrefixes(writePrefixes)
+  const out = [...reads]
+  for (const w of writes) {
+    if (!out.some((r) => pathMatchesPrefix(w, r))) out.push(w)
+  }
+  return out
+}
+
+export function resolveEffectiveAccess(
+  vault: Vault | undefined,
+  project: Project | undefined,
+  allProjects: ReadonlyArray<Project>,
+  visited: Set<string> = new Set(),
+): EffectiveVaultAccess {
+  if (!vault || !project || visited.has(project.id)) return { mode: 'none', writable: false }
+  const fromBackend = vault.effectiveAccess?.[project.id]
+  if (fromBackend) return fromBackend
+
+  visited.add(project.id)
+  const parent = project.parent
+    ? allProjects.find((p) => p.id === project.parent && !p.archived)
+    : undefined
+  const parentAccess = parent
+    ? resolveEffectiveAccess(vault, parent, allProjects, visited)
+    : { mode: 'none' as const, writable: false }
+
+  const ownGrant = vault.grants?.[project.id]
+  const ownDirect = vault.projects.includes(project.id)
+
+  if (parent && parentAccess.mode !== 'none') {
+    if (ownGrant) {
+      const readPrefixes = ownGrant.unrestrictedRead
+        ? undefined
+        : (ownGrant.readPrefixes !== undefined ? ownGrant.readPrefixes : parentAccess.readPrefixes)
+      const writePrefixes = ownGrant.writePrefixes !== undefined ? ownGrant.writePrefixes : parentAccess.writePrefixes
+      const pinnedCommit = parentAccess.pinnedCommit ?? ownGrant.pinnedCommit
+      const writable = !pinnedCommit && (writePrefixes !== undefined ? writePrefixes.length > 0 : parentAccess.writable)
+      return { mode: 'override', inheritedFrom: parent.id, readPrefixes, writePrefixes, pinnedCommit, writable }
+    }
+    return {
+      mode: 'inherited',
+      inheritedFrom: parent.id,
+      readPrefixes: parentAccess.readPrefixes,
+      writePrefixes: parentAccess.writePrefixes,
+      pinnedCommit: parentAccess.pinnedCommit,
+      writable: parentAccess.writable,
+    }
+  }
+
+  if (ownGrant || ownDirect) {
+    const readPrefixes = ownGrant
+      ? (ownGrant.unrestrictedRead ? undefined : ownGrant.readPrefixes)
+      : vault.readPrefixes
+    const writePrefixes = ownGrant?.writePrefixes !== undefined ? ownGrant.writePrefixes : vault.writePrefixes
+    const pinnedCommit = ownGrant?.pinnedCommit ?? vault.pinnedCommit
+    const writable = !pinnedCommit && (writePrefixes !== undefined ? writePrefixes.length > 0 : true)
+    return { mode: 'direct', readPrefixes, writePrefixes, pinnedCommit, writable }
+  }
+  return { mode: 'none', writable: false }
+}
+
+export function isProjectVaultReadOnly(
+  vault: Vault | undefined,
+  project: Project | undefined,
+  allProjects: ReadonlyArray<Project>,
+): boolean {
   if (!project || !vault) return false
-  const parent = project.parent ? allProjects.find((p) => p.id === project.parent) : undefined
-  const grant = vault.grants?.[project.id] ?? { readPrefixes: vault.readPrefixes, writePrefixes: vault.writePrefixes, pinnedCommit: vault.pinnedCommit }
-  const pGrant = parent ? vault.grants?.[parent.id] : undefined
-  return Boolean(
-    grant?.pinnedCommit || pGrant?.pinnedCommit || vault.pinnedCommit ||
-    (Array.isArray(grant?.writePrefixes) && !grant.writePrefixes.length) ||
-    (Array.isArray(pGrant?.writePrefixes) && !pGrant.writePrefixes.length),
-  )
+  const access = resolveEffectiveAccess(vault, project, allProjects)
+  if (access.mode === 'none') return true
+  return !access.writable || Boolean(access.pinnedCommit)
+}
+
+export function getProjectDefaultFolder(
+  vault: Vault | undefined,
+  project: Project | undefined,
+  allProjects: ReadonlyArray<Project>,
+): string {
+  if (!project || !vault) return ''
+  const access = resolveEffectiveAccess(vault, project, allProjects)
+  return normalizeFolderPrefix(access.writePrefixes?.[0] ?? '')
+}
+
+export function extractVaultFolders(
+  vault: Vault | undefined,
+  pages?: ReadonlyArray<PageSummary>,
+  extraFolders?: ReadonlyArray<string>,
+): VaultFolderEntry[] {
+  const counts = new Map<string, number>()
+  for (const entry of vault?.folders ?? []) {
+    const clean = normalizeFolderPrefix(entry.path)
+    if (clean) counts.set(clean, Math.max(counts.get(clean) ?? 0, entry.count))
+  }
+  if (pages?.length) {
+    const pageCounts = new Map<string, number>()
+    for (const p of pages) {
+      if (p.status === 'deprecated') continue
+      const parts = p.path.replaceAll('\\', '/').split('/').filter(Boolean)
+      for (let i = 0; i < parts.length - 1; i++) {
+        const fp = parts.slice(0, i + 1).join('/')
+        pageCounts.set(fp, (pageCounts.get(fp) ?? 0) + 1)
+      }
+    }
+    for (const [fp, cnt] of pageCounts) {
+      if (!counts.has(fp)) counts.set(fp, cnt)
+    }
+  }
+  for (const dir of extraFolders ?? []) {
+    const clean = normalizeFolderPrefix(dir)
+    if (clean && !counts.has(clean)) counts.set(clean, 0)
+  }
+  return [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+    .map(([path, count]) => ({ path, count }))
+}
+
+export function derivePageAudienceProjects(
+  pagePath: string,
+  vault: Vault | undefined,
+  allProjects: ReadonlyArray<Project>,
+  backendAudience?: ReadonlyArray<AudienceProject>,
+): AudienceProject[] {
+  if (Array.isArray(backendAudience)) return [...backendAudience]
+  if (!vault || !pagePath) return []
+  const active = allProjects.filter((p) => !p.archived)
+  const out: AudienceProject[] = []
+  for (const p of active) {
+    const access = resolveEffectiveAccess(vault, p, allProjects)
+    if (access.mode === 'none') continue
+    const reads = access.readPrefixes
+    const canRead = !reads || reads.length === 0 || reads.some((pre) => pathMatchesPrefix(pagePath, pre))
+    if (!canRead) continue
+    out.push({ id: p.id, name: p.name, ...(p.parent ? { parent: p.parent } : {}), mode: access.mode })
+  }
+  return out
+}
+
+export type FolderTreeNode = {
+  path: string; segment: string; label: string; count: number; children: FolderTreeNode[]
+}
+
+export function buildFolderScopeTree(
+  folders: ReadonlyArray<VaultFolderEntry>,
+  selected: ReadonlyArray<string>,
+  folderLabels: Readonly<Record<string, string>>,
+): FolderTreeNode[] {
+  const countMap = new Map<string, number>()
+  const allPaths = new Set<string>()
+  for (const f of folders) {
+    const clean = normalizeFolderPrefix(f.path)
+    if (!clean) continue
+    allPaths.add(clean)
+    countMap.set(clean, Math.max(countMap.get(clean) ?? 0, f.count))
+  }
+  for (const sel of selected) {
+    const clean = normalizeFolderPrefix(sel)
+    if (clean) allPaths.add(clean)
+  }
+  const nodeMap = new Map<string, FolderTreeNode>()
+  const roots: FolderTreeNode[] = []
+  const ensureNode = (fullPath: string): FolderTreeNode => {
+    const existing = nodeMap.get(fullPath)
+    if (existing) return existing
+    const parts = fullPath.split('/')
+    const seg = parts[parts.length - 1]!
+    const node: FolderTreeNode = {
+      path: fullPath,
+      segment: seg,
+      label: folderLabels[fullPath] ?? folderLabels[seg] ?? seg,
+      count: countMap.get(fullPath) ?? 0,
+      children: [],
+    }
+    nodeMap.set(fullPath, node)
+    if (parts.length > 1) ensureNode(parts.slice(0, -1).join('/')).children.push(node)
+    else roots.push(node)
+    return node
+  }
+  for (const p of allPaths) ensureNode(p)
+  const sortNodes = (list: FolderTreeNode[]) => {
+    list.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }))
+    for (const n of list) sortNodes(n.children)
+  }
+  sortNodes(roots)
+  return roots
+}
+
+export function filterFolderScopeTree(
+  nodes: ReadonlyArray<FolderTreeNode>,
+  query: string,
+  folderLabels: Readonly<Record<string, string>>,
+  lang: Language,
+): FolderTreeNode[] {
+  if (!query) return [...nodes]
+  const q = query.toLowerCase()
+  const out: FolderTreeNode[] = []
+  for (const node of nodes) {
+    const human = humanizeFolderPath(node.path, folderLabels, lang).toLowerCase()
+    const selfHit = node.path.toLowerCase().includes(q) || node.label.toLowerCase().includes(q) || human.includes(q)
+    const childHits = filterFolderScopeTree(node.children, query, folderLabels, lang)
+    if (selfHit || childHits.length > 0) out.push({ ...node, children: selfHit ? node.children : childHits })
+  }
+  return out
+}
+
+export function validateNewFolderPath(raw: string): { path?: string; error?: 'empty' | 'invalid' } {
+  const clean = normalizeFolderPrefix(raw)
+  if (!clean) return { error: 'empty' }
+  const parts = clean.split('/')
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..' || /[<>:"|?*\x00-\x1f]/.test(seg))) {
+    return { error: 'invalid' }
+  }
+  return { path: parts.join('/') }
+}
+
+export function matchExistingVaultFolder(project: Project, folders: ReadonlyArray<VaultFolderEntry>): string | undefined {
+  const nameLo = project.name.trim().toLowerCase()
+  const slugLo = slugifyTitle(project.name).toLowerCase()
+  return folders.find((f) => {
+    const lo = f.path.toLowerCase()
+    return lo === nameLo || lo === slugLo || lo === `projects/${nameLo}` || lo === `projects/${slugLo}`
+  })?.path
+}
+
+export function formatWikiProjectLabel(project: Pick<Project, 'name' | 'parent'>, allProjects: ReadonlyArray<Project>): string {
+  if (!project.parent) return project.name
+  const parent = allProjects.find((p) => p.id === project.parent)
+  return parent ? `${parent.name} · ${project.name}` : project.name
 }
 
 export function slugifyTitle(title: string): string {

@@ -61,7 +61,12 @@ export function isQuietTime(cfg: DndConfig, nowMs = Date.now()): boolean {
 }
 
 export function getDndConfig(store: Store, projectId?: string): DndConfig {
-  const saved = (projectId ? store.getMeta<Partial<DndConfig>>('im-dnd', projectId) : undefined) ?? store.getMeta<Partial<DndConfig>>('im-dnd', 'global')
+  const project = projectId ? store.getProject(projectId) : undefined
+  const parent = project?.parent ? store.getProject(project.parent) : undefined
+  const saved =
+    (projectId ? store.getMeta<Partial<DndConfig>>('im-dnd', projectId) : undefined) ??
+    (parent && !parent.archived ? store.getMeta<Partial<DndConfig>>('im-dnd', parent.id) : undefined) ??
+    store.getMeta<Partial<DndConfig>>('im-dnd', 'global')
   return { ...DEFAULT_DND, ...(saved ?? {}), start: saved?.start ?? DEFAULT_DND.start, end: saved?.end ?? DEFAULT_DND.end, allowUrgent: saved?.allowUrgent ?? true, digestWindowMs: saved?.digestWindowMs ?? 0 }
 }
 

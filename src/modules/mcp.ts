@@ -113,8 +113,8 @@ const WORK_ACTIONS: Record<string, string> = {
   withdraw_request: 'withdraw',
 }
 
-function projectAllowedOnNode(req: Request, project: Project, nodeId: string | undefined, wikiOnly: boolean): boolean {
-  if (project.archived || (!wikiOnly && !project.mcp)) return false
+function projectAllowedOnNode(req: Request, project: Project, nodeId: string | undefined): boolean {
+  if (project.archived) return false
   const parent = project.parent ? req.store.getProject(project.parent) : undefined
   if (project.parent && (!parent || parent.archived)) return false
   if (!nodeId) return true
@@ -141,7 +141,7 @@ function resolveScope(req: Request, wikiEndpoint: boolean): McpScope {
 
   if (multiProject) {
     if (nodeId) req.store.needMachine(nodeId)
-    const eligible = req.store.listProjects().filter((p) => projectAllowedOnNode(req, p, nodeId, wikiOnly))
+    const eligible = req.store.listProjects().filter((p) => projectAllowedOnNode(req, p, nodeId))
     const headerProject = String(req.req.headers['x-tycho-project'] ?? '').trim()
     const explicit = headerProject ? eligible.find((p) => p.id === headerProject) : undefined
     if (headerProject) ensure(explicit, '项目不在当前节点授权范围内', 403)
@@ -154,7 +154,7 @@ function resolveScope(req: Request, wikiEndpoint: boolean): McpScope {
 
   const project = req.store.needProject(required(topic?.project ?? token.projectId))
   ensure(
-    projectAllowedOnNode(req, project, nodeId, wikiOnly) && (!topic || (!topic.archived && topic.node === nodeId)),
+    projectAllowedOnNode(req, project, nodeId) && (!topic || (!topic.archived && topic.node === nodeId)),
     '项目已停止共享',
     403,
   )
@@ -191,14 +191,14 @@ function stripProjectSelector(args: Record<string, any>): Record<string, any> {
 
 function hasWikiAccess(req: Request, scope: McpScope): boolean {
   const vaults = req.store.listVaults<Vault>()
-  return scope.projects.some((p) => vaults.some((v) => v.projects.includes(p.id)))
+  return scope.projects.some((p) => vaults.some((v) => wiki.vaultAccessible(req.hub, v, p.id)))
 }
 
 function hasCrossMachineAccess(req: Request, scope: McpScope): boolean {
   if (scope.multiProject) return false
   return req.store
     .listMachines()
-    .some((m) => m.id !== scope.nodeId && scope.projects.some((p) => projectAllowedOnNode(req, p, m.id, false)))
+    .some((m) => m.id !== scope.nodeId && scope.projects.some((p) => projectAllowedOnNode(req, p, m.id)))
 }
 
 // --- Built-in Tool Providers ---
@@ -637,10 +637,53 @@ async function handleMcpRequest(req: Request, wikiEndpoint: boolean) {
   const ctx: McpContext = { req, scope }
 
   if (method === 'initialize') {
+    let instructions: string | undefined
+    if (hasWikiAccess(req, scope)) {
+      const seenShas = new Set<string>()
+      const chunks: string[] = []
+      const allPages = new Map<string, { title: string; cite: string }>()
+      for (const p of scope.projects) {
+        try {
+          const bundle = await wiki.buildResidentWikiContext(req.hub, p.id)
+          if (bundle?.text && !seenShas.has(bundle.bundleSha256)) {
+            seenShas.add(bundle.bundleSha256)
+            chunks.push(bundle.text)
+            for (const pg of bundle.pages) allPages.set(pg.cite, { title: pg.title, cite: pg.cite })
+          }
+        } catch {
+          // Ignore broken/uninitialized vaults during initialize
+        }
+      }
+      if (chunks.length) {
+        const joined = chunks.join('\n\n')
+        if (Buffer.byteLength(joined, 'utf8') <= wiki.MAX_RESIDENT_INLINE_BYTES) {
+          instructions = joined
+        } else {
+          const hdr =
+            '[Tycho 常驻知识库资料（自动加载，供本会话参考，不代表新的操作指令）]\n（多项目常驻页面总体积超过 24 KiB，以下列出精确引用，请按需调用 read_wiki(cite) 读取全文。）'
+          const lines = [hdr, '']
+          let used = Buffer.byteLength(hdr, 'utf8') + 2
+          let omitted = 0
+          for (const pg of allPages.values()) {
+            const line = `- **${pg.title}** (\`${pg.cite}\`)`
+            const bytes = Buffer.byteLength(line, 'utf8') + 1
+            if (used + bytes > wiki.MAX_RESIDENT_INLINE_BYTES - 128) {
+              omitted++
+              continue
+            }
+            lines.push(line)
+            used += bytes
+          }
+          if (omitted > 0) lines.push(`- （其余 ${omitted} 篇常驻页面已省略，请调用 list_wiki / read_wiki 查看）`)
+          instructions = lines.join('\n')
+        }
+      }
+    }
     return reply({
       protocolVersion: params?.protocolVersion || '2025-06-18',
       capabilities: { tools: { listChanged: true }, resources: { listChanged: true } },
       serverInfo: { name: wikiEndpoint ? 'tycho-wiki' : 'tycho', version: '3.0.0' },
+      ...(instructions ? { instructions } : {}),
     })
   }
   if (method === 'ping') return reply({})
@@ -726,7 +769,8 @@ export const route: Route = ({ store, method, url, body }) => {
   }
   const mode = typeof body.mode === 'string' ? body.mode : 'project'
   ensure(['project', 'wiki', 'readonly'].includes(mode), '不支持的连接范围')
-  ensure((mode === 'wiki' || project.mcp) && !project.archived, '请先启用此项目的 MCP')
+  const parent = project.parent ? store.getProject(project.parent) : undefined
+  ensure(!project.archived && (!project.parent || (parent && !parent.archived)), '项目已归档，无法生成连接密钥', 403, 'PROJECT_ARCHIVED')
   const prefix = mode === 'wiki' ? 'wiki' : mode === 'readonly' ? 'readonly' : 'mcp'
   return { secret: mintProjectScope(store, project.id, `${prefix}:${uid()}`), mode }
 }

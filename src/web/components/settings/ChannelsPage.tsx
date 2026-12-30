@@ -8,6 +8,7 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject, navigateSettings } from '../../lib/router.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectNameById } from '../../lib/ui-helpers.ts'
 import {
   Button, Collapsible, Dialog, ErrorState, IdChip, Lozenge, PageHeader, SegmentedControl, Select,
   SettingRow, SettingsGroup, SkeletonCard, StatusDot, Switch, Tabs, toast,
@@ -19,84 +20,47 @@ import { Field, INPUT_CLS, SimpleTable, looksOpaqueId, useConfirm } from './shar
 export { NotificationsTab }
 
 type Toggles = { chat: boolean; notify: boolean; approveLogin: boolean }
-type Binding = {
-  id: string
-  bot: string
-  group: boolean
-  actor: string
-  chat: string
-  topic: string
-  project: string
-  channel?: string
-}
-type ImStatus = {
-  bot?: string
-  connection: string
-  personal: { id?: string; status: string }
-  toggles?: { wecom?: Toggles; weixin?: Toggles }
-  bindings: Binding[]
-}
+type Binding = { id: string; bot: string; group: boolean; actor: string; chat: string; topic: string; project: string; channel?: string }
+type ImStatus = { bot?: string; connection: string; personal: { id?: string; status: string }; toggles?: { wecom?: Toggles; weixin?: Toggles }; bindings: Binding[] }
 type TestFeedback = { ok: boolean; at: number; detail?: string }
 
+const emptyQrState = (alive = false) => ({
+  timer: 0, inFlight: false, pendingPin: undefined as string | undefined,
+  connected: false, alive, poll: (_v?: string) => {},
+})
+
 const imDotTone = (s: string): StatusDotTone =>
-  ['ready', 'sent', 'completed', 'delivered'].includes(s)
+  ['ready', 'connected', 'sent', 'completed', 'delivered'].includes(s)
     ? 'ok'
-    : ['connecting', 'pending', 'retry'].includes(s)
+    : ['connecting', 'reconnecting', 'pending', 'retry'].includes(s)
       ? 'info'
-      : ['displaced', 'awaiting', 'expired'].includes(s)
+      : ['displaced', 'awaiting', 'qr', 'expired'].includes(s)
         ? 'warn'
-        : ['failed', 'rejected', 'storage'].includes(s)
+        : ['error', 'failed', 'rejected', 'storage'].includes(s)
           ? 'danger'
           : 'muted'
 
 function fmtTime(at: number, lang: string): string {
   return new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   }).format(new Date(at))
 }
 
-function WeixinQrDialog({
-  open,
-  onClose,
-  onConnected,
-}: {
-  open: boolean
-  onClose: () => void
-  onConnected: () => void
-}) {
+function WeixinQrDialog({ open, onClose, onConnected }: { open: boolean; onClose: () => void; onConnected: () => void }) {
   const { tr } = useLocale()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [text, setText] = useState('')
   const [needPin, setNeedPin] = useState(false)
   const [pin, setPin] = useState('')
   const [hideCanvas, setHideCanvas] = useState(false)
-  const stRef = useRef({
-    timer: 0,
-    inFlight: false,
-    pendingPin: undefined as string | undefined,
-    connected: false,
-    alive: false,
-    poll: (_v?: string) => {},
-  })
+  const stRef = useRef(emptyQrState(false))
 
   useEffect(() => {
     if (!open) return
-    const st = {
-      timer: 0,
-      inFlight: false,
-      pendingPin: undefined as string | undefined,
-      connected: false,
-      alive: true,
-      poll: (_v?: string) => {},
-    }
+    const st = emptyQrState(true)
     stRef.current = st
     setText(tr('请使用手机微信扫码并确认登录。'))
-    setNeedPin(false)
-    setPin('')
-    setHideCanvas(false)
+    setNeedPin(false); setPin(''); setHideCanvas(false)
 
     const poll = async (val?: string) => {
       if (!st.alive || st.inFlight) return
@@ -230,7 +194,7 @@ function WeixinQrDialog({
 }
 
 export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
-  const { tr, lang } = useLocale()
+  const { tr, trLabel, lang } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
@@ -265,20 +229,37 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
 
   const activeTopics = useMemo(() => state.topics.filter((t) => !t.archived), [state.topics])
 
-  const topicOptions = useMemo<SelectOption[]>(() => {
-    return activeTopics.map((t) => {
-      const proj = state.projects.find((p) => p.id === t.project)
-      return {
+  const topicOptions = useMemo<SelectOption[]>(
+    () =>
+      activeTopics.map((t) => ({
         value: t.id,
         label: t.name,
-        group: proj?.name || tr('已归档项目'),
-      }
-    })
-  }, [activeTopics, state.projects, tr])
+        group: formatProjectNameById(t.project, state.projects, tr('已归档项目')),
+      })),
+    [activeTopics, state.projects, tr],
+  )
 
   const topicName = (id: string) => {
     const t = state.topics.find((x) => x.id === id)
-    return `${state.projects.find((p) => p.id === t?.project)?.name ?? tr('已归档项目')} · ${t?.name ?? tr('已关闭话题')}`
+    return `${formatProjectNameById(t?.project, state.projects, tr('已归档项目'))} · ${t?.name ?? tr('已关闭话题')}`
+  }
+
+  const channelStatusLabel = (status: string, channel: 'wecom' | 'weixin', configured: boolean): string => {
+    const key = status.trim().toLowerCase()
+    if (key === 'ready' || key === 'connected') return channel === 'wecom' ? tr('企微已连接') : tr('已连接')
+    if (key === 'connecting') return trLabel('Connecting…', '连接中…')
+    if (key === 'reconnecting' || key === 'retry') return trLabel('Reconnecting…', '重连中…')
+    if (key === 'offline') return configured ? tr('离线') : trLabel('Not connected', '未连接')
+    if (key === 'disconnected') return trLabel('Disconnected', '已断开')
+    if (key === 'stopped' || key === 'disabled') return trLabel('Stopped', '已停用')
+    if (key === 'qr' || key === 'awaiting') return trLabel('Awaiting QR scan', '等待扫码')
+    if (key === 'expired') return trLabel('Session expired', '登录已过期')
+    if (key === 'displaced') return trLabel('Replaced by another session', '已被其他会话顶替')
+    if (key === 'rejected') return trLabel('Auth rejected', '鉴权被拒')
+    if (key === 'storage') return trLabel('Credential storage error', '凭据存储异常')
+    if (key === 'error' || key === 'failed') return trLabel('Connection error', '连接异常')
+    if (key === 'pending') return trLabel('Pending', '等待中')
+    return trLabel(status, status)
   }
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['im-status'] })
@@ -307,9 +288,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
       const msg = (err as Error).message
       setTestFeedback((prev) => ({ ...prev, [b.id]: { ok: false, at: Date.now(), detail: msg } }))
       toast({ title: msg, tone: 'danger' })
-    } finally {
-      setTestingBindingId(null)
-    }
+    } finally { setTestingBindingId(null) }
   }
 
   const sendChannelTest = async (channel: 'wecom' | 'weixin') => {
@@ -323,9 +302,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
       const msg = (err as Error).message
       setChannelFeedback((prev) => ({ ...prev, [channel]: { ok: false, at: Date.now(), detail: msg } }))
       toast({ title: msg, tone: 'danger' })
-    } finally {
-      setTestingChannel(null)
-    }
+    } finally { setTestingChannel(null) }
   }
 
   const renderToggleRows = (ch: 'wecom' | 'weixin', cur?: Toggles) =>
@@ -344,35 +321,21 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
 
   const openBindDialog = () => {
     setBindErr(null)
-    setBind({
-      topic: activeTopics[0]?.id || '',
-      kind: 'single',
-      actor: '',
-      chat: '',
-    })
+    setBind({ topic: activeTopics[0]?.id || '', kind: 'single', actor: '', chat: '' })
     setBindOpen(true)
   }
 
   const submitBind = async () => {
     const tId = bind.topic || activeTopics[0]?.id || ''
     if (!tId) return
-    setBindBusy(true)
-    setBindErr(null)
+    setBindBusy(true); setBindErr(null)
     try {
       await api('/api/im/bind', {
-        topic: tId,
-        project: state.topics.find((t) => t.id === tId)?.project,
-        group: bind.kind === 'group',
-        actor: bind.actor,
-        chat: bind.chat,
+        topic: tId, project: state.topics.find((t) => t.id === tId)?.project,
+        group: bind.kind === 'group', actor: bind.actor, chat: bind.chat,
       })
-      setBindOpen(false)
-      await refresh()
-    } catch (err) {
-      setBindErr((err as Error).message)
-    } finally {
-      setBindBusy(false)
-    }
+      setBindOpen(false); await refresh()
+    } catch (err) { setBindErr((err as Error).message) } finally { setBindBusy(false) }
   }
 
   return (
@@ -416,7 +379,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
               badge={
                 <StatusDot
                   tone={imDotTone(data.connection)}
-                  label={data.connection === 'ready' ? tr('企微已连接') : data.connection}
+                  label={channelStatusLabel(data.connection, 'wecom', Boolean(data.bot))}
                 />
               }
               actions={
@@ -468,34 +431,25 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                           aria-pressed={showSecret}
                           onClick={() => setShowSecret((s) => !s)}
                         >
-                          {showSecret ? (
-                            <EyeOff className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <Eye className="h-4 w-4" aria-hidden="true" />
-                          )}
+                          {showSecret
+                            ? <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            : <Eye className="h-4 w-4" aria-hidden="true" />}
                         </Button>
                       </div>
                     </Field>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button type="submit" size="sm" variant="primary">
-                        {tr('保存并连接')}
-                      </Button>
+                      <Button type="submit" size="sm" variant="primary">{tr('保存并连接')}</Button>
                       {data.bot && (
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() =>
-                            ask({
-                              title: tr('断开并清除密钥'),
-                              desc: tr('断开企微连接并清除本机密钥？已保存的目标和历史报警会保留。'),
-                              label: tr('断开并清除密钥'),
-                              danger: true,
-                              run: async () => {
-                                await api('/api/im/config', { disabled: true })
-                                await refresh()
-                              },
-                            })
-                          }
+                          onClick={() => ask({
+                            title: tr('断开并清除密钥'),
+                            desc: tr('断开企微连接并清除本机密钥？已保存的目标和历史报警会保留。'),
+                            label: tr('断开并清除密钥'),
+                            danger: true,
+                            run: async () => { await api('/api/im/config', { disabled: true }); await refresh() },
+                          })}
                         >
                           {tr('断开并清除密钥')}
                         </Button>
@@ -512,7 +466,7 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
               badge={
                 <StatusDot
                   tone={imDotTone(data.personal.status)}
-                  label={data.personal.status === 'ready' ? tr('已连接') : data.personal.status}
+                  label={channelStatusLabel(data.personal.status, 'weixin', Boolean(data.personal.id))}
                 />
               }
               actions={
@@ -759,18 +713,32 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
             />
           </div>
 
-          <Field label={tr('允许反馈的成员 ID')}>
+          <Field
+            label={tr('允许反馈的成员 ID')}
+            hint={trLabel(
+              'WeCom member UserID from Admin Contacts (leave blank for unrestricted)',
+              '企业微信管理后台「通讯录 → 成员详情 → 账号」中的 UserID，留空则不限制成员',
+            )}
+          >
             <input
               value={bind.actor}
+              placeholder={trLabel('Example: zhangsan (WeCom UserID)', '例如 zhangsan（企业微信成员 UserID）')}
               onChange={(e) => setBind((p) => ({ ...p, actor: e.target.value }))}
               className={INPUT_CLS}
             />
           </Field>
 
           {bind.kind === 'group' && (
-            <Field label={tr('群 ID')}>
+            <Field
+              label={tr('群 ID')}
+              hint={trLabel(
+                'Add the bot to the group and send a message to view the group chatid in delivery logs',
+                '将机器人拉入群聊后在群内发一条消息，即可从投递记录查看该群的 chatid',
+              )}
+            >
               <input
                 value={bind.chat}
+                placeholder={trLabel('Example: wrOgQhMAA… (WeCom group chatid)', '例如 wrOgQhMAA…（企业微信群 chatid）')}
                 onChange={(e) => setBind((p) => ({ ...p, chat: e.target.value }))}
                 className={INPUT_CLS}
               />

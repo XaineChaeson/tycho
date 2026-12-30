@@ -63,6 +63,7 @@
     "esbuild": "^0.28.2",
     "playwright-core": "^1.66.1",
     "tailwindcss": "4.3.5",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "use-stick-to-bottom": "^1.1.6"
   }
 }

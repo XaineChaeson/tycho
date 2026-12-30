@@ -100,6 +100,12 @@
     color: var(--ink-primary);
   }
   .timeline .markdown { max-width: 100%; }
+  .timeline-top-slot { overflow-anchor: none; }
+  .timeline-item-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 160px;
+    contain-intrinsic-inline-size: none;
+  }
   .markdown > :first-child { margin-top: 0; }
   .markdown p { margin: 0 0 0.75em; text-wrap: pretty; }
   .markdown p:last-child { margin-bottom: 0; }

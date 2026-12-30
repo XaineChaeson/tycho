@@ -8,6 +8,7 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateSettings } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectLabel } from '../../lib/ui-helpers.ts'
 import {
   Button, Checkbox, Dialog, Lozenge, RadioCardGroup, SegmentedControl, Select, Sheet, StatusDot,
   Tabs, cn, toast, type RadioCardOption, type SelectOption,
@@ -585,13 +586,16 @@ export function BindAccountProjectsDialog({ account, onClose }: { account: Manag
       ) : (
         <div className="flex flex-col gap-2">
           {activeProjects.map((p) => {
-            const nodeName = state.nodes.find((n) => n.id === p.node)?.name
-            const outsideScope = Boolean(account?.nodes?.length && p.node && !account.nodes.includes(p.node))
+            const parent = p.parent ? state.projects.find((x) => x.id === p.parent) : undefined
+            const effNodeId = p.node || parent?.node
+            const effDriver = p.driver || parent?.driver
+            const nodeName = state.nodes.find((n) => n.id === effNodeId)?.name
+            const outsideScope = Boolean(account?.nodes?.length && effNodeId && !account.nodes.includes(effNodeId))
             return (
               <div key={p.id} className="flex items-center justify-between gap-2 rounded-control border border-border-subtle bg-card px-3 py-2">
                 <Checkbox
-                  checked={selected.includes(p.id)} label={p.name}
-                  description={[nodeName, p.driver].filter(Boolean).join(' · ') || undefined}
+                  checked={selected.includes(p.id)} label={formatProjectLabel(p, state.projects)}
+                  description={[nodeName, effDriver].filter(Boolean).join(' · ') || undefined}
                   onCheckedChange={(checked) =>
                     setSelected((prev) => checked ? [...new Set([...prev, p.id])] : prev.filter((x) => x !== p.id))
                   }

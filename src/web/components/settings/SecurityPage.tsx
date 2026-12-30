@@ -34,11 +34,12 @@ type DesktopClient = {
 type SessionItem = { id: string; device: string; expires: number; current: boolean }
 
 export function SecurityPage() {
-  const { tr, fmtDate } = useLocale()
+  const { tr, trLabel, fmtDate } = useLocale()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
 
   const [nodeIds, setNodeIds] = useState<Record<string, string>>({})
+  const [showCustomNodeId, setShowCustomNodeId] = useState<Record<string, boolean>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
   const [pwd, setPwd] = useState('')
@@ -154,65 +155,79 @@ export function SecurityPage() {
                 const KindIcon = it.kind === 'node' ? Monitor : Globe
                 const isCopied = copiedId === it.id
                 return (
-                  <div
-                    key={it.id}
-                    className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-                      <div className="inline-flex items-center gap-1.5 rounded-control border border-border bg-subtle px-3 py-1.5">
-                        <code
-                          translate="no"
-                          className="font-code text-dialog font-semibold tracking-[var(--tracking-pin)] text-content tabular"
-                        >
-                          {it.code}
-                        </code>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={tr('复制')}
-                          onClick={async () => {
-                            if (await copyText(it.code, '')) {
-                              setCopiedId(it.id)
-                              window.setTimeout(() => setCopiedId((cur) => (cur === it.id ? null : cur)), 1500)
-                            }
-                          }}
-                        >
-                          {isCopied ? (
-                            <Check className="h-3.5 w-3.5 text-status-success-fg" aria-hidden="true" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                        </Button>
+                  <div key={it.id} className="flex flex-col gap-2.5 px-4 py-3.5">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+                        <div className="inline-flex items-center gap-1.5 rounded-control border border-border bg-subtle px-3 py-1.5">
+                          <code
+                            translate="no"
+                            className="font-code text-dialog font-semibold tracking-[var(--tracking-pin)] text-content tabular"
+                          >
+                            {it.code}
+                          </code>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={tr('复制')}
+                            onClick={async () => {
+                              if (await copyText(it.code, '')) {
+                                setCopiedId(it.id)
+                                window.setTimeout(() => setCopiedId((cur) => (cur === it.id ? null : cur)), 1500)
+                              }
+                            }}
+                          >
+                            {isCopied ? (
+                              <Check className="h-3.5 w-3.5 text-status-success-fg" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </Button>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-ui font-medium text-content">
+                            <KindIcon className="h-4 w-4 shrink-0 text-content-secondary" aria-hidden="true" />
+                            <span>{it.nodeName || it.device || kind}</span>
+                            <Lozenge tone="neutral">{kind}</Lozenge>
+                          </div>
+                          <div className="mt-0.5 text-caption text-content-secondary tabular">
+                            {`${tr('准入码 {0}', it.code)} · ${tr('到期时间 ')}${fmtDate(it.expiresAt)}`}
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5 text-ui font-medium text-content">
-                          <KindIcon className="h-4 w-4 shrink-0 text-content-secondary" aria-hidden="true" />
-                          <span>{it.nodeName || it.device || kind}</span>
-                          <Lozenge tone="neutral">{kind}</Lozenge>
-                        </div>
-                        <div className="mt-0.5 text-caption text-content-secondary tabular">
-                          {`${tr('准入码 {0}', it.code)} · ${tr('到期时间 ')}${fmtDate(it.expiresAt)}`}
-                        </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {it.kind === 'node' && !showCustomNodeId[it.id] && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setShowCustomNodeId((p) => ({ ...p, [it.id]: true }))}
+                          >
+                            {trLabel('Custom node ID', '自定义节点 ID')}
+                          </Button>
+                        )}
+                        <Button size="sm" variant="danger" onClick={() => void decide(it, 'deny')}>
+                          {tr('拒绝')}
+                        </Button>
+                        <Button size="sm" variant="primary" onClick={() => void decide(it, 'approve')}>
+                          {tr('批准')}
+                        </Button>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      {it.kind === 'node' && (
+                    {it.kind === 'node' && showCustomNodeId[it.id] && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-control border border-border-subtle bg-subtle/40 px-3 py-2">
+                        <label htmlFor={`admit-node-${it.id}`} className="text-caption font-medium text-content-secondary">
+                          {tr('节点 ID（可选，留空自动分配）')}
+                        </label>
                         <input
+                          id={`admit-node-${it.id}`}
                           value={nodeIds[it.id] ?? ''}
                           onChange={(e) => setNodeIds((p) => ({ ...p, [it.id]: e.target.value }))}
-                          aria-label={tr('节点 ID（可选，留空自动分配）')}
-                          placeholder={tr('节点编号')}
-                          className={cn(INPUT_CLS, 'w-36')}
+                          placeholder={trLabel('Leave blank to auto-assign', '留空自动分配')}
+                          className={cn(INPUT_CLS, 'w-52 font-code text-caption')}
                         />
-                      )}
-                      <Button size="sm" variant="danger" onClick={() => void decide(it, 'deny')}>
-                        {tr('拒绝')}
-                      </Button>
-                      <Button size="sm" variant="primary" onClick={() => void decide(it, 'approve')}>
-                        {tr('批准')}
-                      </Button>
-                    </div>
+                      </div>
+                    )}
                   </div>
                 )
               })
@@ -232,7 +247,10 @@ export function SecurityPage() {
                 description={
                   q.data.pass.configured && q.data.pass.updatedAt
                     ? <span className="tabular">{tr('更新于 {0}', fmtDate(q.data.pass.updatedAt))}</span>
-                    : tr('可与连接密钥并行使用，仅保存 scrypt 哈希文件，不写入数据库。')
+                    : trLabel(
+                        'Can be used alongside the connection secret; stored securely as a one-way hash',
+                        '可与连接密钥并行使用，口令以单向安全哈希保存，不会保存明文。',
+                      )
                 }
               >
                 <Button

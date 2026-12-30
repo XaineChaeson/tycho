@@ -112,10 +112,20 @@ function doctorMessage(c: DoctorCheck, lang: string): string {
 }
 
 export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
-  const { tr, fmtDate, lang } = useLocale()
+  const { tr, trLabel, fmtDate, lang } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
+
+  const doctorCheckLabel = (name: string): string => {
+    if (name === 'sqlite') return trLabel('SQLite database', '数据库 (SQLite)')
+    if (name === 'restore_review') return trLabel('Restore confirmation', '备份恢复确认')
+    if (name === 'files') return trLabel('Attachment storage', '附件存储')
+    if (name === 'wiki') return trLabel('Wiki repositories', '知识库仓库')
+    if (name === 'secrets') return trLabel('Secrets hygiene', '密钥文件安全')
+    if (name === 'storage') return trLabel('Disk usage', '存储占用')
+    return trLabel(name, name)
+  }
 
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null)
   const [doctorBusy, setDoctorBusy] = useState(false)
@@ -211,7 +221,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
           { value: 'maintenance', label: tr('系统维护') },
           {
             value: 'receipts',
-            label: tr('投递日志'),
+            label: trLabel('Delivery receipts', '投递回执'),
             badge: d ? <Lozenge tone="neutral" className="tabular">{d.admin.receipts.length}</Lozenge> : undefined,
           },
         ]}
@@ -358,7 +368,7 @@ export function MaintenancePage({ tab }: { tab: 'maintenance' | 'receipts' }) {
                     <SettingRow
                       key={c.name}
                       icon={<DoctorCheckIcon status={c.status} />}
-                      label={c.name}
+                      label={doctorCheckLabel(c.name)}
                       description={doctorMessage(c, lang)}
                     >
                       <Lozenge

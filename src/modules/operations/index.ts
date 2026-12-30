@@ -222,8 +222,9 @@ function assertWorkFence(store: Store, projectId: string, workId?: string, claim
 function projectScope(hub: Hub, projectId: string, origin: Origin) {
   const { store } = hub
   const project = store.needProject(projectId)
-  ensure(project.mcp && !project.archived, '该项目的 MCP 已停用。', 403)
+  ensure(!project.archived, '项目已归档。', 403)
   const parent = project.parent ? store.needProject(project.parent) : undefined
+  ensure(!parent || !parent.archived, '父项目已归档。', 403)
   const allowed = (node: string) =>
     [project, parent].every((scope) => !scope || (!scope.archived && (!scope.machines?.length || scope.machines.includes(node))))
   const valid = hasMatchingOriginScope(store, projectId, origin)

@@ -10,6 +10,7 @@ import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateSettings } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectLabel } from '../../lib/ui-helpers.ts'
 import {
   Button, Checkbox, Collapsible, EmptyState, ErrorState, KpiStrip, Lozenge, PageHeader,
   SettingRow, SettingsGroup, Sheet, SkeletonCard, StatusDot, Switch, Tooltip, toast,
@@ -71,7 +72,7 @@ export function AccountsPage() {
     for (const p of state.projects) {
       if (p.archived || !p.managedAccountId) continue
       const list = map.get(p.managedAccountId) ?? []
-      list.push({ id: p.id, name: p.name })
+      list.push({ id: p.id, name: formatProjectLabel(p, state.projects) })
       map.set(p.managedAccountId, list)
     }
     return map
@@ -446,7 +447,11 @@ export function AccountsPage() {
                             <Lozenge tone="neutral">{tr('全部已接入机器')}</Lozenge>
                           )}
                           {boundProjects.length > 0 && (
-                            <Lozenge tone="info" className="tabular">{tr('已绑定 {0} 个项目', boundProjects.length)}</Lozenge>
+                            <Tooltip content={boundProjects.map((p) => p.name).join('、')}>
+                              <span className="inline-flex">
+                                <Lozenge tone="info" className="tabular">{tr('已绑定 {0} 个项目', boundProjects.length)}</Lozenge>
+                              </span>
+                            </Tooltip>
                           )}
                         </div>
                       </SettingRow>

@@ -13,8 +13,9 @@ import {
   Button, EmptyState, INPUT_CLS, Lozenge, StatusDot, Tooltip, cn,
 } from '../ui/index.ts'
 import {
-  fmtRelativeTime, groupPagesBySpace, humanizeFolderPath, wt,
-  type LintIssueRow, type PageSummary, type Vault,
+  fmtRelativeTime, groupPagesBySpace, humanizeFolderPath, pathMatchesPrefix,
+  resolveEffectiveAccess, uniqueFolderPrefixes, wt,
+  type LintIssueRow, type PageSummary, type Vault, type WikiSpaceGroup,
 } from './wiki-helpers.ts'
 
 const ICO = 'h-3.5 w-3.5'
@@ -90,6 +91,46 @@ export function WikiHomeView(props: WikiHomeViewProps) {
     [activePages, projects, folderLabels, lang],
   )
 
+  const projectAccess = useMemo(
+    () => (project ? resolveEffectiveAccess(vault, project, projects) : null),
+    [vault, project, projects],
+  )
+  const inheritedParent = useMemo(
+    () => (projectAccess?.mode === 'inherited' && projectAccess.inheritedFrom
+      ? projects.find((p) => p.id === projectAccess.inheritedFrom)
+      : undefined),
+    [projectAccess, projects],
+  )
+  const writePrefixes = useMemo(
+    () => (project && projectAccess ? uniqueFolderPrefixes(projectAccess.writePrefixes ?? []) : []),
+    [project, projectAccess],
+  )
+  const splitSpaces = useMemo(() => {
+    if (!project || writePrefixes.length === 0) return null
+    const ownedPages: PageSummary[] = []
+    const refPages: PageSummary[] = []
+    for (const p of activePages) {
+      if (writePrefixes.some((pre) => pathMatchesPrefix(p.path, pre))) ownedPages.push(p)
+      else refPages.push(p)
+    }
+    const owned = groupPagesBySpace(ownedPages, projects, folderLabels, lang)
+    const covered = new Set(owned.map((s) => s.folderPrefix.toLowerCase()))
+    for (const pre of writePrefixes) {
+      if (!owned.some((s) => s.folderPrefix && pathMatchesPrefix(pre, s.folderPrefix)) && !covered.has(pre.toLowerCase())) {
+        owned.push({
+          key: `__owned__:${pre.toLowerCase()}`,
+          label: humanizeFolderPath(pre, folderLabels, lang),
+          folderPrefix: pre,
+          pages: [],
+        })
+      }
+    }
+    return {
+      owned,
+      reference: groupPagesBySpace(refPages, projects, folderLabels, lang),
+    }
+  }, [project, writePrefixes, activePages, projects, folderLabels, lang])
+
   const recentPages = useMemo(() => {
     return [...activePages]
       .sort((a, b) => {
@@ -155,6 +196,9 @@ export function WikiHomeView(props: WikiHomeViewProps) {
                 {project ? `${project.name} · ${t('知识库', 'Wiki')}` : vault.name}
               </h1>
               <Lozenge tone="neutral">{vault.branch}</Lozenge>
+              {inheritedParent && (
+                <Lozenge tone="info">{t('继承主项目（{0}）', 'Inherits ({0})', inheritedParent.name)}</Lozenge>
+              )}
               <StatusDot
                 tone={vault.remote ? 'ok' : 'muted'}
                 label={vault.remote ? t('Git 远端已连接', 'Git remote connected') : t('本地库', 'Local vault')}
@@ -256,115 +300,167 @@ export function WikiHomeView(props: WikiHomeViewProps) {
       </section>
 
       {/* Semantic Space Cards Grid */}
-      <section className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="m-0 text-subtitle font-semibold text-content">
-            {t('主题空间', 'Spaces')}
-          </h2>
-          <Button size="sm" variant="ghost" onClick={onOpenGraph}>
-            <Network className={ICO} aria-hidden="true" />
-            <span>{t('知识图谱', 'Knowledge graph')}</span>
-          </Button>
-        </div>
-
-        {spaces.length === 0 ? (
-          <EmptyState
-            icon={<BookOpen className="h-5 w-5" aria-hidden="true" />}
-            title={t('这个知识库还没有文档', 'No pages in this vault yet')}
-            description={t('创建第一篇文档，团队与 AI 助手即可共享结构化知识。', 'Create your first page to organize structured knowledge.')}
-            action={
-              !readOnly ? (
-                <Button size="sm" variant="primary" onClick={() => onCreatePage()}>
-                  <Plus className={ICO} aria-hidden="true" />
-                  <span>{tr('新建页面')}</span>
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <div className="grid grid-cols-1 gap-3.5 @[620px]:grid-cols-2 @[940px]:grid-cols-3">
-            {spaces.map((space) => {
-              const expanded = expandedSpaces.has(space.key)
-              const visiblePages = expanded ? space.pages : space.pages.slice(0, 4)
-              const hiddenCount = space.pages.length - visiblePages.length
-              return (
-                <div
-                  key={space.key}
-                  className="flex flex-col gap-2.5 rounded-card border border-border bg-card p-4"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      {space.project ? (
-                        <ProjectBadge project={space.project} />
-                      ) : (
-                        <span
-                          aria-hidden="true"
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-subtle text-content-secondary"
-                        >
-                          {space.key === '__root__' ? <BookOpen className={ICO} /> : <Folder className={ICO} />}
-                        </span>
-                      )}
-                      <h3 className="m-0 min-w-0 flex-1 truncate text-ui font-semibold text-content">
-                        {space.label}
-                      </h3>
-                      <Lozenge tone="neutral" className="tabular">
-                        {t('{0} 篇', '{0}', space.pages.length)}
-                      </Lozenge>
-                    </div>
-                    {!readOnly && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={t('在 {0} 新建页面', 'New page in {0}', space.label)}
-                        onClick={() => onCreatePage(space.folderPrefix)}
-                      >
-                        <Plus className={ICO} aria-hidden="true" />
-                        <span>{tr('新建')}</span>
-                      </Button>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col gap-0.5">
-                    {visiblePages.map((p) => (
-                      <button
-                        key={p.path}
-                        type="button"
-                        onClick={() => onSelectPage(p.path)}
-                        className={cn(
-                          'flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-content cursor-pointer',
-                          'transition-[background-color,color] duration-[var(--duration-fast)] ease-ui hover:bg-hover hover:text-accent',
-                        )}
-                      >
-                        <FileText className={`${ICO} shrink-0 text-content-tertiary`} aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate">{p.title}</span>
-                        {(p.always_load || p.loading === 'resident') && (
-                          <Tooltip content={t('开启后，该页面会自动带入关联项目的 AI 对话上下文', 'Automatically included in linked project AI context')}>
-                            <span className="inline-flex shrink-0 text-status-info-fg">
-                              <Sparkles className="h-3 w-3" aria-hidden="true" />
-                            </span>
-                          </Tooltip>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-
-                  {(hiddenCount > 0 || expanded) && space.pages.length > 4 && (
-                    <button
-                      type="button"
-                      onClick={() => toggleSpaceExpand(space.key)}
-                      className="self-start rounded-chip px-2 py-0.5 [@media(pointer:coarse)]:min-h-[var(--control-touch)] text-caption font-medium text-accent hover:bg-hover cursor-pointer"
+      {(() => {
+        const renderSpaceCard = (space: WikiSpaceGroup, allowCreateHere: boolean) => {
+          const expanded = expandedSpaces.has(space.key)
+          const visiblePages = expanded ? space.pages : space.pages.slice(0, 4)
+          const hiddenCount = space.pages.length - visiblePages.length
+          return (
+            <div
+              key={space.key}
+              className="flex flex-col gap-2.5 rounded-card border border-border bg-card p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  {space.project ? (
+                    <ProjectBadge project={space.project} />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-subtle text-content-secondary"
                     >
-                      {expanded
-                        ? tr('收起')
-                        : t('查看其余 {0} 篇', 'Show {0} more', hiddenCount)}
-                    </button>
+                      {space.key === '__root__' ? <BookOpen className={ICO} /> : <Folder className={ICO} />}
+                    </span>
                   )}
+                  <h3 className="m-0 min-w-0 flex-1 truncate text-ui font-semibold text-content">
+                    {space.label}
+                  </h3>
+                  <Lozenge tone="neutral" className="tabular">
+                    {t('{0} 篇', '{0}', space.pages.length)}
+                  </Lozenge>
                 </div>
-              )
-            })}
-          </div>
-        )}
-      </section>
+                {allowCreateHere && !readOnly && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t('在 {0} 新建页面', 'New page in {0}', space.label)}
+                    onClick={() => onCreatePage(space.folderPrefix)}
+                  >
+                    <Plus className={ICO} aria-hidden="true" />
+                    <span>{tr('新建')}</span>
+                  </Button>
+                )}
+              </div>
+
+              {space.pages.length === 0 ? (
+                <p className="m-0 py-1 text-caption text-content-tertiary">
+                  {t('此目录暂无页面，点击右上角「新建」开始整理。', 'No pages in this folder yet.')}
+                </p>
+              ) : (
+                <div className="flex flex-col gap-0.5">
+                  {visiblePages.map((p) => (
+                    <button
+                      key={p.path}
+                      type="button"
+                      onClick={() => onSelectPage(p.path)}
+                      className={cn(
+                        'flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-content cursor-pointer',
+                        'transition-[background-color,color] duration-[var(--duration-fast)] ease-ui hover:bg-hover hover:text-accent',
+                      )}
+                    >
+                      <FileText className={`${ICO} shrink-0 text-content-tertiary`} aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{p.title}</span>
+                      {(p.always_load || p.loading === 'resident') && (
+                        <Tooltip content={t('开启后，该页面会自动带入关联项目的 AI 对话上下文', 'Automatically included in linked project AI context')}>
+                          <span className="inline-flex shrink-0 text-status-info-fg">
+                            <Sparkles className="h-3 w-3" aria-hidden="true" />
+                          </span>
+                        </Tooltip>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {(hiddenCount > 0 || expanded) && space.pages.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => toggleSpaceExpand(space.key)}
+                  className="self-start rounded-chip px-2 py-0.5 [@media(pointer:coarse)]:min-h-[var(--control-touch)] text-caption font-medium text-accent hover:bg-hover cursor-pointer"
+                >
+                  {expanded
+                    ? tr('收起')
+                    : t('查看其余 {0} 篇', 'Show {0} more', hiddenCount)}
+                </button>
+              )}
+            </div>
+          )
+        }
+
+        if (splitSpaces) {
+          return (
+            <div className="flex flex-col gap-6">
+              <section className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="m-0 text-subtitle font-semibold text-content">
+                      {t('本项目负责目录', 'Project writable folders')}
+                    </h2>
+                    <Lozenge tone="success" className="tabular">{writePrefixes.length}</Lozenge>
+                  </div>
+                  <Button size="sm" variant="ghost" onClick={onOpenGraph}>
+                    <Network className={ICO} aria-hidden="true" />
+                    <span>{t('知识图谱', 'Knowledge graph')}</span>
+                  </Button>
+                </div>
+                <div className="grid grid-cols-1 gap-3.5 @[620px]:grid-cols-2 @[940px]:grid-cols-3">
+                  {splitSpaces.owned.map((space) => renderSpaceCard(space, true))}
+                </div>
+              </section>
+
+              {splitSpaces.reference.length > 0 && (
+                <section className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="m-0 text-subtitle font-semibold text-content">
+                        {t('关联参考 / 全库', 'Reference & vault-wide')}
+                      </h2>
+                      <Lozenge tone="neutral" className="tabular">{splitSpaces.reference.length}</Lozenge>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3.5 @[620px]:grid-cols-2 @[940px]:grid-cols-3">
+                    {splitSpaces.reference.map((space) => renderSpaceCard(space, false))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )
+        }
+
+        return (
+          <section className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="m-0 text-subtitle font-semibold text-content">
+                {t('主题空间', 'Spaces')}
+              </h2>
+              <Button size="sm" variant="ghost" onClick={onOpenGraph}>
+                <Network className={ICO} aria-hidden="true" />
+                <span>{t('知识图谱', 'Knowledge graph')}</span>
+              </Button>
+            </div>
+
+            {spaces.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="h-5 w-5" aria-hidden="true" />}
+                title={t('这个知识库还没有文档', 'No pages in this vault yet')}
+                description={t('创建第一篇文档，团队与 AI 助手即可共享结构化知识。', 'Create your first page to organize structured knowledge.')}
+                action={
+                  !readOnly ? (
+                    <Button size="sm" variant="primary" onClick={() => onCreatePage()}>
+                      <Plus className={ICO} aria-hidden="true" />
+                      <span>{tr('新建页面')}</span>
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3.5 @[620px]:grid-cols-2 @[940px]:grid-cols-3">
+                {spaces.map((space) => renderSpaceCard(space, !project))}
+              </div>
+            )}
+          </section>
+        )
+      })()}
 
       {/* Recent Updates & Health Panel */}
       <section className="grid grid-cols-1 gap-4 @[820px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">

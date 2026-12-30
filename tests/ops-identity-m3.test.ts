@@ -218,18 +218,17 @@ test('M3 identity: 0o600 managed API-key isolation, time-range tz usage, quota r
   assert.equal(existsSync(secretFile), false)
   assert.equal((await r.api('accounts/managed')).items.length, 0)
 
-  // Also verify direct DELETE /api/accounts/managed handler removes secret file & DB row
+  // Also verify HTTP DELETE /api/accounts/managed removes secret file & DB row
   const created2 = await r.api('accounts/managed', { name: 'Second Key', adapter: 'claude', apiKey: 'sk-ant-second-secret-123456' })
   const secretFile2 = join(r.host.config.data, 'secrets', 'accounts', created2.secretRef)
   assert.equal(existsSync(secretFile2), true)
-  const delOut = await identity.route({
+  const delRes = await fetch(`${r.base}/api/accounts/managed?id=${encodeURIComponent(created2.id)}`, {
     method: 'DELETE',
-    url: new URL(`http://localhost/api/accounts/managed?id=${created2.id}`),
-    body: {},
-    store: r.host.store,
-    hub: r.host.hub,
-    data: r.host.config.data,
-  } as any)
+    headers: { 'x-tycho': '1', cookie: r.cookie },
+    body: '{}',
+  })
+  assert.equal(delRes.status, 200)
+  const delOut = await delRes.json()
   assert.deepEqual(delOut, { ok: true, id: created2.id, impact: { projects: [], topics: 0, isDefault: false } })
   assert.equal(existsSync(secretFile2), false)
 

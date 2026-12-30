@@ -22,8 +22,8 @@ import { WikiPageReader } from './WikiPageReader.tsx'
 import { WikiVaultManageSheet } from './WikiVaultManageSheet.tsx'
 import {
   PINNED_WIKI_PATHS, buildFolderLabels, buildPagePath, buildWikiPageParams,
-  extractFolderOptions, extractTopLevelFolders, isProjectVaultReadOnly,
-  normalizeLintIssues, resolveWikiTarget, slugifyTitle, wt,
+  extractFolderOptions, extractTopLevelFolders, getProjectDefaultFolder,
+  isProjectVaultReadOnly, normalizeLintIssues, resolveWikiTarget, slugifyTitle, wt,
   type FullPage, type LintIssueRow, type PageSummary, type Vault, type WikiMode,
 } from './wiki-helpers.ts'
 
@@ -42,28 +42,35 @@ const PICKER_CLS =
   'transition-[background-color] duration-[var(--duration-fast)] ease-ui'
 
 export type WikiWorkspaceProps = {
-  project?: Project; compact?: boolean; defaultManageOpen?: boolean; initialPath?: string
+  project?: Project; compact?: boolean; defaultManageOpen?: boolean; initialVaultId?: string; initialPath?: string
 }
 
 type PathDialogState =
   | { kind: 'create'; title: string; folder: string; customFolder: string; slug: string; editSlug: boolean; busy: false; err: null }
   | { kind: 'move'; page: FullPage; folder: string; customFolder: string; slug: string; busy: boolean; err: string | null }
 
-function readHashInitialPath(): string {
-  if (typeof location === 'undefined') return ''
+function readHashWikiParams(): { vaultId: string; path: string } {
+  if (typeof location === 'undefined') return { vaultId: '', path: '' }
   const idx = location.hash.indexOf('?')
-  return idx >= 0 ? (new URLSearchParams(location.hash.slice(idx + 1)).get('path')?.trim() ?? '') : ''
+  if (idx < 0) return { vaultId: '', path: '' }
+  const q = new URLSearchParams(location.hash.slice(idx + 1))
+  return {
+    vaultId: (q.get('vault') || q.get('vault_id') || '').trim(),
+    path: (q.get('path') || '').trim(),
+  }
 }
 
-export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath }: WikiWorkspaceProps) {
+export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaultId, initialPath }: WikiWorkspaceProps) {
   const { tr, trLabel, lang } = useLocale()
   const t = (zh: string, en: string, ...vals: Array<string | number>) => wt(trLabel, lang, zh, en, ...vals)
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
 
-  const startPath = initialPath?.trim() || (!project ? readHashInitialPath() : '')
-  const [vaultId, setVaultId] = useState('')
+  const initHash = !project ? readHashWikiParams() : { vaultId: '', path: '' }
+  const startVaultId = initialVaultId?.trim() || initHash.vaultId
+  const startPath = initialPath?.trim() || initHash.path
+  const [vaultId, setVaultId] = useState(startVaultId)
   const [mode, setMode] = useState<WikiMode>(startPath ? 'read' : 'home')
   const [activePath, setActivePath] = useState(startPath)
   const [treeSearch, setTreeSearch] = useState('')
@@ -78,18 +85,32 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath
   const [editTarget, setEditTarget] = useState<{ path: string; title?: string; page?: FullPage } | null>(null)
   const [pathDlg, setPathDlg] = useState<PathDialogState | null>(null)
 
-  const prevScopeRef = useRef({ projectId: project?.id, initialPath })
+  const prevScopeRef = useRef({ projectId: project?.id, initialVaultId, initialPath })
   useEffect(() => { if (defaultManageOpen) setManageOpen(true) }, [defaultManageOpen])
   useEffect(() => {
     const prev = prevScopeRef.current
-    if (prev.projectId === project?.id && prev.initialPath === initialPath) return
-    prevScopeRef.current = { projectId: project?.id, initialPath }
-    const next = initialPath?.trim() || (!project ? readHashInitialPath() : '')
-    setActivePath(next); setMode(next ? 'read' : 'home'); setEditTarget(null); setEditorDirty(false); setLintResult(null)
-  }, [project?.id, initialPath])
+    if (prev.projectId === project?.id && prev.initialVaultId === initialVaultId && prev.initialPath === initialPath) return
+    prevScopeRef.current = { projectId: project?.id, initialVaultId, initialPath }
+    const hashParams = !project ? readHashWikiParams() : { vaultId: '', path: '' }
+    const nextVault = initialVaultId?.trim() || hashParams.vaultId
+    const nextPath = initialPath?.trim() || hashParams.path
+    if (nextVault) setVaultId(nextVault)
+    setActivePath(nextPath); setMode(nextPath ? 'read' : 'home'); setEditTarget(null); setEditorDirty(false); setLintResult(null)
+  }, [project?.id, initialVaultId, initialPath])
+
+  useEffect(() => {
+    if (project || typeof window === 'undefined') return
+    const onHash = () => {
+      const { vaultId: hv, path: hp } = readHashWikiParams()
+      if (hv) setVaultId(hv)
+      if (hp) { setActivePath(hp); setMode('read'); setEditTarget(null); setEditorDirty(false) }
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [project])
 
   const invalidateWikiLists = () =>
-    Promise.all(['wiki-vaults', 'wiki-pages', 'wiki-home-search'].map((k) => qc.invalidateQueries({ queryKey: [k] })))
+    Promise.all(['wiki-vaults', 'wiki-pages', 'wiki-home-search', 'wiki-vault-folders'].map((k) => qc.invalidateQueries({ queryKey: [k] })))
   const invalidateWiki = () =>
     Promise.all([invalidateWikiLists(), qc.invalidateQueries({ queryKey: ['wiki-page'] })])
 
@@ -100,16 +121,13 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath
   const vaults = vaultsQ.data?.vaults ?? []
 
   useEffect(() => {
+    if (!vaults.length) return
     if (!vaults.some((v) => v.id === vaultId)) { setVaultId(vaults[0]?.id ?? ''); setLintResult(null) }
   }, [vaults, vaultId])
 
   const vault = vaults.find((v) => v.id === vaultId)
   const readOnly = useMemo(() => isProjectVaultReadOnly(vault, project, state.projects), [vault, project, state.projects])
-  const defaultFolder = useMemo(() => {
-    if (!project || !vault) return ''
-    const first = (vault.grants?.[project.id]?.writePrefixes?.[0] ?? vault.writePrefixes?.[0])?.trim().replace(/^\/+|\/+$/g, '')
-    return first || `projects/${project.id}`
-  }, [project, vault])
+  const defaultFolder = useMemo(() => getProjectDefaultFolder(vault, project, state.projects), [vault, project, state.projects])
 
   const pagesQ = useQuery({
     queryKey: ['wiki-pages', project?.id ?? 'global', vaultId, inclDep],
@@ -375,7 +393,10 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath
             <EmptyState
               icon={<BookOpen className="h-5 w-5" aria-hidden="true" />}
               title={tr('连接 Git 仓库，开始整理知识')}
-              description={tr('从已有仓库读取 Markdown，或在主机建立本地知识库。原生 Agent 可通过 MCP 检索和维护项目资料。')}
+              description={t(
+                '从已有仓库读取 Markdown，或在主机建立本地知识库。AI 助手会自动检索并维护项目知识。',
+                'Read Markdown from an existing Git repo or create a local vault on Host. AI assistants automatically search and maintain project knowledge.',
+              )}
               action={<Button variant="primary" size="sm" onClick={() => setManageOpen(true)}><Settings className={ICO} aria-hidden="true" /><span>{t('知识库设置', 'Vault settings')}</span></Button>}
             />
           ) : (
@@ -414,7 +435,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath
                       <WikiPageEditor
                         key={`${vault.id}:${editTarget.path}:${editTarget.page?.commit ?? 'new'}`}
                         vault={vault} page={editTarget.page} targetPath={editTarget.path} initialTitle={editTarget.title}
-                        allPages={pages} folderLabels={folderLabels} project={project} onDirtyChange={setEditorDirty}
+                        allPages={pages} folderLabels={folderLabels} project={project} projects={state.projects} onDirtyChange={setEditorDirty}
                         onCancel={() => guardUnsaved(() => { setEditTarget(null); setEditorDirty(false); setMode(editTarget.page ? 'read' : 'home') })}
                         onSaved={async (savedPath, status) => {
                           setEditTarget(null); setEditorDirty(false); setActivePath(savedPath)
@@ -441,7 +462,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath
                     <div className="rounded-card border border-border bg-card p-4 sm:p-6">
                       <WikiPageReader
                         vault={vault} page={pageQ.data} allPages={pages} folderLabels={folderLabels}
-                        project={project} readOnly={readOnly} compact={compact}
+                        project={project} projects={state.projects} readOnly={readOnly} compact={compact}
                         onSelectPath={openPage} onGoHome={openHome}
                         onEdit={(p) => { if (!readOnly) { setEditTarget({ path: p.path, title: p.title, page: p }); setEditorDirty(false); setMode('edit') } }}
                         onMove={openMoveDialog} onDelete={confirmDeletePage} onOpenGraph={openGraph}
@@ -530,7 +551,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialPath
 
       <WikiVaultManageSheet
         open={manageOpen} onOpenChange={setManageOpen} vaults={vaults} activeVaultId={vaultId}
-        projects={state.projects} suggestedFolders={topLevelFolders}
+        projects={state.projects} suggestedFolders={topLevelFolders} pages={pages} folderLabels={folderLabels}
         onSelectVault={(nextId) => { setVaultId(nextId); setActivePath(''); setMode('home') }}
         onSelectPage={(vid, path) => { setVaultId(vid); setActivePath(path); setMode('read') }}
         onRefresh={async () => { await invalidateWiki() }}

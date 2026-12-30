@@ -183,6 +183,8 @@ test(
 
     // Seed D-15 Wiki vault with a long unspaced commit title + read-only grant on roProj
     const vault = await ensureDefaultVault(host.hub, { projects: [proj.id, roProj.id] })
+    await setGrant(host.hub, { vault_id: vault.id, project: proj.id, writePrefixes: [`projects/${proj.id}`] })
+    await setGrant(host.hub, { vault_id: vault.id, project: roProj.id, writePrefixes: [`projects/${roProj.id}`] })
     await wikiTool(host.hub, roProj.id, 'write_wiki', {
       vault_id: vault.id,
       path: `projects/${roProj.id}/doc.md`,

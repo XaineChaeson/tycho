@@ -477,8 +477,13 @@ export async function bundle(store: Store, node: string, source?: string, slug?:
     authorized()
     ensure(existsSync(dir), '技能缓存未就绪，请先刷新技能源', 409)
     const src = store.needSkillSource<Source>(source)
-    const found = (await scan(dir, src)).find((f) => f.skill.slug === targetSlug)
-    ensure(found?.skill.revision === targetRev, '技能快照已变化', 409)
+    const commit = src.skills.some((s) => s.slug === targetSlug && s.revision === targetRev)
+      ? src.commit
+      : store.getMeta<string>(COMMIT_NS, skillKey(source, targetRev)) ??
+        store.getMeta<PendingSkillUpdate>(PENDING_NS, skillKey(source, targetSlug))?.currentCommit ??
+        src.commit
+    const found = (await scan(dir, { ...src, commit })).find((f) => f.skill.slug === targetSlug && f.skill.revision === targetRev)
+    ensure(found, '技能快照已变化', 409)
     const files = await readObjects(dir, found.files)
     authorized()
     return { source, slug: targetSlug, revision: targetRev, files: found.files.map(({ name, executable }, i) => ({ name, executable, data: files[i]!.toString('base64') })) }
@@ -718,5 +723,4 @@ export const route: Route = ({ method, url, body, store }) => {
     return bundle(store, node).then((bundles) => ({ node, bundles }))
   }
   if (path === '/api/skills/adopt' && method === 'POST') return store.write(() => adoptPendingSkill(store, body.source, body.slug))
-  if (path === '/api/skills/rollback' && method === 'POST') return store.write(() => rollbackSkillGrant(store, body.source, body.slug))
 }

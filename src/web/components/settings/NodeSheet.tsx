@@ -1,26 +1,37 @@
 import {
-  AlertTriangle, ArrowUp, ChevronRight, Cpu, FileText, Folder, FolderGit2, FolderOpen, FolderPlus,
-  Loader2, LogOut, Pencil, Plus, RefreshCw, Shield, ShieldAlert, ShieldCheck, ShieldOff, Terminal,
-  Trash2,
+  AlertTriangle, Cpu, FolderGit2, FolderOpen, Loader2, LogOut, RefreshCw,
+  Shield, ShieldAlert, ShieldCheck, ShieldOff, Terminal, Trash2,
 } from 'lucide-react'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Driver, Machine, NodeUpdateResult, Project } from '../../../contracts/api.ts'
 import { api, type ApiError } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectLabel } from '../../lib/ui-helpers.ts'
 import {
-  Button, CodeSnippet, Dialog, FolderBrowserDialog, LoadingState, Lozenge, RadioCardGroup,
+  Button, CodeSnippet, FolderBrowserDialog, Lozenge, RadioCardGroup,
   SettingRow, SettingsGroup, Sheet, StatusDot, Tooltip, cn, toast, type RadioCardOption,
 } from '../ui/index.ts'
 import {
-  Callout, DriverAuthControl, Field, INPUT_CLS, SignInDialog, bytes, loginStateText, useConfirm,
+  Callout, DriverAuthControl, SignInDialog, loginStateText, useConfirm,
   type ConfirmSpec,
 } from './shared.tsx'
 
 export type NodeAccessMode = 'default_paired' | 'restricted' | 'none'
-export type PairedNodeUser = { nodeId: string; user: string; platform: string; accessMode: NodeAccessMode; verifiedAt: number }
-export type NodeAccessRow = { nodeId: string; currentUser?: string; currentPlatform?: string; paired: PairedNodeUser | null; matched?: boolean }
-type Directory = { path: string; folders: string[]; files: { name: string; size: number }[]; parent?: string }
+export type PairedNodeUser = {
+  nodeId: string
+  user: string
+  platform: string
+  accessMode: NodeAccessMode
+  verifiedAt: number
+}
+export type NodeAccessRow = {
+  nodeId: string
+  currentUser?: string
+  currentPlatform?: string
+  paired: PairedNodeUser | null
+  matched?: boolean
+}
 
 const basePlat = (p?: string) => (p || '').trim().toLowerCase().split(/\s+/)[0] || ''
 
@@ -58,7 +69,7 @@ export function buildRemoveOfflineNodeConfirm(
           refProjects.length,
           refProjects
             .slice(0, 4)
-            .map((p) => p.name)
+            .map((p) => formatProjectLabel(p, projects))
             .join('、') + (refProjects.length > 4 ? '…' : ''),
         )
       : tr('确认从控制台移除离线机器「{0}」？如需再次接入，请使用「接入新机器」重新配对。', node.name)
@@ -77,29 +88,6 @@ export function buildRemoveOfflineNodeConfirm(
   }
 }
 
-function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string }> {
-  if (!fullPath) return []
-  const isWin = fullPath.includes('\\')
-  const sep = isWin ? '\\' : '/'
-  const parts = fullPath.split(sep).filter(Boolean)
-  if (!parts.length) return [{ label: sep, path: sep }]
-
-  const crumbs: Array<{ label: string; path: string }> = []
-  let acc = isWin ? '' : '/'
-  if (!isWin) crumbs.push({ label: '/', path: '/' })
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i]!
-    if (isWin && i === 0 && /^[a-zA-Z]:$/.test(part)) {
-      acc = `${part}\\`
-      crumbs.push({ label: part, path: acc })
-    } else {
-      acc = acc === '' ? part : acc.endsWith(sep) ? `${acc}${part}` : `${acc}${sep}${part}`
-      crumbs.push({ label: part, path: acc })
-    }
-  }
-  return crumbs
-}
-
 export function NodeSheet({
   node,
   access,
@@ -111,7 +99,7 @@ export function NodeSheet({
   onClose: () => void
   onUpdated: () => void
 }) {
-  const { tr, fmtDate } = useLocale()
+  const { tr, trLabel, fmtDate } = useLocale()
   const state = useStateSnapshot()
   const { ask, dialog: confirmDialog } = useConfirm()
 
@@ -119,63 +107,61 @@ export function NodeSheet({
   const [probing, setProbing] = useState(false)
   const [sheetErr, setSheetErr] = useState<string | null>(null)
   const [signInTarget, setSignInTarget] = useState<{ node: Machine; driver: Driver } | null>(null)
-  const [browsePath, setBrowsePath] = useState<string | null>(null)
-  const [dirData, setDirData] = useState<Directory | null>(null)
-  const [dirLoading, setDirLoading] = useState(false)
-  const [dirErr, setDirErr] = useState<string | null>(null)
-  const [prompt, setPrompt] = useState<{ mode: 'create' | 'rename'; basePath: string } | null>(null)
-  const [folderName, setFolderName] = useState('')
-  const [folderBusy, setFolderBusy] = useState(false)
-  const [folderErr, setFolderErr] = useState<string | null>(null)
-
-  const [newFolderPath, setNewFolderPath] = useState('')
-  const [addingFolder, setAddingFolder] = useState(false)
-  const [registerBrowserOpen, setRegisterBrowserOpen] = useState(false)
+  const [browser, setBrowser] = useState<{ open: boolean; initialPath?: string }>({ open: false })
   const [folderMutBusy, setFolderMutBusy] = useState(false)
-  const [folderOpErr, setFolderOpErr] = useState<string | null>(null)
   const [updatingNode, setUpdatingNode] = useState(false)
   const [updateReceipt, setUpdateReceipt] = useState<string | null>(null)
   const [updateErr, setUpdateErr] = useState<{ message: string; code?: string; manualCommand?: string } | null>(null)
 
   useEffect(() => {
-    setBrowsePath(null); setDirData(null); setDirErr(null); setSheetErr(null)
-    setNewFolderPath(''); setRegisterBrowserOpen(false); setFolderOpErr(null); setUpdateReceipt(null); setUpdateErr(null)
+    setSheetErr(null)
+    setBrowser({ open: false })
+    setUpdateReceipt(null)
+    setUpdateErr(null)
   }, [node?.id])
 
-  useEffect(() => { if (node && !node.buildOutdated) setUpdateErr(null) }, [node?.buildOutdated])
+  useEffect(() => {
+    if (node && !node.buildOutdated) setUpdateErr(null)
+  }, [node?.buildOutdated])
 
   const isWinNode = basePlat(node?.platform) === 'win32'
 
-  const loadDir = async (n: Machine, path: string) => {
-    setBrowsePath(path); setDirLoading(true); setDirErr(null)
-    try {
-      setDirData(await api<Directory>(`/api/directories?${new URLSearchParams({ node: n.id, path })}`))
-    } catch (e) { setDirErr((e as Error).message) } finally { setDirLoading(false) }
-  }
-
   const saveAccess = async (mode: NodeAccessMode, msg: string) => {
     if (!node) return
-    setSaving(true); setSheetErr(null)
+    setSaving(true)
+    setSheetErr(null)
     try {
       await api('/api/operations/node-access', { node: node.id, accessMode: mode })
       toast({ title: msg, tone: 'success' })
       onUpdated()
-    } catch (e) { setSheetErr((e as Error).message) } finally { setSaving(false) }
+    } catch (e) {
+      setSheetErr((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
   }
 
   const reprobe = async () => {
     if (!node) return
-    setProbing(true); setSheetErr(null)
+    setProbing(true)
+    setSheetErr(null)
     try {
       await api('/api/machines/reprobe', { node: node.id })
-      await sessionStore.refresh(); onUpdated()
+      await sessionStore.refresh()
+      onUpdated()
       toast({ title: tr('已刷新工具版本'), tone: 'success' })
-    } catch (e) { setSheetErr((e as Error).message) } finally { setProbing(false) }
+    } catch (e) {
+      setSheetErr((e as Error).message)
+    } finally {
+      setProbing(false)
+    }
   }
 
   const syncNodeBuild = async () => {
     if (!node) return
-    setUpdatingNode(true); setUpdateErr(null); setUpdateReceipt(null)
+    setUpdatingNode(true)
+    setUpdateErr(null)
+    setUpdateReceipt(null)
     try {
       const res = await api<NodeUpdateResult>('/api/machines/update', { node: node.id })
       const short = res.appliedBuildId.slice(0, 8)
@@ -183,7 +169,8 @@ export function NodeSheet({
         ? tr('节点已与主控版本一致（{0}）', short)
         : tr('已应用主控版本 {0}，节点正在自动重启并重连…', short)
       setUpdateReceipt(msg)
-      await sessionStore.refresh(); onUpdated()
+      await sessionStore.refresh()
+      onUpdated()
       toast({ title: msg, tone: 'success' })
     } catch (e) {
       const err = e as ApiError
@@ -191,31 +178,20 @@ export function NodeSheet({
       const manualCommand =
         typeof detail?.manualCommand === 'string' && detail.manualCommand.trim() ? detail.manualCommand : undefined
       setUpdateErr({ message: err.message, code: err.code, manualCommand })
-    } finally { setUpdatingNode(false) }
-  }
-
-  const addWorkingFolder = async () => {
-    if (!node) return
-    const target = newFolderPath.trim()
-    if (!target) return
-    setAddingFolder(true); setFolderOpErr(null)
-    try {
-      await api('/api/machines/folders', { node: node.id, action: 'add', path: target })
-      setNewFolderPath(''); await sessionStore.refresh(); onUpdated()
-      toast({ title: tr('已添加工作目录'), tone: 'success' })
-    } catch (e) { setFolderOpErr((e as Error).message) } finally { setAddingFolder(false) }
+    } finally {
+      setUpdatingNode(false)
+    }
   }
 
   const confirmRemoveFolder = (fp: string, refs: Project[]) => {
     if (!node) return
-    setFolderOpErr(null)
     ask({
       title: tr('移除工作目录'),
       desc:
         refs.length > 0
           ? tr(
               '项目「{0}」当前使用此目录作为默认工作目录。移除后仅从节点配置解除登记（不会删除磁盘文件），相关项目需重新选择目录。确认移除？',
-              refs.map((p) => p.name).join('、'),
+              refs.map((p) => formatProjectLabel(p, state.projects)).join('、'),
             )
           : tr('确认从节点配置移除工作目录「{0}」？此操作不会删除磁盘上的任何文件。', fp),
       label: tr('移除目录'),
@@ -229,10 +205,6 @@ export function NodeSheet({
             path: fp,
             ...(refs.length > 0 ? { force: true } : {}),
           })
-          if (browsePath && normPath(browsePath, isWinNode).startsWith(normPath(fp, isWinNode))) {
-            setBrowsePath(null)
-            setDirData(null)
-          }
           await sessionStore.refresh()
           onUpdated()
           toast({ title: tr('已移除工作目录'), tone: 'success' })
@@ -263,31 +235,6 @@ export function NodeSheet({
     })
   }
 
-  const submitFolder = async () => {
-    if (!node || !prompt) return
-    const cleaned = folderName.trim()
-    if (!cleaned) {
-      setFolderErr(tr('名称不能为空'))
-      return
-    }
-    setFolderBusy(true)
-    setFolderErr(null)
-    try {
-      await api(
-        prompt.mode === 'create' ? '/api/machines/dir/create' : '/api/machines/dir/rename',
-        prompt.mode === 'create'
-          ? { node: node.id, parent: prompt.basePath, name: cleaned }
-          : { node: node.id, path: prompt.basePath, newName: cleaned },
-      )
-      setPrompt(null)
-      if (dirData) await loadDir(node, dirData.path)
-    } catch (e) {
-      setFolderErr((e as Error).message)
-    } finally {
-      setFolderBusy(false)
-    }
-  }
-
   const paired = access?.paired ?? null
   const matched = node ? accessMatched(node, access) : true
   const mode: NodeAccessMode = paired?.accessMode ?? 'default_paired'
@@ -309,17 +256,38 @@ export function NodeSheet({
         updateErr?.code === 'DEPS_CHANGED_MANUAL_UPDATE' ||
         updateErr?.code === 'NODE_SELF_UPDATE_UNSUPPORTED'),
   )
-  const sep = dirData?.path.includes('\\') ? '\\' : '/'
-  const joinPath = (base: string, name: string) => `${base.endsWith(sep) ? base : base + sep}${name}`
-  const breadcrumbs = useMemo(() => splitBreadcrumbs(dirData?.path || browsePath || ''), [dirData?.path, browsePath])
 
   const accessOptions = useMemo<RadioCardOption<NodeAccessMode>[]>(
     () => [
-      { value: 'default_paired', label: tr('默认配对'), icon: <Shield className="h-4 w-4" /> },
-      { value: 'restricted', label: tr('仅项目显式授权'), icon: <ShieldAlert className="h-4 w-4" /> },
-      { value: 'none', label: tr('禁用跨机操作'), icon: <ShieldOff className="h-4 w-4" /> },
+      {
+        value: 'default_paired',
+        label: tr('默认配对'),
+        description: trLabel(
+          'Allow cross-machine operations from verified paired projects after approval',
+          '允许已核验的配对项目按审批流程发起跨机操作',
+        ),
+        icon: <Shield className="h-4 w-4" />,
+      },
+      {
+        value: 'restricted',
+        label: tr('仅项目显式授权'),
+        description: trLabel(
+          'Allow only projects that explicitly include this machine in their allowlist',
+          '仅允许在项目机器白名单中显式授权的项目发起跨机操作',
+        ),
+        icon: <ShieldAlert className="h-4 w-4" />,
+      },
+      {
+        value: 'none',
+        label: tr('禁用跨机操作'),
+        description: trLabel(
+          'Block all cross-machine remote execution requests targeting this machine',
+          '拒绝来自其他项目的跨机命令与远程执行请求',
+        ),
+        icon: <ShieldOff className="h-4 w-4" />,
+      },
     ],
-    [tr],
+    [tr, trLabel],
   )
 
   return (
@@ -376,11 +344,19 @@ export function NodeSheet({
                     {`${node.version || '—'} · ${node.buildId ? node.buildId.slice(0, 8) : tr('旧版')}`}
                   </code>
                 }
-                description={hostBuild?.buildId ? <span className="tabular">{`${tr('主控版本')}: ${hostBuild.version} · ${hostBuild.buildId.slice(0, 8)}`}</span> : undefined}
+                description={
+                  hostBuild?.buildId ? (
+                    <span className="tabular">{`${tr('主控版本')}: ${hostBuild.version} · ${hostBuild.buildId.slice(0, 8)}`}</span>
+                  ) : undefined
+                }
               >
                 {node.online && node.buildOutdated && node.canSelfUpdate && (
                   <Button size="sm" variant="primary" disabled={updatingNode} onClick={() => void syncNodeBuild()}>
-                    {updatingNode ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {updatingNode ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
                     <span>{updatingNode ? tr('正在同步并重启…') : tr('同步至主控版本')}</span>
                   </Button>
                 )}
@@ -388,8 +364,16 @@ export function NodeSheet({
 
               {(updateReceipt || updateErr || showManualSnippet) && (
                 <div className="flex flex-col gap-3 px-4 py-3">
-                  {updateReceipt && <Callout tone="success"><span role="status" className="min-w-0 flex-1 text-caption">{updateReceipt}</span></Callout>}
-                  {updateErr && <Callout tone="danger"><span role="alert" className="min-w-0 flex-1 text-caption">{updateErr.message}</span></Callout>}
+                  {updateReceipt && (
+                    <Callout tone="success">
+                      <span role="status" className="min-w-0 flex-1 text-caption">{updateReceipt}</span>
+                    </Callout>
+                  )}
+                  {updateErr && (
+                    <Callout tone="danger">
+                      <span role="alert" className="min-w-0 flex-1 text-caption">{updateErr.message}</span>
+                    </Callout>
+                  )}
                   {node.online && node.buildOutdated && !node.canSelfUpdate && (
                     <Callout tone="warning">
                       <span className="min-w-0 flex-1 text-caption">
@@ -412,7 +396,11 @@ export function NodeSheet({
             <SettingsGroup
               icon={<ShieldCheck className="h-4 w-4" />}
               title={tr('跨机操作与用户指纹')}
-              description={paired?.verifiedAt ? <span className="tabular">{tr('核验于 {0}', fmtDate(paired.verifiedAt))}</span> : tr('尚未核验')}
+              description={
+                paired?.verifiedAt
+                  ? <span className="tabular">{tr('核验于 {0}', fmtDate(paired.verifiedAt))}</span>
+                  : tr('尚未核验')
+              }
               badge={
                 <Lozenge tone={!paired ? 'neutral' : matched ? 'success' : 'warning'}>
                   {!paired ? tr('尚未核验') : matched ? tr('已核验') : tr('指纹已变化')}
@@ -481,7 +469,11 @@ export function NodeSheet({
               actions={
                 <Tooltip content={node.online ? tr('浏览或登记远程目录') : tr('执行机上线后可浏览远程目录')}>
                   <span className="inline-flex">
-                    <Button size="sm" disabled={!node.online} onClick={() => setRegisterBrowserOpen(true)}>
+                    <Button
+                      size="sm"
+                      disabled={!node.online}
+                      onClick={() => setBrowser({ open: true, initialPath: node.folders[0] })}
+                    >
                       <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{tr('浏览并添加')}</span>
                     </Button>
@@ -511,9 +503,17 @@ export function NodeSheet({
                     <SettingRow
                       key={fp}
                       label={<code translate="no" className="font-code text-caption text-content break-all">{fp}</code>}
-                      badge={refs.length > 0 ? <Lozenge tone="neutral" className="tabular">{tr('{0} 个项目使用', refs.length)}</Lozenge> : undefined}
+                      badge={
+                        refs.length > 0 ? (
+                          <Lozenge tone="neutral" className="tabular">{tr('{0} 个项目使用', refs.length)}</Lozenge>
+                        ) : undefined
+                      }
                     >
-                      <Button size="sm" disabled={!node.online} onClick={() => void loadDir(node, fp)}>
+                      <Button
+                        size="sm"
+                        disabled={!node.online}
+                        onClick={() => setBrowser({ open: true, initialPath: fp })}
+                      >
                         <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{tr('浏览')}</span>
                       </Button>
@@ -536,157 +536,12 @@ export function NodeSheet({
                 })
               )}
 
-              <div className="bg-rail/40 px-4 py-3">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    void addWorkingFolder()
-                  }}
-                  className="flex items-center gap-2"
-                >
-                  <input
-                    value={newFolderPath}
-                    spellCheck={false}
-                    disabled={!node.online || addingFolder}
-                    aria-label={tr('添加工作目录路径')}
-                    placeholder={isWinNode ? 'D:\\code\\workspace' : '/home/user/workspace'}
-                    onChange={(e) => {
-                      setNewFolderPath(e.target.value)
-                      if (folderOpErr) setFolderOpErr(null)
-                    }}
-                    className={cn(INPUT_CLS, 'min-w-0 flex-1 font-code text-caption')}
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="primary"
-                    disabled={!node.online || addingFolder || !newFolderPath.trim()}
-                  >
-                    {addingFolder ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                    ) : (
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    <span>{tr('添加目录')}</span>
-                  </Button>
-                </form>
-                {folderOpErr && (
-                  <p role="alert" className="mt-1.5 mb-0 text-caption text-status-danger-fg">
-                    {folderOpErr}
-                  </p>
-                )}
-                {!node.online && (
-                  <p className="mt-1.5 mb-0 text-caption text-content-tertiary">
-                    {tr('执行机上线后可添加或移除工作目录（需实时校验路径存在）。')}
-                  </p>
-                )}
-              </div>
+              {!node.online && (
+                <div className="bg-rail/40 px-4 py-2.5 text-caption text-content-tertiary">
+                  {tr('执行机上线后可添加或移除工作目录（需实时校验路径存在）。')}
+                </div>
+              )}
             </SettingsGroup>
-
-            {browsePath && (
-              <section className="overflow-hidden rounded-card border border-border bg-card">
-                <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-rail/60 px-3 py-2">
-                  {dirData?.parent && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={tr('上级目录')}
-                      onClick={() => void loadDir(node, dirData.parent!)}
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
-                  )}
-                  <nav aria-label={tr('工作目录')} className="flex min-w-0 flex-1 flex-wrap items-center gap-1 font-code text-caption">
-                    {breadcrumbs.map((crumb, idx) => {
-                      const isLast = idx === breadcrumbs.length - 1
-                      return (
-                        <Fragment key={`${crumb.path}-${idx}`}>
-                          {idx > 0 && (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-content-tertiary" aria-hidden="true" />
-                          )}
-                          <button
-                            type="button"
-                            disabled={isLast}
-                            onClick={() => void loadDir(node, crumb.path)}
-                            className={cn(
-                              'inline-flex items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] rounded-chip px-1 py-0.5 text-left break-all',
-                              isLast
-                                ? 'font-medium text-content cursor-default'
-                                : 'text-content-secondary hover:bg-hover hover:text-content cursor-pointer',
-                            )}
-                          >
-                            {crumb.label}
-                          </button>
-                        </Fragment>
-                      )
-                    })}
-                  </nav>
-                  {dirData && (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setFolderErr(null)
-                        setFolderName('')
-                        setPrompt({ mode: 'create', basePath: dirData.path })
-                      }}
-                    >
-                      <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{tr('新建子目录')}</span>
-                    </Button>
-                  )}
-                </div>
-
-                <div className="p-2">
-                  {dirLoading ? (
-                    <LoadingState />
-                  ) : dirErr ? (
-                    <p role="alert" className="m-0 px-2 py-2 text-caption text-status-danger-fg">{dirErr}</p>
-                  ) : dirData ? (
-                    <div className="flex max-h-64 flex-col divide-y divide-border-subtle overflow-y-auto">
-                      {dirData.folders.map((name) => {
-                        const full = joinPath(dirData.path, name)
-                        return (
-                          <div key={name} className="group flex items-center gap-1 py-0.5">
-                            <button
-                              type="button"
-                              onClick={() => void loadDir(node, full)}
-                              className="flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] flex-1 items-center gap-2 rounded-control border-0 bg-transparent px-2 text-left text-ui text-content hover:bg-hover cursor-pointer"
-                            >
-                              <Folder className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                              <span className="flex-1 truncate">{name}</span>
-                              <ChevronRight className="h-3.5 w-3.5 text-content-tertiary" aria-hidden="true" />
-                            </button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              aria-label={tr('重命名目录')}
-                              className="text-content-tertiary hover:text-content"
-                              onClick={() => {
-                                setFolderErr(null)
-                                setFolderName(name)
-                                setPrompt({ mode: 'rename', basePath: full })
-                              }}
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        )
-                      })}
-                      {dirData.files.map((f) => (
-                        <div key={f.name} className="flex items-center gap-2 px-2 py-1.5 text-ui text-content-secondary">
-                          <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          <span className="flex-1 truncate">{f.name}</span>
-                          <span className="text-caption tabular">{bytes(f.size)}</span>
-                        </div>
-                      ))}
-                      {dirData.folders.length === 0 && dirData.files.length === 0 && (
-                        <p className="m-0 py-4 text-center text-caption text-content-secondary">{tr('空目录')}</p>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              </section>
-            )}
 
             {!node.online && (
               <SettingsGroup tone="danger" icon={<AlertTriangle className="h-4 w-4" />} title={tr('危险操作')}>
@@ -718,41 +573,12 @@ export function NodeSheet({
 
       <SignInDialog target={signInTarget} onClose={() => setSignInTarget(null)} onDone={onUpdated} />
 
-      <Dialog
-        open={Boolean(prompt)}
-        onOpenChange={(o) => { if (!o) setPrompt(null) }}
-        title={prompt?.mode === 'create' ? tr('新建子目录') : tr('重命名目录')}
-        error={folderErr}
-        footer={
-          <>
-            <Button disabled={folderBusy} onClick={() => setPrompt(null)}>{tr('取消')}</Button>
-            <Button variant="primary" disabled={folderBusy} onClick={() => void submitFolder()}>
-              {tr('保存')}
-            </Button>
-          </>
-        }
-      >
-        <Field label={tr('目录名称')}>
-          <input
-            value={folderName}
-            onChange={(e) => setFolderName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                void submitFolder()
-              }
-            }}
-            className={INPUT_CLS}
-          />
-        </Field>
-      </Dialog>
-
       {node && (
         <FolderBrowserDialog
-          open={registerBrowserOpen}
-          onOpenChange={setRegisterBrowserOpen}
+          open={browser.open}
+          onOpenChange={(open) => setBrowser((prev) => ({ ...prev, open }))}
           node={node}
-          initialPath={node.folders[0]}
+          initialPath={browser.initialPath ?? node.folders[0]}
           mode="register-only"
           onSelectFolder={() => { onUpdated() }}
         />

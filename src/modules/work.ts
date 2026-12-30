@@ -1,5 +1,5 @@
 import { CronExpressionParser } from 'cron-parser'
-import type { Entry, ScheduleProjection, Topic } from '../contracts/api.ts'
+import type { Entry, Project, ScheduleProjection, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import { canonicalDigest, type Change, type Hub } from '../host/hub.ts'
 import type { Route } from '../host/server.ts'
@@ -113,6 +113,13 @@ const TRANSIENT_CODES = new Set(['MAINTENANCE_PAUSED', 'NODE_OFFLINE', 'NODE_TIM
 
 const resolveStore = (hubOrStore: Hub | Store): Store => ('store' in hubOrStore ? hubOrStore.store : hubOrStore)
 
+function assertProjectActive(store: Store, projectId: string): Project {
+  const project = store.needProject(projectId)
+  const parent = project.parent ? store.getProject(project.parent) : undefined
+  ensure(!project.archived && (!project.parent || (parent && !parent.archived)), '项目已归档', 409, 'PROJECT_ARCHIVED')
+  return project
+}
+
 function compact<T extends Record<string, unknown>>(obj: T): T {
   for (const k of Object.keys(obj)) if (obj[k] === undefined) delete obj[k]
   return obj
@@ -187,7 +194,7 @@ function verifyWorkFence(work: Work, body: WorkChange, by: string, action: strin
 export function changeWork(hub: Hub, projectId: string, body: WorkChange, by: string): Work {
   const { store } = hub
   return store.write(() => {
-    ensure(!store.needProject(projectId).archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+    assertProjectActive(store, projectId)
     const action = required(body.action, '工作操作')
     const requestId = optionalText(body.requestId, '请求编号', 160)
     const reqKey = requestId ? `${projectId}:${requestId}` : undefined
@@ -334,7 +341,7 @@ export function handoffToTycho(
 ): IncomingHandoff {
   const { store } = hub
   return store.write(() => {
-    ensure(!store.needProject(projectId).archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+    assertProjectActive(store, projectId)
     if (input.topic) {
       const topic = store.needTopic(input.topic)
       ensure(topic.project === projectId && !topic.archived, '话题不属于此项目', 403)
@@ -577,8 +584,8 @@ function scheduledSettings(base: Record<string, string> | undefined, explicitRea
 
 function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'mode'>) {
   const { store } = hub
-  const project = store.needProject(rule.project)
-  ensure(!project.archived, '项目已归档', 409, 'PROJECT_ARCHIVED')
+  const project = assertProjectActive(store, rule.project)
+  const parent = project.parent ? store.getProject(project.parent) : undefined
   const work = rule.work ? hydrateWork(store, store.needWork<Work>(rule.work)) : undefined
   if (rule.mode !== 'independent') {
     ensure(work && work.project === project.id && !['done', 'paused', 'cancelled'].includes(work.state), '工作不可用')
@@ -586,7 +593,9 @@ function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'mode'>) 
   const topic: Topic | undefined = work?.topic ? store.needTopic(work.topic) : undefined
   if (topic) ensure(topic.project === project.id && !topic.archived, '关联的话题不可用')
   if (rule.mode === 'conversation') ensure(topic, '请先将工作绑定到原话题')
-  const { node, driver, cwd } = topic ?? project
+  const node = topic?.node ?? project.node ?? parent?.node
+  const driver = topic?.driver ?? project.driver ?? parent?.driver
+  const cwd = topic?.cwd ?? project.cwd ?? parent?.cwd
   ensure(node && driver && cwd, '请先在项目设置中指定机器、工具和目录')
   return { project, topic, work, node, driver, cwd, binding: JSON.stringify([project.id, work?.id, topic?.id, node, driver, cwd]) }
 }

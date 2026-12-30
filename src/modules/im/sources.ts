@@ -4,7 +4,6 @@ import type { Hub } from '../../host/hub.ts'
 import { content, type Request, type Route } from '../../host/server.ts'
 import type { Store } from '../../store/store.ts'
 import {
-  alert,
   available,
   destination,
   hash,
@@ -17,6 +16,7 @@ import {
   type BotConfig,
   type GroupPolicy,
 } from './core.ts'
+import { sendAlert } from './dnd.ts'
 import { wx } from './ilink.ts'
 import {
   allowedProjects,
@@ -487,7 +487,12 @@ function executeInbound(
         })
         if (meta?.broadcastGroupIds?.length) {
           resolveNotifyBindings(hub, store, source, meta, target, false).forEach((b) => {
-            const sent = alert(hub, { id: `${id}:${b.id}`, project: b.project, topic: b.topic, binding: b.id, text })
+            const sent = sendAlert(hub, b.project, text, {
+              id: `${id}:${b.id}`,
+              topic: b.topic,
+              binding: b.id,
+              urgent: data?.urgent === true,
+            })
             if (!fire.code && sent.code) fire.code = sent.code
           })
         }
@@ -527,12 +532,11 @@ function executeInbound(
         hub.changed()
       } else {
         resolveNotifyBindings(hub, store, source, meta, target).forEach((b, i) => {
-          const sent = alert(hub, {
+          const sent = sendAlert(hub, b.project, text, {
             id: i === 0 ? id : `${id}:${b.id}`,
-            project: b.project,
             topic: b.topic,
             binding: b.id,
-            text,
+            urgent: data?.urgent === true,
           })
           if (!fire.code && sent.code) fire.code = sent.code
         })

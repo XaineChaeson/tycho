@@ -203,11 +203,13 @@ test('P12 Updater G-07 verification, Action Cards G-01 disable/cleanup, and Hand
   const [okJob] = await mgr.runUpdates([{ node: 'shadow-box', driver: 'codex' }])
   assert.equal(okJob!.state, 'succeeded'); assert.equal(okJob!.afterVersion, '0.115.0')
 
-  assert.equal(ACTION_CARD_KINDS.length, 15); assert.equal(Object.values(ACTION_CARD_SPECS).length, 15)
-  assert.equal(ACTION_CARD_SPECS.account_create_api_key.disabled, true); assert.equal(ACTION_CARD_SPECS.account_rotate_api_key.disabled, true)
-  for (const kind of ['account_create_api_key', 'account_rotate_api_key']) assert.throws(() => createActionCard(r.host.hub, { kind, reason: 'x', actor: 'owner', origin: 'owner' }), (e: any) => e instanceof Fault && e.code === 'ACTION_CARD_DISABLED')
-  r.host.store.putMeta('action-card', 'legacy-api-card', { id: 'legacy-api-card', kind: 'account_rotate_api_key', title: '轮换账号 API 密钥', page: 'accounts', scope: 'global', actor: 'legacy', origin: 'legacy', reason: 'old', params: {}, status: 'open', createdAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 }, 'global')
-  assert.equal(listActionCards(r.host.store, { kind: 'account_rotate_api_key' }).length, 1); assert.equal(cancelActionCard(r.host.hub, 'legacy-api-card', { reason: 'cleanup' }).status, 'cancelled')
+  assert.equal(ACTION_CARD_KINDS.length, 17); assert.equal(Object.values(ACTION_CARD_SPECS).length, 17)
+  for (const kind of ['account_create_api_key', 'account_rotate_api_key'] as const) {
+    const created = createActionCard(r.host.hub, { kind, reason: 'manage key', actor: 'owner', origin: 'owner' })
+    assert.equal(created.kind, kind); assert.equal(created.status, 'open')
+    assert.equal(cancelActionCard(r.host.hub, created.id, { reason: 'cleanup' }).status, 'cancelled')
+  }
+  assert.ok(listActionCards(r.host.store, { kind: 'account_rotate_api_key' }).length >= 1)
 
   const topic = await r.create('cp-handoff'), cp = await r.api<CheckpointMetadata>('checkpoint', { topic: topic.id, files: [] })
   r.host.hub.project({ id: topic.project, chat: false })

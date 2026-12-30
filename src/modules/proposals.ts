@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs'
 import { CronExpressionParser } from 'cron-parser'
 import type { Project, Topic } from '../contracts/api.ts'
 import { Fault, ensure, options, required, uid } from '../contracts/errors.ts'
@@ -10,7 +11,8 @@ import { ACTION_CARD_SPECS, actionCardRoute, assertNoSecrets, createActionCard, 
 import { sanitizeGatewayUrl } from './identity/gateway.ts'
 import type { Binding } from './im/core.ts'
 import type { Grant as SkillGrant, Source as SkillSource } from './skills/index.ts'
-import type { Vault } from './wiki/git.ts'
+import { allowedCloneRoots, initialize as initWikiVault, location as wikiLocation, type Vault } from './wiki/git.ts'
+import { vaultAccessible } from './wiki/index.ts'
 import { saveRule, type Rule, type Work } from './work.ts'
 
 type BaseField = 'string' | 'boolean' | 'number' | 'string[]' | 'record'
@@ -26,7 +28,9 @@ type Plan = { conflictSlice: unknown; before: unknown; after: unknown; revertSta
 type ActionDef = {
   domain: string; title: string; fields: Record<string, FieldSpec>; allowEmpty?: boolean
   plan: (hub: Hub, project: Project, params: Params, actor: string) => Plan
-  apply: (hub: Hub, project: Project, params: Params, plan: Plan) => unknown
+  prepareApply?: (hub: Hub, project: Project, params: Params, plan: Plan) => Promise<unknown>
+  cleanupPrepared?: (hub: Hub, prepared: any) => void
+  apply: (hub: Hub, project: Project, params: Params, plan: Plan, prepared?: any) => unknown
   revert: (hub: Hub, project: Project, params: Params, before: any, createdRef: any) => void
 }
 type Proposal = {
@@ -144,7 +148,7 @@ const needRule = (s: Store, scope: Project, id: string) => {
 }
 const needVault = (s: Store, scope: Project, id: string) => {
   const v = s.listVaults<Vault>().find((x) => x.id === required(id, '知识库编号'))
-  ensure(v, '知识库不存在', 404, 'NOT_FOUND'); ensure(v.projects.includes(scope.id), '知识库未关联当前项目', 403); return v
+  ensure(v, '知识库不存在', 404, 'NOT_FOUND'); ensure(vaultAccessible(s, v, scope.id), '知识库未关联当前项目', 403); return v
 }
 const putOrRemoveMeta = (hub: Hub, ns: string, key: string, value: unknown, scope = '') => {
   if (value === undefined || value === null) hub.store.removeMeta(ns, key)
@@ -166,8 +170,11 @@ function checkSchedule(hub: Hub, project: Project, params: Params, actor: string
   if (work) ensure(work.project === project.id && !['done', 'paused', 'cancelled'].includes(work.state), '关联工作不可用', 403)
   const topic = work?.topic ? hub.store.needTopic(work.topic) : undefined
   if (topic) ensure(topic.project === project.id && !topic.archived, '关联话题不可用', 403)
-  const target = topic ?? project
-  ensure(target.node && target.driver && target.cwd, '请先在项目设置中指定机器、工具和目录')
+  const parent = project.parent ? hub.store.getProject(project.parent) : undefined
+  const node = topic?.node ?? project.node ?? parent?.node
+  const driver = topic?.driver ?? project.driver ?? parent?.driver
+  const cwd = topic?.cwd ?? project.cwd ?? parent?.cwd
+  ensure(node && driver && cwd, '请先在项目设置中指定机器、工具和目录')
   return { mode, tz, cron, work, topic }
 }
 
@@ -303,15 +310,20 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
     domain: 'project', title: '置顶或取消置顶项目', fields: { pinned: 'boolean!', order: 'number' },
     plan(hub, p, params) {
       if (params.order !== undefined) ensure(Number.isFinite(params.order), '排序值无效')
-      const meta = hub.store.getMeta<{ pinned?: boolean }>('project-meta', p.id)
-      const before = { pinned: Boolean(meta?.pinned), order: p.order ?? null }
-      return { conflictSlice: { id: p.id, ...before }, before, after: { pinned: params.pinned, order: params.order ?? p.order ?? null }, revertState: { meta: meta ?? null, order: p.order ?? null } }
+      const wasPinned = Boolean(hub.store.getMeta<boolean>('project-pinned', p.id))
+      const before = { pinned: wasPinned, order: p.order ?? null }
+      return { conflictSlice: { id: p.id, ...before }, before, after: { pinned: params.pinned, order: params.order ?? p.order ?? null }, revertState: { pinned: wasPinned, order: p.order ?? null } }
     },
     apply(hub, p, params) {
-      hub.store.putMeta('project-meta', p.id, { ...(hub.store.getMeta<Record<string, unknown>>('project-meta', p.id) ?? {}), pinned: params.pinned }, p.id)
+      if (params.pinned) hub.store.putMeta('project-pinned', p.id, true)
+      else hub.store.removeMeta('project-pinned', p.id)
       if (params.order !== undefined) hub.project({ id: p.id, order: params.order }); else hub.changed()
     },
-    revert(hub, p, _params, before) { putOrRemoveMeta(hub, 'project-meta', p.id, before.meta, p.id); restoreProject(hub, p.id, { order: before.order }) },
+    revert(hub, p, _params, before) {
+      if (before.pinned) hub.store.putMeta('project-pinned', p.id, true)
+      else hub.store.removeMeta('project-pinned', p.id)
+      restoreProject(hub, p.id, { order: before.order })
+    },
   },
   'project.icon': projectAct('project', '修改项目图标', { icon: 'string!' }, (_h, p) => p, strField('icon', '图标')),
   'project.group': projectAct('project', '修改项目分组', { group: 'string!' }, (_h, p) => p, strField('group', '分组')),
@@ -338,12 +350,18 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
     plan(hub, p, params) {
       ensure(!p.parent, '子项目不能再创建子项目')
       const name = required(params.name, '子项目名', 120).trim()
-      const prefixes = params.wiki_prefixes ? checkList(params.wiki_prefixes, '前缀').map((s) => checkRelPath(s, '前缀')) : []
-      return { conflictSlice: { parent: p.id, name, dup: hub.store.listProjects().some((x) => x.parent === p.id && x.name === name) }, before: null, after: { name, charter: params.charter ?? params.note ?? null, state: 'active', wiki_prefixes: prefixes } }
+      const prefixes = params.wiki_prefixes !== undefined ? checkList(params.wiki_prefixes, '前缀').map((s) => checkRelPath(s, '前缀')) : undefined
+      return {
+        conflictSlice: { parent: p.id, name, dup: hub.store.listProjects().some((x) => x.parent === p.id && x.name === name) },
+        before: null,
+        after: { name, charter: params.charter ?? params.note ?? null, state: 'active', ...(prefixes !== undefined ? { wiki_prefixes: prefixes } : {}) },
+      }
     },
     apply(hub, p, params, plan) {
       const c = hub.project({ name: params.name.trim(), note: params.charter ?? params.note, parent: p.id })
-      hub.store.putMeta('lead-meta', c.id, { state: 'active', charter: params.charter ?? params.note, wiki_prefixes: (plan.after as any).wiki_prefixes }, p.id)
+      const meta: Record<string, unknown> = { state: 'active', charter: params.charter ?? params.note }
+      if ((plan.after as any).wiki_prefixes !== undefined) meta.wiki_prefixes = (plan.after as any).wiki_prefixes
+      hub.store.putMeta('lead-meta', c.id, meta, p.id)
       return c.id
     },
     revert(hub, _p, _params, _b, id) { if (id) { hub.store.removeMeta('lead-meta', String(id)); removeProjectIfUnused(hub, String(id)) } },
@@ -447,12 +465,26 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
       const writePrefixes = params.write_prefixes ? checkList(params.write_prefixes, '写入前缀').map((s) => checkRelPath(s, '写入前缀')) : undefined
       return { conflictSlice: { action: 'wiki.vault.register', project: p.id, name, exists: hub.store.listVaults<Vault>().some((v) => v.name === name) }, before: null, after: { name, branch, remote: remote ?? null, projects: [p.id], writePrefixes: writePrefixes ?? [] } }
     },
-    apply(hub, p, params, plan) {
-      const a = plan.after as any; const id = uid()
-      hub.store.putVault<Vault>({ id, name: a.name, branch: a.branch, remote: a.remote ?? undefined, projects: [p.id], writePrefixes: params.write_prefixes ? a.writePrefixes : undefined })
+    async prepareApply(hub, _p, _params, plan) {
+      const a = plan.after as any, id = uid()
+      const dir = wikiLocation(hub, id)
+      const branch = await initWikiVault(dir, a.remote ?? undefined, a.branch, allowedCloneRoots(hub.store))
+      return { id, branch, dir }
+    },
+    cleanupPrepared(_hub, prepared) {
+      if (prepared?.dir) try { rmSync(prepared.dir, { recursive: true, force: true }) } catch { /* ignore */ }
+    },
+    apply(hub, p, params, plan, prepared) {
+      const a = plan.after as any, id = prepared?.id ?? uid(), branch = prepared?.branch ?? a.branch
+      hub.store.putVault<Vault>({ id, name: a.name, branch, remote: a.remote ?? undefined, projects: [p.id], writePrefixes: params.write_prefixes ? a.writePrefixes : undefined })
       hub.changed(); return id
     },
-    revert: (hub, _p, _params, _b, id) => { if (id) { hub.store.stmt('DELETE FROM wiki_vaults WHERE id = ?').run(String(id)); hub.changed() } },
+    revert(hub, _p, _params, _b, id) {
+      if (!id) return
+      hub.store.stmt('DELETE FROM wiki_vaults WHERE id = ?').run(String(id))
+      try { rmSync(wikiLocation(hub, String(id)), { recursive: true, force: true }) } catch { /* ignore */ }
+      hub.changed()
+    },
   },
   'wiki.vault.detach': vaultAct('解除知识库关联', { vault_id: 'string!' }, (_h, p, v) => { const projects = v.projects.filter((id) => id !== p.id); return { slice: v.projects, before: { projects: v.projects }, after: { projects }, next: { ...v, projects } } }),
   'wiki.grant.set': vaultAct('设置知识库授权项目', { vault_id: 'string!', projects: 'string[]!' }, (hub, _p, v, params) => {
@@ -562,8 +594,8 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
       const dup = hub.store.listImSources<ImSource>().some((s) => s.project === p.id && s.name === name)
       return { conflictSlice: { project: p.id, topic: topic.id, name, dup }, before: null, after: { project: p.id, topic: topic.id, name, kind, mode, binding: params.binding, repo, instruction, reply: params.reply === true } }
     },
-    apply(hub, p, _params, plan) { const id = uid(); hub.store.putImSource<ImSource>({ id, ...(plan.after as Omit<ImSource, 'id' | 'file'>), file: '' }); hub.store.putMeta('inbound-state', id, { enabled: true }, p.id); hub.changed(); return id },
-    revert: (hub, _p, _params, _b, id) => { if (id) { hub.store.removeImSource(String(id)); hub.store.removeMeta('inbound-state', String(id)); hub.changed() } },
+    apply(hub, p, _params, plan) { const id = uid(); hub.store.putImSource<ImSource>({ id, ...(plan.after as Omit<ImSource, 'id' | 'file'>), file: '' }); hub.store.putMeta('im-source-meta', id, { enabled: true, needsSecret: true }, p.id); hub.changed(); return id },
+    revert: (hub, _p, _params, _b, id) => { if (id) { hub.store.removeImSource(String(id)); hub.store.removeMeta('im-source-meta', String(id)); hub.changed() } },
   },
   'inbound.update': {
     domain: 'im', title: '更新入站触发源配置', fields: { id: 'string!', name: 'string', mode: 'string', binding: 'string', repo: 'string', instruction: 'string', reply: 'boolean' },
@@ -580,9 +612,43 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
     apply: (hub, _p, _params, plan) => { hub.store.putImSource<ImSource>({ ...(plan.after as Omit<ImSource, 'file'>), file: (plan.revertState as ImSource).file }); hub.changed() },
     revert: (hub, _p, _params, before) => { hub.store.putImSource(before); hub.changed() },
   },
-  'inbound.toggle': metaAct('im', '启停入站触发源', { id: 'string!', enabled: 'boolean!' }, 'inbound-state', (p, params) => ({ key: params.id, scope: p.id }), (hub, p, params) => { ensure(hub.store.needImSource<ImSource>(required(params.id, '来源编号')).project === p.id, '来源不属于当前项目', 403); return { enabled: params.enabled } }),
-  'im.dnd.set': metaAct('im', '设置消息免打扰时段', { enabled: 'boolean!', start: 'string', end: 'string', tz: 'string' }, 'im-dnd', (p) => ({ key: p.id, scope: p.id }), (_h, _p, params) => ({ enabled: params.enabled, start: params.start ? checkClock(params.start, '开始时间') : undefined, end: params.end ? checkClock(params.end, '结束时间') : undefined, tz: params.tz ? checkTz(params.tz) : undefined })),
-  'im.notify.set': metaAct('im', '设置项目消息通知偏好', { enabled: 'boolean', on_complete: 'boolean', on_error: 'boolean', on_request: 'boolean', channel: 'string' }, 'im-notify', (p) => ({ key: p.id, scope: p.id }), (_h, _p, params, cur) => ({ ...(cur ?? {}), ...params, ...(params.channel !== undefined ? { channel: checkEnum(params.channel, ['wecom', 'weixin', 'all'], '通知渠道') } : {}) })),
+  'inbound.toggle': metaAct('im', '启停入站触发源', { id: 'string!', enabled: 'boolean!' }, 'im-source-meta', (p, params) => ({ key: params.id, scope: p.id }), (hub, p, params, cur) => { ensure(hub.store.needImSource<ImSource>(required(params.id, '来源编号')).project === p.id, '来源不属于当前项目', 403); return { ...(cur ?? {}), enabled: params.enabled } }),
+  'im.dnd.set': metaAct('im', '设置消息免打扰时段', { enabled: 'boolean!', start: 'string', end: 'string', tz: 'string' }, 'im-dnd', (p) => ({ key: p.id, scope: p.id }), (_h, _p, params, cur) => ({
+    ...(cur ?? {}),
+    enabled: params.enabled,
+    start: params.start !== undefined ? checkClock(params.start, '开始时间') : (cur?.start ?? '22:00'),
+    end: params.end !== undefined ? checkClock(params.end, '结束时间') : (cur?.end ?? '08:00'),
+    ...(params.tz !== undefined ? { tz: checkTz(params.tz) } : cur?.tz ? { tz: cur.tz } : {}),
+  })),
+  'im.notify.set': {
+    domain: 'im', title: '设置项目消息通知偏好', fields: { enabled: 'boolean', on_complete: 'boolean', on_error: 'boolean', on_request: 'boolean', channel: 'string' },
+    plan(hub, _p, params) {
+      const ch = params.channel !== undefined ? checkEnum(params.channel, ['wecom', 'weixin', 'all'], '通知渠道') : 'all'
+      const channels: Array<'wecom' | 'weixin'> = ch === 'all' ? ['wecom', 'weixin'] : [ch]
+      const before: Record<string, unknown> = {}, after: Record<string, unknown> = {}, revertState: Record<string, unknown> = {}
+      for (const c of channels) {
+        const raw = hub.store.getMeta<Record<string, unknown>>('im-toggles', c) ?? null
+        revertState[c] = raw
+        const cur = { chat: true, notify: true, approveLogin: false, ...(raw ?? {}) }
+        before[c] = cur
+        after[c] = {
+          ...cur,
+          ...(params.enabled !== undefined ? { notify: params.enabled } : {}),
+          ...(params.on_complete !== undefined ? { on_complete: params.on_complete } : {}),
+          ...(params.on_error !== undefined ? { on_error: params.on_error } : {}),
+          ...(params.on_request !== undefined ? { on_request: params.on_request } : {}),
+        }
+      }
+      return { conflictSlice: { channels, before }, before, after, revertState }
+    },
+    apply(hub, _p, _params, plan) {
+      for (const [c, val] of Object.entries(plan.after as Record<string, unknown>)) hub.store.putMeta('im-toggles', c, val, c)
+      hub.changed()
+    },
+    revert(hub, _p, _params, before) {
+      for (const [c, val] of Object.entries(before as Record<string, unknown>)) putOrRemoveMeta(hub, 'im-toggles', c, val, c)
+    },
+  },
 
   // 9. machine.* (3)
   'machine.note.set': metaAct('machine', '更新机器备注', { id: 'string!', note: 'string!' }, 'machine-meta', (_p, params) => ({ key: params.id }), (hub, _p, params, cur) => { hub.store.needMachine(required(params.id, '机器编号')); return { ...(cur ?? {}), note: required(params.note, '备注', 2000) } }),
@@ -592,7 +658,17 @@ export const CORE_ACTIONS: Record<string, ActionDef> = {
     apply: (hub, _p, params, plan) => { hub.store.putMachine({ ...hub.store.needMachine(params.id), folders: (plan.after as any).folders }); hub.changed() },
     revert: (hub, _p, params, before) => { hub.store.putMachine({ ...hub.store.needMachine(params.id), folders: before.folders }); hub.changed() },
   },
-  'machine.paired_policy.set': metaAct('machine', '设置机器配对授权策略', { id: 'string!', policy: 'string!' }, 'machine-meta', (_p, params) => ({ key: params.id }), (hub, _p, params, cur) => { hub.store.needMachine(required(params.id, '机器编号')); return { ...(cur ?? {}), paired_policy: checkEnum(params.policy, ['allow', 'ask', 'deny'], '配对策略') } }),
+  'machine.paired_policy.set': metaAct('machine', '设置机器配对授权策略', { id: 'string!', policy: 'string!' }, 'paired-node-user', (_p, params) => ({ key: params.id }), (hub, _p, params, cur) => {
+    const m = hub.store.needMachine(required(params.id, '机器编号'))
+    const modeMap: Record<string, 'default_paired' | 'restricted' | 'none'> = {
+      default_paired: 'default_paired', restricted: 'restricted', none: 'none', allow: 'default_paired', ask: 'restricted', deny: 'none',
+    }
+    const mode = modeMap[checkEnum(params.policy, Object.keys(modeMap), '配对策略')]!
+    return {
+      ...(cur ?? { nodeId: m.id, user: m.user ?? '', platform: (m.platform ?? '').trim().toLowerCase().split(/\s+/)[0] ?? '', verifiedAt: Date.now() }),
+      accessMode: mode,
+    }
+  }),
 
   // 10. settings.* (3)
   'settings.locale.set': metaAct('settings', '设置控制台语言', { locale: 'string!' }, 'settings', () => ({ key: 'locale' }), (_h, _p, params) => {
@@ -748,7 +824,7 @@ function revertProposal(hub: Hub, id: string) {
   })
 }
 
-export const route: Route = (req) => {
+export const route: Route = async (req) => {
   const cardReply = actionCardRoute(req)
   if (cardReply !== undefined) return cardReply
   const { hub, store, method, url, body } = req
@@ -764,28 +840,56 @@ export const route: Route = (req) => {
   if (method !== 'POST') return
   if (body.decision === 'revert') return revertProposal(hub, body.id)
 
-  return store.write(() => {
+  const checkPendingApply = () => {
     const proposal = store.needProposal<Proposal>(required(body.id, '提议编号'))
     ensure(proposal.state === 'pending', '该请求已处理', 409, 'PROPOSAL_NOT_PENDING')
-    if (body.decision === 'reject') { proposal.state = 'declined'; store.putProposal(proposal); hub.changed(); return toView(store, proposal) }
-    ensure(body.decision === 'apply', '请确认变更')
     const project = store.needProject(proposal.project)
-    ensure(proposal.origin === 'owner' || (project.mcp && !project.archived && hasScopeHash(store, proposal.origin)), '来源已失效', 409, 'SCOPE_INVALID')
+    const parent = project.parent ? store.getProject(project.parent) : undefined
+    ensure(
+      proposal.origin === 'owner' ||
+        (!project.archived && (!project.parent || (parent && !parent.archived)) && hasScopeHash(store, proposal.origin)),
+      '来源已失效',
+      409,
+      'SCOPE_INVALID',
+    )
     const resolved = resolveAction(proposal.action); ensure(resolved, '未知操作')
     const currentPlan = resolved.def.plan(hub, project, proposal.params, proposal.actor)
     const currentHash = canonicalDigest(currentPlan.conflictSlice)
     ensure(currentHash === proposal.base, '配置已经变化，请重新提议', 409, 'CONFLICT')
+    return { proposal, project, resolved, currentPlan, currentHash }
+  }
 
-    const createdRef = resolved.def.apply(hub, project, proposal.params, currentPlan)
-    const prevMeta = store.getMeta<ProposalMeta>(META_NS, proposal.id)
-    const nextMeta: ProposalMeta = {
-      domain: resolved.def.domain, conflictHash: currentHash, before: currentPlan.before, after: currentPlan.after,
-      diff: computeDiff(currentPlan.before, currentPlan.after), reversible: true, appliedAt: Date.now(),
-      appliedBefore: currentPlan.revertState !== undefined ? currentPlan.revertState : currentPlan.before, createdRef,
-      revertedAt: prevMeta?.revertedAt, revertedBy: prevMeta?.revertedBy,
-    }
-    proposal.state = 'applied'; store.putProposal(proposal)
-    store.putMeta(META_NS, proposal.id, nextMeta, proposal.project)
-    hub.changed(); return toView(store, proposal)
-  })
+  if (body.decision === 'reject') {
+    return store.write(() => {
+      const proposal = store.needProposal<Proposal>(required(body.id, '提议编号'))
+      ensure(proposal.state === 'pending', '该请求已处理', 409, 'PROPOSAL_NOT_PENDING')
+      proposal.state = 'declined'; store.putProposal(proposal); hub.changed(); return toView(store, proposal)
+    })
+  }
+  ensure(body.decision === 'apply', '请确认变更')
+
+  const pre = checkPendingApply()
+  const prepared = pre.resolved.def.prepareApply
+    ? await pre.resolved.def.prepareApply(hub, pre.project, pre.proposal.params, pre.currentPlan)
+    : undefined
+
+  try {
+    return store.write(() => {
+      const { proposal, project, resolved, currentPlan, currentHash } = checkPendingApply()
+      const createdRef = resolved.def.apply(hub, project, proposal.params, currentPlan, prepared)
+      const prevMeta = store.getMeta<ProposalMeta>(META_NS, proposal.id)
+      const nextMeta: ProposalMeta = {
+        domain: resolved.def.domain, conflictHash: currentHash, before: currentPlan.before, after: currentPlan.after,
+        diff: computeDiff(currentPlan.before, currentPlan.after), reversible: true, appliedAt: Date.now(),
+        appliedBefore: currentPlan.revertState !== undefined ? currentPlan.revertState : currentPlan.before, createdRef,
+        revertedAt: prevMeta?.revertedAt, revertedBy: prevMeta?.revertedBy,
+      }
+      proposal.state = 'applied'; store.putProposal(proposal)
+      store.putMeta(META_NS, proposal.id, nextMeta, proposal.project)
+      hub.changed(); return toView(store, proposal)
+    })
+  } catch (err) {
+    if (prepared !== undefined) pre.resolved.def.cleanupPrepared?.(hub, prepared)
+    throw err
+  }
 }

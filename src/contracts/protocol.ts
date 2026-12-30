@@ -12,6 +12,7 @@ export type Job = {
   id: string
   topic: Topic
   command: Command
+  residentContext?: string
 }
 
 export type Packet = {

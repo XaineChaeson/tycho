@@ -393,24 +393,42 @@ async function handleCardCallback(hub: Hub, link: Link, frame: Frame): Promise<v
   )
   if (!authorized) return
 
+  const replyCard = (title: string, summary: string) =>
+    link.respondCard(req, { card_type: 'text_notice', task_id: taskId, main_title: { title }, sub_title_text: summary })
   const decisionKey = `${link.bot}:${taskId}`
   const existing = store.getMeta<{ title: string; summary: string }>('im-card-decisions', decisionKey)
-  if (existing) {
-    link.respondCard(req, { card_type: 'text_notice', task_id: taskId, main_title: { title: existing.title }, sub_title_text: existing.summary })
-    return
-  }
+  if (existing) { replyCard(existing.title, existing.summary); return }
   const hooks = hubHooks.get(hub)
   const ctx: CardActionContext = { channel: 'wecom', actor, chat, group, taskId, eventKey, req }
+  const isAdmission = eventKey.startsWith('admit:')
+  if (isAdmission && !eventKey.startsWith('admit:approve:') && !eventKey.startsWith('admit:reject:')) {
+    replyCard('未受理', '无法识别的设备准入动作，请前往网页控制台操作。')
+    return
+  }
+  const runHook = isAdmission
+    ? (hooks?.onNodeAdmission ? () => hooks.onNodeAdmission!({ ...ctx, approved: eventKey.startsWith('admit:approve:') }) : undefined)
+    : (hooks?.onCardAction ? () => hooks.onCardAction!(ctx) : undefined)
+  if (!runHook) { replyCard('无法处理', '当前控制台未挂载审批处理器，请前往网页控制台操作。'); return }
   let result: CardActionResult | void = undefined
-  if (eventKey.startsWith('admit:') && hooks?.onNodeAdmission) result = await hooks.onNodeAdmission({ ...ctx, approved: eventKey.startsWith('admit:approve:') })
-  else if (hooks?.onCardAction) result = await hooks.onCardAction(ctx)
+  try {
+    result = await runHook()
+  } catch (err) {
+    if (hub.paused) return
+    const reason = err instanceof Fault ? err.message : err instanceof Error ? err.message : '审批处理失败'
+    replyCard('处理失败', reason.slice(0, 512))
+    return
+  }
   if (hub.paused) return
+  if (result && result.accepted === false) {
+    replyCard(result.title ?? '未受理', result.summary ?? '请在网页控制台查看最新状态。')
+    return
+  }
 
   const approved = /(?:^|:)approve(?::|$)/.test(eventKey), rejected = /(?:^|:)reject(?::|$)/.test(eventKey)
   const title = result?.title ?? (approved ? '已批准' : rejected ? '已拒绝' : '已处理')
   const summary = result?.summary ?? `操作人：${actor} · 动作：${eventKey}`
   store.write(() => { if (!hub.paused) store.putMeta('im-card-decisions', decisionKey, { taskId, eventKey, actor, chat, group, title, summary, at: Date.now() }, link.bot) })
-  link.respondCard(req, { card_type: 'text_notice', task_id: taskId, main_title: { title }, sub_title_text: summary })
+  replyCard(title, summary)
 }
 
 // --- WeCom Inbound Messages ---
@@ -635,7 +653,7 @@ async function personal(hub: Hub, owner: string, external: string, text?: string
     if (sw) {
       if (desk.fixed) return reply('已固定当前项目。请先发送“解绑”或“取消固定”。')
       const low = sw.toLowerCase()
-      const matched = store.listProjects().filter((p) => !p.archived && (p.id === sw || p.name.toLowerCase() === low || p.name.toLowerCase().includes(low)))
+      const matched = store.listProjects().filter((p) => projectAvailable(hub, p.id) && (p.id === sw || p.name.toLowerCase() === low || p.name.toLowerCase().includes(low)))
       if (!matched.length) return reply('未找到匹配的项目，发送“切换项目”查看列表。')
       const exact = matched.find((p) => p.id === sw || p.name.toLowerCase() === low)
       if (exact || matched.length === 1) {

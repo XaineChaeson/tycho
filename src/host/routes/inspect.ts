@@ -396,7 +396,9 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
   }
 
   if (pathname === '/api/files') {
-    return store.listFiles(searchParams.get('project') ?? '')
+    const project = searchParams.get('project')?.trim() || undefined
+    if (project) store.needProject(project)
+    return store.listFiles(project)
   }
 
   if (pathname === '/api/search') {

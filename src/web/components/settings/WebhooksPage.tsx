@@ -9,7 +9,7 @@ import { isPermissionControl, matchDriver, optionLabel } from '../../lib/capabil
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
-import { copyText, statusTone, useAsyncForm } from '../../lib/ui-helpers.ts'
+import { copyText, formatProjectLabel, formatProjectNameById, statusTone, useAsyncForm } from '../../lib/ui-helpers.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
 import {
   Button, Checkbox, CodeSnippet, Collapsible, EmptyState, ErrorState, FilterBar,
@@ -135,14 +135,12 @@ const DeliveryBadges = ({ httpStatus, status }: { httpStatus: number; status: st
 function CopyUrlButton({ url, ariaLabel }: { url: string; ariaLabel: string }) {
   const { tr } = useLocale()
   const [copied, setCopied] = useState(false)
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (await copyText(url, tr('已复制'))) { setCopied(true); window.setTimeout(() => setCopied(false), 1600) }
+  }
   return (
-    <Button
-      size="sm" variant="ghost" aria-label={ariaLabel} title={url}
-      onClick={async (e) => {
-        e.stopPropagation()
-        if (await copyText(url, tr('已复制'))) { setCopied(true); window.setTimeout(() => setCopied(false), 1600) }
-      }}
-    >
+    <Button size="sm" variant="ghost" aria-label={ariaLabel} title={url} onClick={handleCopy}>
       {copied ? <Check className="h-3.5 w-3.5 text-status-success-fg" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
       {copied ? tr('已复制') : tr('复制')}
     </Button>
@@ -150,24 +148,19 @@ function CopyUrlButton({ url, ariaLabel }: { url: string; ariaLabel: string }) {
 }
 
 export function WebhooksPage() {
-  const { lang, tr, fmtDate } = useLocale()
+  const { lang, tr, trLabel, fmtDate } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
 
   const [tab, setTab] = useState<'sources' | 'deliveries' | 'queue'>('sources')
-  const [editorOpen, setEditorOpen] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editorOpen, setEditorOpen] = useState(false), [editingId, setEditingId] = useState<string | null>(null)
   const [inspectId, setInspectId] = useState<string | null>(null)
   const [oneTimeSecret, setOneTimeSecret] = useState<{ sourceId: string; secret: string; retiresAt?: number } | null>(null)
-  const [revealSecret, setRevealSecret] = useState(false)
-  const [testInput, setTestInput] = useState('')
-  const [testBusy, setTestBusy] = useState(false)
-  const [testErr, setTestErr] = useState<string | null>(null)
+  const [revealSecret, setRevealSecret] = useState(false), [testInput, setTestInput] = useState('')
+  const [testBusy, setTestBusy] = useState(false), [testErr, setTestErr] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<TestResult | null>(null)
-  const [logSearch, setLogSearch] = useState('')
-  const [logSourceFilter, setLogSourceFilter] = useState('')
-  const [logStatusFilter, setLogStatusFilter] = useState('')
+  const [logSearch, setLogSearch] = useState(''), [logSourceFilter, setLogSourceFilter] = useState(''), [logStatusFilter, setLogStatusFilter] = useState('')
 
   const activeProjects = useMemo(() => state.projects.filter((p) => !p.archived), [state.projects])
   const activeTopics = useMemo(() => state.topics.filter((t) => !t.archived), [state.topics])
@@ -190,7 +183,7 @@ export function WebhooksPage() {
     const p = s.path || `/inbound/${s.id}`
     return baseOrigin ? `${baseOrigin}${p.startsWith('/') ? p : `/${p}`}` : p
   }
-  const projectName = (id?: string) => (id ? (state.projects.find((p) => p.id === id)?.name ?? tr('已归档项目')) : '—')
+  const projectName = (id?: string) => formatProjectNameById(id, state.projects, id ? tr('已归档项目') : '—')
   const topicOnlyName = (id?: string) => (id ? (state.topics.find((t) => t.id === id)?.name ?? tr('已关闭话题')) : '—')
   const topicFullName = (projectId?: string, topicId?: string) => {
     const p = projectName(projectId || state.topics.find((t) => t.id === topicId)?.project)
@@ -203,35 +196,32 @@ export function WebhooksPage() {
   )
   const effectivePerm = (projectId: string, topicId?: string, topicMode?: TopicMode): { text: string; risky: boolean } => {
     const proj = state.projects.find((p) => p.id === projectId)
+    const parent = proj?.parent ? state.projects.find((p) => p.id === proj.parent) : undefined
     const topic = topicMode === 'fixed' && topicId ? state.topics.find((t) => t.id === topicId) : undefined
-    const settings = (topic ? topic.settings : proj?.settings) ?? {}
-    const node = state.nodes.find((n) => n.id === (topic?.node ?? proj?.node))
-    const driver = matchDriver(node, topic?.driver ?? proj?.driver)
-    const controls = driver?.controls ?? []
+    const keys = ['mode', 'permissions', 'permission', 'approvalPolicy'] as const
+    const settings: Record<string, string | undefined> = { ...(parent?.settings ?? {}), ...(proj?.settings ?? {}), ...(topic?.settings ?? {}) }
+    const node = state.nodes.find((n) => n.id === (topic?.node ?? proj?.node ?? parent?.node))
+    const controls = matchDriver(node, topic?.driver ?? proj?.driver ?? parent?.driver)?.controls ?? []
     const permCtrls = controls.filter(isPermissionControl)
     const parts: string[] = []
     let risky = false
-    for (const key of ['mode', 'permissions', 'permission', 'approvalPolicy'] as const) {
+    for (const key of keys) {
       const val = settings[key]
       if (!val) continue
       const ctrl = permCtrls.find((c) => c.id === key)
       const opt = ctrl?.options.find((o) => o.id === val)
       parts.push(ctrl ? (optionLabel(ctrl, val, controls) || val) : (val === 'turbo' ? 'Turbo' : val))
-      if (opt?.risky || val === 'turbo' || val === 'bypassPermissions' || val === 'never' || /danger|full[-_]?access/i.test(val)) {
-        risky = true
-      }
+      if (opt?.risky || val === 'turbo' || val === 'bypassPermissions' || val === 'never' || /danger|full[-_]?access/i.test(val)) risky = true
     }
-    if (!parts.length) {
-      return {
-        text: lang === 'en' ? 'Effective permissions: inherits native default' : '生效权限：沿用原生默认',
-        risky: false,
-      }
-    }
+    if (!parts.length) return { text: lang === 'en' ? 'Effective permissions: inherits native default' : '生效权限：沿用原生默认', risky: false }
     const joined = parts.join(' · ')
+    const fromTopic = Boolean(topic && keys.some((k) => Boolean(topic.settings?.[k])))
+    const fromProj = !fromTopic && Boolean(proj && keys.some((k) => Boolean(proj.settings?.[k])))
+    const scope = fromTopic
+      ? (lang === 'en' ? 'target topic' : '目标话题')
+      : fromProj ? (lang === 'en' ? 'target project' : '目标项目') : (lang === 'en' ? 'parent project' : '主项目')
     return {
-      text: topic
-        ? (lang === 'en' ? `Effective permissions: inherits target topic (${joined})` : `生效权限：沿用目标话题（${joined}）`)
-        : (lang === 'en' ? `Effective permissions: inherits target project (${joined})` : `生效权限：沿用目标项目（${joined}）`),
+      text: lang === 'en' ? `Effective permissions: inherits ${scope} (${joined})` : `生效权限：沿用${scope}（${joined}）`,
       risky,
     }
   }
@@ -488,21 +478,15 @@ export function WebhooksPage() {
     },
   ], [tr, fmtDate, sources, state.projects, state.topics])
 
-  const projectOptions: SelectOption[] = useMemo(() => activeProjects.map((p) => ({ value: p.id, label: p.name })), [activeProjects])
+  const projectOptions: SelectOption[] = useMemo(() => activeProjects.map((p) => ({ value: p.id, label: formatProjectLabel(p, state.projects) })), [activeProjects, state.projects])
   const topicOptions: SelectOption[] = useMemo(() => projectTopics.map((t) => ({ value: t.id, label: t.name })), [projectTopics])
   const externalTopicOptions: SelectOption[] = useMemo(() => [{ value: '', label: tr('暂不关联') }, ...topicOptions], [topicOptions, tr])
-  const bindingOptions: SelectOption[] = useMemo(
-    () => [
-      { value: '', label: tr('暂不关联') },
-      ...projectBindings.map((b) => ({ value: b.id, label: `${b.group ? tr('群聊') : tr('私聊')} · ${b.chat}`, description: topicOnlyName(b.topic) })),
-    ],
-    [projectBindings, tr, state.topics],
-  )
+  const bindingOptions: SelectOption[] = useMemo(() => [
+    { value: '', label: tr('暂不关联') },
+    ...projectBindings.map((b) => ({ value: b.id, label: `${b.group ? tr('群聊') : tr('私聊')} · ${b.chat}`, description: topicOnlyName(b.topic) })),
+  ], [projectBindings, tr, state.topics])
   const inspectedSnippets = useMemo(() => (inspectedSource ? buildSnippets(inspectedSource, fullUrlOf(inspectedSource)) : []), [inspectedSource, baseOrigin])
-  const inspectedDeliveries = useMemo(
-    () => (inspectedSource ? deliveries.filter((d) => d.sourceId === inspectedSource.id).slice(0, 10) : []),
-    [inspectedSource, deliveries],
-  )
+  const inspectedDeliveries = useMemo(() => (inspectedSource ? deliveries.filter((d) => d.sourceId === inspectedSource.id).slice(0, 10) : []), [inspectedSource, deliveries])
   const activeSecretBanner = inspectedSource && oneTimeSecret?.sourceId === inspectedSource.id ? oneTimeSecret : null
 
   return (
@@ -745,12 +729,15 @@ export function WebhooksPage() {
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />{tr('新建')}
                   </Button>
                 </div>
+                <p className="m-0 text-caption text-content-tertiary">
+                  {trLabel('Matches header x-tycho-lead / x-tycho-route or JSON body lead / route field', '按请求头 x-tycho-lead / x-tycho-route 或 JSON 请求体中的 lead / route 字段匹配')}
+                </p>
                 {form.leadRows.map((row, idx) => {
                   const rowTopics = activeTopics.filter((t) => t.project === row.project)
                   return (
                     <div key={idx} className="grid grid-cols-1 gap-2 rounded-control border border-border-subtle bg-subtle/40 p-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
                       <input
-                        value={row.key} aria-label="Route key" placeholder="lead / route" className={INPUT_CLS}
+                        value={row.key} aria-label={trLabel('Route key', '路由键')} placeholder="x-tycho-lead / lead" className={INPUT_CLS}
                         onChange={(e) => updateLeadRow(idx, { key: e.target.value })}
                       />
                       <Select

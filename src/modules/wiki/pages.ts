@@ -104,7 +104,7 @@ export function markdown(path: string) {
 
 export function allowed(v: Vault, project: string, path: string, write = false) {
   const room = /^projects\/([^/]+)\//i.exec(path)
-  if (room) return room[1] === project
+  if (room && room[1] !== project) return false
   return !write || Boolean(v.writePrefixes?.some((prefix) => matchesPrefix(path, prefix)))
 }
 
@@ -124,9 +124,7 @@ function evalWrite(v: Vault, policy: AccessPolicy, path: string, rooms: string[]
   if (policy.writePrefixes !== undefined) {
     if (!policy.writePrefixes.some((p) => matchesPrefix(path, p))) return false
   } else if (!policy.parent) {
-    const room = /^projects\/([^/]+)\//i.exec(path)
-    if (room) { if (!rooms.includes(room[1])) return false }
-    else if (!manual && !v.writePrefixes?.some((p) => matchesPrefix(path, p))) return false
+    if (!manual && !v.writePrefixes?.some((p) => matchesPrefix(path, p))) return false
   }
   if (policy.narrowPrefixes !== undefined && !policy.narrowPrefixes.some((p) => matchesPrefix(path, p))) return false
   return true

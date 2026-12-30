@@ -12,7 +12,7 @@ test('Wiki HTTP and MCP share Git history, conflict handling and project scope',
   const a=host.hub.project({name:'核对'}).id, b=host.hub.project({name:'回执'}).id
   const remote=join(data,'remote.git')
   execFileSync('git',['init','-q','--bare','--template=','--initial-branch=main',remote],{cwd:data,windowsHide:true})
-  const register=(name:string)=>api('wiki/register',{name,remote,projects:[a,b]})
+  const register=(name:string)=>api('wiki/register',{name,remote,projects:[a,b],writePrefixes:['projects/'+a]})
   const first=await register('共享资料')
   const vault_id=first.id
   const mcp=async(name:string,params:object,project=a):Promise<any>=>tool(host.hub,project,name,params)

@@ -50,10 +50,15 @@ test('personal skill scope follows committed trees and explicitly granted machin
   assert.deepEqual(await deliver('A'),pkg)
   const next=await update(store,{id:one.id,action:'refresh',commit:one.commit}) as Source
   assert.notEqual(next.commit,one.commit)
-  await assert.rejects(deliver('A'))
+  // P22: un-adopted upstream refresh keeps delivering the granted pinned revision cleanly
+  assert.deepEqual(await deliver('A'),pkg)
+  await assert.rejects(bundle(store,'A',one.id,grant.slug,next.skills[0].revision))
   assert.throws(()=>selectSkills(store,grant))
   await assert.rejects(update(store,{id:one.id,action:'remove',commit:one.commit}))
   selectSkills(store,{...grant,revision:next.skills[0].revision})
+  await assert.rejects(deliver('A'))
+  const nextPkg=await bundle(store,'A',one.id,grant.slug,next.skills[0].revision)
+  assert.equal(Buffer.from(nextPkg.files[0].data,'base64').toString(),original+'第二版')
   await update(store,{id:one.id,action:'remove',commit:next.commit})
   assert.deepEqual(catalog(store,'A'),[])
   await git('rev-parse','--verify','HEAD')

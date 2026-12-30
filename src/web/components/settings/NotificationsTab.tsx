@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import {
-  Button, ErrorState, Lozenge, SettingRow, SettingsGroup, SkeletonCard, StatusDot, Switch, toast,
+  Button, ErrorState, Lozenge, SettingRow, SettingsGroup, SkeletonCard, StatusDot, Switch,
+  TimezoneSelect, toast,
 } from '../ui/index.ts'
 import { Field, INPUT_CLS } from './shared.tsx'
 
@@ -166,14 +167,14 @@ export function NotificationsTab() {
             className={INPUT_CLS}
           />
         </Field>
-        <Field label={tr('时区或 UTC 偏移')}>
-          <input
+        <div className="flex flex-col gap-1">
+          <span className="text-caption font-medium text-content-secondary">{tr('时区')}</span>
+          <TimezoneSelect
+            ariaLabel={tr('时区')}
             value={f.tz}
-            onChange={(e) => setF((p) => ({ ...p, tz: e.target.value }))}
-            placeholder="Asia/Shanghai / UTC+8"
-            className={INPUT_CLS}
+            onValueChange={(tz) => setF((p) => ({ ...p, tz }))}
           />
-        </Field>
+        </div>
         <Field label={tr('摘要聚合窗口（分钟）')}>
           <input
             type="number"

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type MutableRefObject } from 'react'
 import type { Driver, Machine, Project } from '../../../contracts/api.ts'
 import { groups, type Catalog, type ProjectLoginScope } from '../../../modules/identity/groups.ts'
 import { api } from '../../lib/api.ts'
@@ -8,32 +8,49 @@ import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateSettings } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import {
-  Button, Checkbox, Collapsible, ErrorState, LoadingState, Lozenge, Select, SettingsGroup, toast,
+  Button, Checkbox, Collapsible, ErrorState, LoadingState, Lozenge, Select, SettingsGroup,
   type SelectOption,
 } from '../ui/index.ts'
 import { ADAPTER_LABEL, hostOf } from '../settings/AccountAddSheet.tsx'
 import { Callout } from '../settings/shared.tsx'
+import { wt } from '../wiki/wiki-helpers.ts'
 
 const toggleList = (list: string[], id: string, checked: boolean) =>
   checked ? [...new Set([...list, id])] : list.filter((x) => x !== id)
 
+const scopeSig = (primaryChoice: string, pinnedLogin: string, allowlist: string[]) =>
+  JSON.stringify([primaryChoice, pinnedLogin, [...allowlist].sort()])
+
+export type ProjectAccountActions = {
+  save: () => Promise<void>
+  reset: () => void
+}
+
 export function ProjectAccountSection({
   project,
+  parent,
   activeNode,
   activeDriver,
+  onDirtyChange,
+  actionsRef,
 }: {
   project: Project
+  parent?: Project
   activeNode?: Machine
   activeDriver?: Driver
+  onDirtyChange?: (dirty: boolean) => void
+  actionsRef?: MutableRefObject<ProjectAccountActions | null>
 }) {
-  const { tr } = useLocale()
+  const { tr, trLabel, lang } = useLocale()
+  const t = (zh: string, en: string, ...vals: Array<string | number>) => wt(trLabel, lang, zh, en, ...vals)
   const state = useStateSnapshot()
   const qc = useQueryClient()
 
   const [primaryChoice, setPrimaryChoice] = useState('')
   const [pinnedLogin, setPinnedLogin] = useState('')
   const [allowlist, setAllowlist] = useState<string[]>([])
-  const [scopeBusy, setScopeBusy] = useState(false)
+  const [baseSig, setBaseSig] = useState('')
+  const [dirty, setDirty] = useState(false)
 
   const accountsQ = useQuery({
     queryKey: ['accounts'],
@@ -57,21 +74,57 @@ export function ProjectAccountSection({
   const idGroups = useMemo(() => groups(state.nodes), [state.nodes])
   const managed = accountsQ.data?.managed ?? []
 
-  useEffect(() => {
-    if (!scopeQ.data) return
+  const liveDraft = useMemo(() => {
+    if (!scopeQ.data) return null
     const nextPinned = scopeQ.data.pinned ? `${scopeQ.data.pinned.node}::${scopeQ.data.pinned.driver}` : ''
     const nextAllow = scopeQ.data.allowlist ?? []
-    setPinnedLogin(nextPinned)
-    setAllowlist(nextAllow)
-    const activeManagedId = scopeQ.data.managedAccountId ?? project.managedAccountId
-    if (activeManagedId) {
-      setPrimaryChoice(`managed::${activeManagedId}`)
+    const savedManagedId =
+      scopeQ.data.managedAccountId ?? project.managedAccountId ?? project.settings?.managedAccountId
+    let nextPrimary = ''
+    if (savedManagedId === 'native' || savedManagedId === '__native__') {
+      const matchedKey = nextAllow.find((k) => idGroups.some((g) => g.key === k))
+      nextPrimary = matchedKey ? `native::${matchedKey}` : 'native::auto'
+    } else if (savedManagedId) {
+      nextPrimary = `managed::${savedManagedId}`
     } else if (nextAllow.length === 1 && idGroups.some((g) => g.key === nextAllow[0])) {
-      setPrimaryChoice(`native::${nextAllow[0]}`)
-    } else {
-      setPrimaryChoice('')
+      nextPrimary = `native::${nextAllow[0]}`
     }
-  }, [scopeQ.data, project.managedAccountId, idGroups])
+    return {
+      primaryChoice: nextPrimary,
+      pinnedLogin: nextPinned,
+      allowlist: nextAllow,
+      sig: scopeSig(nextPrimary, nextPinned, nextAllow),
+    }
+  }, [scopeQ.data, project.managedAccountId, project.settings?.managedAccountId, idGroups])
+
+  const applyDraft = (draft: { primaryChoice: string; pinnedLogin: string; allowlist: string[]; sig: string }) => {
+    setPrimaryChoice(draft.primaryChoice)
+    setPinnedLogin(draft.pinnedLogin)
+    setAllowlist(draft.allowlist)
+    setBaseSig(draft.sig)
+    setDirty(false)
+  }
+
+  useEffect(() => {
+    setDirty(false)
+    setBaseSig('')
+  }, [project.id])
+
+  useEffect(() => {
+    if (!liveDraft) return
+    if (!dirty || !baseSig) {
+      if (liveDraft.sig !== baseSig) applyDraft(liveDraft)
+    }
+  }, [liveDraft, dirty, baseSig])
+
+  const computedDirty = Boolean(baseSig) && scopeSig(primaryChoice, pinnedLogin, allowlist) !== baseSig
+
+  useEffect(() => {
+    setDirty(computedDirty)
+    onDirtyChange?.(computedDirty)
+  }, [computedDirty, onDirtyChange])
+
+  useEffect(() => () => { onDirtyChange?.(false) }, [onDirtyChange])
 
   const selectedManagedId = primaryChoice.startsWith('managed::')
     ? primaryChoice.slice('managed::'.length)
@@ -80,9 +133,23 @@ export function ProjectAccountSection({
     () => (selectedManagedId ? managed.find((m) => m.id === selectedManagedId) : undefined),
     [managed, selectedManagedId],
   )
+  const parentManaged = useMemo(
+    () =>
+      parent?.managedAccountId &&
+      parent.managedAccountId !== 'native' &&
+      parent.managedAccountId !== '__native__'
+        ? managed.find((m) => m.id === parent.managedAccountId)
+        : undefined,
+    [managed, parent?.managedAccountId],
+  )
 
   const primaryOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = [{ value: '', label: tr('跟随全局默认偏好') }]
+    const defaultLabel = parent
+      ? parentManaged
+        ? t('继承主项目（{0} · {1}）', 'Inherit parent ({0} · {1})', parent.name, parentManaged.name)
+        : t('继承主项目（{0}）', 'Inherit parent ({0})', parent.name)
+      : tr('跟随全局默认偏好')
+    const opts: SelectOption[] = [{ value: '', label: defaultLabel }]
     for (const m of managed) {
       opts.push({
         value: `managed::${m.id}`,
@@ -108,8 +175,18 @@ export function ProjectAccountSection({
         statusDot: anyOnlineSignedIn ? 'online' : anyOnline ? 'warning' : 'offline',
       })
     }
+    if (
+      primaryChoice === 'native::auto' ||
+      (idGroups.length === 0 && (parentManaged || accountsQ.data?.preferred?.startsWith('managed:')))
+    ) {
+      opts.push({
+        value: 'native::auto',
+        label: tr('原生 CLI（自动选择）'),
+        group: tr('原生 CLI 账号 (OAuth)'),
+      })
+    }
     return opts
-  }, [managed, idGroups, tr])
+  }, [managed, idGroups, parent, parentManaged, primaryChoice, accountsQ.data?.preferred, tr, trLabel, lang])
 
   const pinnedOptions = useMemo<SelectOption[]>(() => [
     { value: '', label: tr('不固定（按全局偏好）') },
@@ -139,10 +216,10 @@ export function ProjectAccountSection({
 
   const onPrimaryChange = (next: string) => {
     setPrimaryChoice(next)
-    if (next.startsWith('native::')) {
+    if (next.startsWith('native::') && next !== 'native::auto') {
       const key = next.slice('native::'.length)
       setAllowlist([key])
-    } else if (next === '') {
+    } else if (next === '' || next === 'native::auto') {
       if (allowlist.length === 1 && idGroups.some((g) => g.key === allowlist[0])) {
         setAllowlist([])
       }
@@ -150,37 +227,42 @@ export function ProjectAccountSection({
   }
 
   const saveScope = async () => {
-    setScopeBusy(true)
-    try {
-      const nextManagedId = selectedManagedId || null
-      const nextAllowlist = primaryChoice.startsWith('native::')
+    const isNativeChoice = primaryChoice.startsWith('native::')
+    const nextManagedId = selectedManagedId ?? (isNativeChoice ? 'native' : null)
+    const nextAllowlist =
+      isNativeChoice && primaryChoice !== 'native::auto'
         ? [primaryChoice.slice('native::'.length)]
         : allowlist
-      if (!nextManagedId && project.managedAccountId) {
-        await api('/api/project', { id: project.id, managedAccountId: null })
-      }
-      await api('/api/accounts/project-scope', {
-        project: project.id,
-        managedAccountId: nextManagedId,
-        pinned: pinnedLogin
-          ? { node: pinnedLogin.split('::')[0]!, driver: pinnedLogin.split('::')[1]! }
-          : null,
-        allowlist: nextAllowlist,
-      })
-      toast({ title: tr('已更新项目登录范围'), tone: 'success' })
-      await sessionStore.refresh()
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['project-scope', project.id] }),
-        qc.invalidateQueries({ queryKey: ['project-accounts', project.id] }),
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-      ])
-    } catch (e) {
-      toast(e as Error)
-    } finally {
-      setScopeBusy(false)
+    if (nextManagedId === 'native' || (!nextManagedId && project.managedAccountId)) {
+      await api('/api/project', { id: project.id, managedAccountId: nextManagedId })
     }
+    await api('/api/accounts/project-scope', {
+      project: project.id,
+      managedAccountId: nextManagedId,
+      pinned: pinnedLogin
+        ? { node: pinnedLogin.split('::')[0]!, driver: pinnedLogin.split('::')[1]! }
+        : null,
+      allowlist: nextAllowlist,
+    })
+    setBaseSig(scopeSig(primaryChoice, pinnedLogin, nextAllowlist))
+    setDirty(false)
+    await sessionStore.refresh()
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['project-scope', project.id] }),
+      qc.invalidateQueries({ queryKey: ['project-accounts', project.id] }),
+      qc.invalidateQueries({ queryKey: ['accounts'] }),
+    ])
   }
 
+  const resetScope = () => {
+    if (liveDraft) applyDraft(liveDraft)
+  }
+
+  if (actionsRef) {
+    actionsRef.current = { save: saveScope, reset: resetScope }
+  }
+
+  const isInheritingParent = Boolean(parent && !primaryChoice && !pinnedLogin && allowlist.length === 0)
   const resolvedChoice = acctChoiceQ.data?.choice
   const headerDescription = selectedManaged
     ? [ADAPTER_LABEL[selectedManaged.adapter] ?? selectedManaged.adapter, selectedManaged.preview, hostOf(selectedManaged.providerUrl)]
@@ -204,16 +286,11 @@ export function ProjectAccountSection({
           </>
         ) : primaryChoice.startsWith('native::') ? (
           <Lozenge tone="neutral">{tr('原生 CLI')}</Lozenge>
+        ) : isInheritingParent && parent ? (
+          <Lozenge tone="info">{t('继承主项目（{0}）', 'Inherits ({0})', parent.name)}</Lozenge>
         ) : undefined
       }
       description={headerDescription}
-      footer={
-        !scopeQ.isLoading && !scopeQ.error ? (
-          <Button size="sm" variant="primary" disabled={scopeBusy} onClick={() => void saveScope()}>
-            {tr('保存账号偏好')}
-          </Button>
-        ) : undefined
-      }
     >
       <div className="flex flex-col gap-3.5 p-4">
         {scopeQ.isLoading ? (

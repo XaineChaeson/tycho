@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
+import { formatProjectNameById } from '../../lib/ui-helpers.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
 import {
   Button, FilterBar, IdChip, Lozenge, Select, type SelectOption, type StatusDotTone,
@@ -30,7 +31,7 @@ const receiptLozengeTone = (s: string): StatusTone =>
         : 'neutral'
 
 export function ReceiptsTab({ receipts }: { receipts: Receipt[] }) {
-  const { tr, fmtDate } = useLocale()
+  const { tr, trLabel, fmtDate } = useLocale()
   const state = useStateSnapshot()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
@@ -67,18 +68,36 @@ export function ReceiptsTab({ receipts }: { receipts: Receipt[] }) {
     return receipts.filter((r) => {
       if (filter && r.state !== filter) return false
       if (!q) return true
-      const topicTitle = state.topics.find((t) => t.id === r.topic)?.name ?? ''
-      return r.id.toLowerCase().includes(q) || topicTitle.toLowerCase().includes(q)
+      const topic = state.topics.find((t) => t.id === r.topic)
+      const topicTitle = topic?.name ?? ''
+      const projectTitle = topic ? formatProjectNameById(topic.project, state.projects, '') : ''
+      return r.id.toLowerCase().includes(q)
+        || topicTitle.toLowerCase().includes(q)
+        || projectTitle.toLowerCase().includes(q)
     })
-  }, [receipts, filter, query, state.topics])
+  }, [receipts, filter, query, state.topics, state.projects])
 
   const columns: DataColumn<Receipt>[] = useMemo(
     () => [
       {
         id: 'topic',
         header: tr('话题'),
-        accessorFn: (r) => state.topics.find((t) => t.id === r.topic)?.name || tr('已关闭话题'),
-        cell: ({ getValue }) => <span className="font-medium text-content">{String(getValue())}</span>,
+        accessorFn: (r) => {
+          const t = state.topics.find((x) => x.id === r.topic)
+          if (!t) return tr('已关闭话题')
+          return `${formatProjectNameById(t.project, state.projects, tr('已归档项目'))} · ${t.name}`
+        },
+        cell: ({ row }) => {
+          const t = state.topics.find((x) => x.id === row.original.topic)
+          if (!t) return <span className="font-medium text-content-secondary">{tr('已关闭话题')}</span>
+          const projLabel = formatProjectNameById(t.project, state.projects, tr('已归档项目'))
+          return (
+            <div className="flex flex-col gap-0.5">
+              <span className="font-medium text-content">{t.name}</span>
+              <span className="text-caption text-content-secondary">{projLabel}</span>
+            </div>
+          )
+        },
       },
       {
         id: 'at',
@@ -120,7 +139,7 @@ export function ReceiptsTab({ receipts }: { receipts: Receipt[] }) {
         },
       },
     ],
-    [tr, fmtDate, state.topics, stateLabels],
+    [tr, fmtDate, state.topics, state.projects, stateLabels],
   )
 
   return (
@@ -132,7 +151,7 @@ export function ReceiptsTab({ receipts }: { receipts: Receipt[] }) {
           setExpanded(false)
         }}
         searchPlaceholder={tr('搜索')}
-        ariaLabel={tr('投递日志')}
+        ariaLabel={trLabel('Delivery receipts', '投递回执')}
         hasActiveFilters={Boolean(filter || query)}
         onReset={() => {
           setFilter('')
