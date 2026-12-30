@@ -571,7 +571,9 @@ export function reduceTimeline(
         if (owner) {
           owner.item.callout = { tone, title: e.text || tr('执行失败') }
           if (tone === 'danger') owner.item.badge = { tone: 'danger', text: tr('执行失败') }
-        } else if (e.text) items.push({ kind: 'callout', key: `c-${e.seq}`, tone, title: e.text })
+        } else if (e.text && (e.state !== 'failed' || !e.id || !userById.has(e.id))) {
+          items.push({ kind: 'callout', key: `c-${e.seq}`, tone, title: e.text })
+        }
         continue
       }
       if (e.type === 'status' && (e.state === 'queue' || e.state === 'waiting')) {

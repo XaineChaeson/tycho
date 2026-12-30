@@ -4,6 +4,7 @@ import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import { canonicalDigest, type Change, type Hub } from '../host/hub.ts'
 import type { Route } from '../host/server.ts'
 import type { Store } from '../store/store.ts'
+import { registerTurnBroadcast, validateScheduleBroadcastGroups } from './im/broadcast.ts'
 import { mailRoute } from './mail.ts'
 
 export * from './mail.ts'
@@ -57,6 +58,7 @@ export type Rule = {
   zone?: string
   missed: 'skip' | 'once'
   broadcastGroups?: string[]
+  pushResult?: boolean
   readOnly?: boolean
   enabled: boolean
   error?: string
@@ -101,7 +103,10 @@ export type IncomingHandoff = {
 }
 
 type WorkMeta = Pick<Work, 'claimId' | 'clientInstance' | 'scope' | 'acceptance' | 'verdict'>
-type RuleMeta = Pick<Rule, 'kind' | 'everyMs' | 'runAt' | 'expiresAt' | 'broadcastGroups' | 'readOnly' | 'lastError' | 'errorCount' | 'source'>
+type RuleMeta = Pick<
+  Rule,
+  'kind' | 'everyMs' | 'runAt' | 'expiresAt' | 'broadcastGroups' | 'pushResult' | 'readOnly' | 'lastError' | 'errorCount' | 'source'
+>
 type WorkReqReceipt = { workId: string; digest: string }
 
 const MIN_INTERVAL_MS = 1_000
@@ -436,6 +441,7 @@ function hydrateRule(store: Store, raw: Rule): Rule {
     runAt: meta?.runAt ?? (kind === 'once' ? (raw.next ?? undefined) : undefined),
     expiresAt: meta?.expiresAt,
     broadcastGroups: meta?.broadcastGroups,
+    pushResult: meta?.pushResult !== undefined ? meta.pushResult : meta?.broadcastGroups?.length ? true : undefined,
     readOnly: meta?.readOnly,
     lastError: meta?.lastError ?? raw.error,
     errorCount: meta?.errorCount,
@@ -448,7 +454,8 @@ function saveRuleRecord(store: Store, rule: Rule): Rule {
   store.putRule(rule)
   const meta: RuleMeta = compact({
     kind: rule.kind, everyMs: rule.everyMs, runAt: rule.runAt, expiresAt: rule.expiresAt,
-    broadcastGroups: rule.broadcastGroups, readOnly: rule.readOnly, lastError: rule.lastError, errorCount: rule.errorCount, source: rule.source,
+    broadcastGroups: rule.broadcastGroups, pushResult: rule.pushResult, readOnly: rule.readOnly,
+    lastError: rule.lastError, errorCount: rule.errorCount, source: rule.source,
   })
   store.putMeta('rule-meta', rule.id, meta, rule.project)
   return rule
@@ -582,17 +589,18 @@ function scheduledSettings(base: Record<string, string> | undefined, explicitRea
   return next
 }
 
-function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'mode'>) {
+function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'topic' | 'mode'>) {
   const { store } = hub
   const project = assertProjectActive(store, rule.project)
   const parent = project.parent ? store.getProject(project.parent) : undefined
   const work = rule.work ? hydrateWork(store, store.needWork<Work>(rule.work)) : undefined
-  if (rule.mode !== 'independent') {
+  if (rule.mode === 'work' || (rule.mode === 'conversation' && rule.work)) {
     ensure(work && work.project === project.id && !['done', 'paused', 'cancelled'].includes(work.state), '工作不可用')
   }
-  const topic: Topic | undefined = work?.topic ? store.needTopic(work.topic) : undefined
+  const topicId = rule.mode === 'conversation' ? (work?.topic ?? rule.topic) : work?.topic
+  const topic: Topic | undefined = topicId ? store.needTopic(topicId) : undefined
   if (topic) ensure(topic.project === project.id && !topic.archived, '关联的话题不可用')
-  if (rule.mode === 'conversation') ensure(topic, '请先将工作绑定到原话题')
+  if (rule.mode === 'conversation') ensure(topic, rule.work ? '请先将工作绑定到原话题' : '请选择目标话题')
   const node = topic?.node ?? project.node ?? parent?.node
   const driver = topic?.driver ?? project.driver ?? parent?.driver
   const cwd = topic?.cwd ?? project.cwd ?? parent?.cwd
@@ -600,17 +608,29 @@ function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'mode'>) 
   return { project, topic, work, node, driver, cwd, binding: JSON.stringify([project.id, work?.id, topic?.id, node, driver, cwd]) }
 }
 
-function normalizeBroadcastGroups(value: unknown): string[] | undefined {
-  if (value === undefined || value === null) return undefined
-  ensure(Array.isArray(value) && value.length <= 50, '广播分组无效')
-  const items = [...new Set(value.map((item) => required(item, '广播分组', 128).trim()))]
-  return items.length ? items : undefined
+const PARTIAL_RULE_BROADCAST_KEYS = new Set(['id', 'action', 'pushResult', 'broadcastGroups'])
+
+function resolvePushResult(rawPush: boolean | undefined, groups: string[] | undefined, prevPush: boolean | undefined) {
+  return rawPush !== undefined ? Boolean(rawPush) : groups?.length ? (prevPush ?? true) : undefined
 }
 
 export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSource }): Rule {
   const { store } = hub
   const id = body.id ?? uid()
   const before = body.id ? hydrateRule(store, store.needRule<Rule>(body.id)) : undefined
+  if (before) {
+    const keys = Object.keys(body).filter((k) => (body as Record<string, unknown>)[k] !== undefined)
+    if (keys.some((k) => k === 'pushResult' || k === 'broadcastGroups') && keys.every((k) => PARTIAL_RULE_BROADCAST_KEYS.has(k))) {
+      const broadcastGroups =
+        body.broadcastGroups !== undefined
+          ? validateScheduleBroadcastGroups(hub, before.project, body.broadcastGroups)
+          : before.broadcastGroups
+      const updated = compact({ ...before, broadcastGroups, pushResult: resolvePushResult(body.pushResult, broadcastGroups, before.pushResult) })
+      saveRuleRecord(store, updated)
+      hub.changed()
+      return updated
+    }
+  }
   const project = required(before?.project ?? body.project)
   const mode = body.mode ?? before?.mode
   ensure(mode === 'independent' || mode === 'conversation' || mode === 'work', '请选择执行方式')
@@ -620,8 +640,17 @@ export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSo
     ensure(source === 'owner', '接续原线程定时仅允许在控制台由本人创建', 403, 'CONVERSATION_SCHEDULE_OWNER_ONLY')
   }
 
-  const work = mode === 'independent' ? undefined : required(body.work ?? before?.work, '工作')
-  const dest = resolveTarget(hub, { project, mode, work })
+  let work: string | undefined
+  let directTopic: string | undefined
+  if (mode === 'work') {
+    work = required(body.work ?? before?.work, '工作')
+  } else if (mode === 'conversation') {
+    const expTopic = body.topic ? required(body.topic, '目标话题') : undefined
+    const expWork = body.work ? required(body.work, '工作') : undefined
+    work = body.work !== undefined ? expWork : expTopic && expTopic !== before?.topic ? undefined : before?.work
+    directTopic = body.topic !== undefined ? expTopic : body.work !== undefined ? undefined : before?.topic
+  }
+  const dest = resolveTarget(hub, { project, mode, work, topic: directTopic })
   const tz = validateZone(body.tz ?? body.zone ?? before?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
   let kind: RuleKind
   if (body.kind !== undefined) {
@@ -662,7 +691,7 @@ export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSo
     next = nextCronTime(cron, tz, now)
   } else if (kind === 'interval') {
     everyMs = Number(body.everyMs !== undefined && body.everyMs !== null ? body.everyMs : before?.everyMs)
-    next = nextIntervalTime(everyMs, body.runAt ?? body.nextRunAt ?? body.next, now)
+    next = nextIntervalTime(everyMs, body.runAt ?? body.nextRunAt ?? body.next ?? before?.next, now)
   } else {
     const requested = Number(body.runAt ?? body.nextRunAt ?? body.next ?? before?.runAt ?? before?.next)
     ensure(requested && Number.isSafeInteger(requested) && requested > 0, '请设置时间')
@@ -670,10 +699,16 @@ export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSo
   }
   if (expiresAt !== undefined && next !== null) ensure(next <= expiresAt, '执行时间已超过过期时间', 400, 'RULE_EXPIRED')
 
+  const broadcastGroups =
+    body.broadcastGroups !== undefined
+      ? validateScheduleBroadcastGroups(hub, project, body.broadcastGroups)
+      : before?.broadcastGroups
+  const pushResult = resolvePushResult(body.pushResult, broadcastGroups, before?.pushResult)
+
   const rule: Rule = compact({
     id, project, work, mode, kind, topic: dest.topic?.id, binding: dest.binding, next, nextRunAt: next,
     cron, everyMs, runAt, expiresAt, tz, enabled: body.enabled !== false, missed: body.missed === 'skip' ? 'skip' : 'once',
-    broadcastGroups: body.broadcastGroups !== undefined ? normalizeBroadcastGroups(body.broadcastGroups) : before?.broadcastGroups,
+    broadcastGroups, pushResult,
     readOnly: body.readOnly !== undefined ? (body.readOnly === true ? true : undefined) : before?.readOnly,
     text: required(body.text ?? before?.text, '定时内容', 50_000),
     title: required(body.title ?? before?.title, '定时名称', 140),
@@ -753,7 +788,25 @@ export function fire(hub: Hub, id: string, manual = false, now = Date.now()): Fi
             : rule.text
       run.topic = session.id
       const turnOverrides: Record<string, string> = { schedule: 'true', ...(explicitReadOnly ? { readOnly: 'true' } : {}) }
-      hub.send({ id: key, topic: session.id, text, settings: turnOverrides })
+      hub.send({
+        id: key,
+        topic: session.id,
+        text,
+        settings: turnOverrides,
+        origin: { kind: 'schedule', label: rule.title, sourceId: rule.id },
+      })
+      if (rule.pushResult !== false && rule.broadcastGroups?.length) {
+        registerTurnBroadcast(store, {
+          kind: 'schedule',
+          runId: key,
+          ruleId: rule.id,
+          projectId: rule.project,
+          topicId: session.id,
+          title: rule.title,
+          bindingIds: rule.broadcastGroups,
+          at: now,
+        })
+      }
     }
 
     rule.error = rule.lastError = undefined

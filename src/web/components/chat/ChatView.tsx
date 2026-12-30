@@ -7,8 +7,8 @@ import type {
 import { MAX_UPLOAD } from '../../../contracts/protocol.ts'
 import { api, isImeEvent, randomId, type ApiError } from '../../lib/api.ts'
 import {
-  applyModelChange, describeThreeWayState, eligibleMachines,
-  isEffortControl, isModelControl, isPermissionControl, normalizeDriverControls,
+  applyModelChange, describeThreeWayState, eligibleMachines, foldLiveControls,
+  isEffortControl, isModelControl, isPermissionControl, mergeLiveControls, normalizeDriverControls,
   resolveLaunchEnv, setThreeState,
 } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
@@ -68,6 +68,8 @@ function cloneSettings(settings?: Record<string, string>): Record<string, string
   }
   return next
 }
+
+export { foldLiveControls, mergeLiveControls } from '../../lib/capabilities.ts'
 
 export function ChatView({
   project,
@@ -140,12 +142,15 @@ export function ChatView({
     [project, topic, state.nodes, state.projects, draftEnv, preference],
   )
   const probeKey = env.node && env.driver ? `${env.node.id}\0${env.driver.id}\0${env.cwd || ''}` : ''
+  const fallbackProbed = probeKey ? probedMap[probeKey] : undefined
   const controls = useMemo(
     () => normalizeDriverControls(
-      liveControls.length ? liveControls : (probeKey && probedMap[probeKey]?.length ? probedMap[probeKey]! : (env.driver?.controls ?? [])),
+      liveControls.length
+        ? mergeLiveControls(liveControls, fallbackProbed, env.driver?.controls)
+        : (fallbackProbed?.length ? fallbackProbed : (env.driver?.controls ?? [])),
       env.driver,
     ),
-    [liveControls, probeKey, probedMap, env.driver],
+    [liveControls, fallbackProbed, env.driver],
   )
   const openRequestIds = useMemo(
     () => (state.activity?.pendingNativeRequests ? new Set(state.activity.pendingNativeRequests.map((r) => r.id)) : null),
@@ -201,7 +206,7 @@ export function ChatView({
   }, [env.node?.id, env.node?.online, env.driver?.id, env.cwd, qc, cmdQueryKey])
 
   useEffect(() => {
-    setLiveCommands([]); setSelectedCommand(null); setAttachedSkills([]); setDismissedTrigger(null)
+    setLiveControls([]); setLiveCommands([]); setSelectedCommand(null); setAttachedSkills([]); setDismissedTrigger(null)
   }, [probeKey])
 
   useEffect(() => {
@@ -327,13 +332,15 @@ export function ChatView({
       if (ticket === probeGenRef.current && Array.isArray(res.controls)) setProbedMap((p) => ({ ...p, [key]: res.controls! }))
     } catch { /* ignore */ }
   }, [env.node?.id, env.node?.online, env.driver?.id, env.cwd, probedMap])
-  useEffect(() => { if (!liveControls.length) void refreshControls(false) }, [probeKey, liveControls.length])
+  const needsControlProbe = !liveControls.length || !liveControls.some((c) => isModelControl(c) && c.options.length > 0)
+  useEffect(() => { if (needsControlProbe) void refreshControls(false) }, [probeKey, needsControlProbe])
 
   const mergeEntries = useCallback((inc: Entry[], opts?: { updateMeta?: boolean; oldestSeq?: number | null }) => {
     if (opts?.updateMeta && inc.length) {
       const ordered = [...inc].sort((a, b) => a.seq - b.seq)
-      const lc = [...ordered].reverse().find((e) => e.type === 'controls')
-      if (lc?.controls) setLiveControls(lc.controls)
+      if (ordered.some((e) => e.type === 'controls' && Array.isArray(e.controls))) {
+        setLiveControls((prev) => foldLiveControls(ordered, prev) ?? prev)
+      }
       const lcmd = [...ordered].reverse().find((e) => e.type === 'commands')
       if (lcmd?.commands) setLiveCommands(lcmd.commands)
     }
@@ -384,7 +391,10 @@ export function ChatView({
     }
     const unsubE = sessionStore.subscribeEntries(topic.id, (entry) => {
       if (entry.seq <= lastSeqRef.current) return
-      if (entry.type === 'controls') setLiveControls(entry.controls ?? [])
+      if (entry.type === 'controls' && Array.isArray(entry.controls)) {
+        const next = entry.controls
+        setLiveControls((prev) => (next.length === 0 ? [] : mergeLiveControls(next, prev)))
+      }
       if (entry.type === 'commands') setLiveCommands(entry.commands ?? [])
       mergeEntries([entry])
     })
@@ -558,6 +568,28 @@ export function ChatView({
     } finally { setSending(false) }
   }
 
+  const retryFailedMessage = useCallback(async (entry: Entry) => {
+    const target = liveTopic
+    if (!target || sending || savingSettings || isArchived || conflictMsg) return
+    const retryText = entry.text || ''
+    const retryFiles = ((entry.detail as { files?: FileRef[] } | undefined)?.files ?? [])
+    if (!retryText.trim() && retryFiles.length === 0) return
+    setSending(true); setHelpError(null)
+    try {
+      const topicSettings = cloneSettings(choices)
+      const passthrough = buildPassthroughMeta(retryText, commands, [], null)
+      await api('/api/send', {
+        topic: target.id, id: randomId(), revision: target.revision ?? ackRevRef.current,
+        text: retryText, files: retryFiles, settings: topicSettings, ...passthrough,
+      })
+      editorRef.current?.focus()
+    } catch (err) {
+      if ((err as ApiError)?.status === 409) {
+        setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
+      } else setHelpError((err as Error).message)
+    } finally { setSending(false) }
+  }, [liveTopic, sending, savingSettings, isArchived, conflictMsg, choices, commands])
+
   const captionLabel = (c: Control | undefined): string | null => {
     if (!c) return null
     const code = describeThreeWayState({
@@ -629,17 +661,10 @@ export function ChatView({
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <Timeline
           scrollKey={`tycho.position.${project.id}.${topic?.id || 'new'}`}
-          project={project}
-          projectName={project.name}
-          envLabel={emptyEnvLabel}
-          skillTrigger={skillTrigger}
-          entries={timelineEntries}
-          openRequestIds={openRequestIds}
-          hasMore={hasMore}
-          loadingEarlier={loadingEarlier}
-          loadEarlierError={loadEarlierError}
-          prependToken={prependToken}
-          initialLoaded={initialLoaded}
+          project={project} projectName={project.name} envLabel={emptyEnvLabel} skillTrigger={skillTrigger}
+          entries={timelineEntries} openRequestIds={openRequestIds} hasMore={hasMore}
+          loadingEarlier={loadingEarlier} loadEarlierError={loadEarlierError}
+          prependToken={prependToken} initialLoaded={initialLoaded}
           onLoadEarlier={() => void loadEarlier()}
           onQuote={(q) => { setQuote(q); editorRef.current?.focus() }}
           onSideQuestion={!isArchived ? (q) => sideQ.openWith({ quote: q }) : undefined}
@@ -648,12 +673,12 @@ export function ChatView({
           onInsertTrigger={!isArchived ? insertComposerTrigger : undefined}
           onOpenSideQuestion={!isArchived ? sideQ.toggle : undefined}
           onOpenFile={onOpenFile ? handleOpenPath : undefined}
+          onRetryFailed={!isArchived && liveTopic ? (entry) => void retryFailedMessage(entry) : undefined}
         />
 
         {!isArchived && (
           <SideQuestionPanel
-            sideQ={sideQ}
-            driverLabel={env.driver?.label}
+            sideQ={sideQ} driverLabel={env.driver?.label}
             onQuoteBack={(q) => { setQuote(q); editorRef.current?.focus() }}
           />
         )}
@@ -661,72 +686,39 @@ export function ChatView({
 
       {!isArchived && (
         <ComposerDock
-          project={project}
-          text={text}
-          files={files}
-          uploading={uploading}
-          dragging={dragging}
-          sending={sending}
-          savingSettings={savingSettings}
-          stopping={stopping}
-          busyTurn={busyTurn}
-          conflictMsg={conflictMsg}
-          quote={quote}
-          attachedSkills={attachedSkills}
-          nodeName={env.node?.name}
-          cwd={env.cwd}
-          driverLabel={env.driver?.label}
-          contextUsage={contextUsage}
-          sideQuestionOpen={sideQ.open}
-          composerRef={composerRef}
-          editorRef={editorRef}
-          pickerRef={pickerRef}
-          composingRef={composingRef}
-          listboxId={listboxId}
-          popoverOpen={popoverOpen}
-          activeTrigger={activeTrigger?.trigger ?? '/'}
-          filteredCommands={filteredCommands}
-          safeActiveIdx={safeActiveIdx}
-          refreshingCmds={refreshingCmds}
-          bannerSlot={bannerSlot}
-          onTextChange={handleTextChange}
-          onCursorChange={setCursor}
+          project={project} text={text} files={files} uploading={uploading} dragging={dragging}
+          sending={sending} savingSettings={savingSettings} stopping={stopping} busyTurn={busyTurn}
+          conflictMsg={conflictMsg} quote={quote} attachedSkills={attachedSkills}
+          nodeName={env.node?.name} cwd={env.cwd} driverLabel={env.driver?.label}
+          contextUsage={contextUsage} sideQuestionOpen={sideQ.open}
+          composerRef={composerRef} editorRef={editorRef} pickerRef={pickerRef} composingRef={composingRef}
+          listboxId={listboxId} popoverOpen={popoverOpen} activeTrigger={activeTrigger?.trigger ?? '/'}
+          filteredCommands={filteredCommands} safeActiveIdx={safeActiveIdx}
+          refreshingCmds={refreshingCmds} bannerSlot={bannerSlot}
+          onTextChange={handleTextChange} onCursorChange={setCursor}
           onUploadFiles={(incoming) => void uploadBatch(incoming)}
           onRemoveFile={(idx) => setFiles((p) => p.filter((_, i) => i !== idx))}
-          onRemoveSkill={removeAttachedSkill}
-          onClearQuote={() => setQuote(null)}
-          onOpenLocation={() => setLocModal({ open: true })}
-          onToggleSideQuestion={sideQ.toggle}
+          onRemoveSkill={removeAttachedSkill} onClearQuote={() => setQuote(null)}
+          onOpenLocation={() => setLocModal({ open: true })} onToggleSideQuestion={sideQ.toggle}
           onStopTurn={async () => {
             if (!topic || stopping) return
             setStopping(true)
             try { await api('/api/cancel', { topic: topic.id }) } catch (e) { toast(e as Error) } finally { setStopping(false) }
           }}
-          onSend={() => void sendMessage()}
-          onCmdActiveIdxChange={setCmdActiveIdx}
-          onSelectCommand={applyCommandSelection}
-          onDismissCommands={() => setDismissedTrigger(triggerSignature)}
+          onSend={() => void sendMessage()} onCmdActiveIdxChange={setCmdActiveIdx}
+          onSelectCommand={applyCommandSelection} onDismissCommands={() => setDismissedTrigger(triggerSignature)}
           onRefreshCommands={env.node?.online && env.driver?.id ? () => void refreshCommands() : undefined}
           permissionPopover={
             <PermissionPopover
-              driver={env.driver}
-              controls={controls}
-              settings={choices}
-              disabled={sending}
+              driver={env.driver} controls={controls} settings={choices} disabled={sending}
               caption={captionLabel(controls.find(isPermissionControl))}
-              onChangeControl={(ctrl, val) => {
-                void commitSettings(setThreeState(choices, ctrl.id, val))
-              }}
+              onChangeControl={(ctrl, val) => { void commitSettings(setThreeState(choices, ctrl.id, val)) }}
             />
           }
           modelPopover={
             <ModelEffortPopover
-              node={env.node}
-              driver={env.driver}
-              controls={controls}
-              settings={choices}
-              isNewTopic={!topic}
-              disabled={sending}
+              node={env.node} driver={env.driver} controls={controls} settings={choices}
+              isNewTopic={!topic} disabled={sending}
               caption={captionLabel(controls.find(isModelControl))}
               onSelectDriver={(driverId) => {
                 if (!env.node) return

@@ -286,6 +286,50 @@ function extractMarkdownFileLinks(text: string) {
   return out
 }
 
+function splitPathSegments(rawPath: string): string[] {
+  return rawPath
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter((seg) => seg.length > 0 && seg !== '.')
+}
+
+function disambiguateTurnFileNames(files: TurnFileRef[]): TurnFileRef[] {
+  if (files.length < 2) return files
+  const segments = files.map((f) => {
+    const segs = splitPathSegments(f.path)
+    return segs.length > 0 ? segs : [f.name]
+  })
+  const depths = files.map(() => 1)
+  const labelOf = (i: number) => segments[i]!.slice(-depths[i]!).join('/')
+  const labels = files.map((_, i) => labelOf(i))
+
+  for (let guard = 0; guard < 64; guard++) {
+    const groups = new Map<string, number[]>()
+    for (let i = 0; i < labels.length; i++) {
+      const key = labels[i]!.toLowerCase()
+      const list = groups.get(key)
+      if (list) list.push(i)
+      else groups.set(key, [i])
+    }
+    let progressed = false
+    for (const idxs of groups.values()) {
+      if (idxs.length < 2) continue
+      for (const i of idxs) {
+        if (depths[i]! < segments[i]!.length) {
+          depths[i] = depths[i]! + 1
+          labels[i] = labelOf(i)
+          progressed = true
+        }
+      }
+    }
+    if (!progressed) break
+  }
+
+  return files.map((f, i) => (depths[i]! > 1 ? { ...f, name: labels[i]! } : f))
+}
+
 export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: string): TurnFileRef[] {
   const primary = new Map<string, TurnFileRef>()
   const reads = new Map<string, TurnFileRef>()
@@ -333,7 +377,7 @@ export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: str
 
   const chosen = primary.size > 0 ? [...primary.values()] : [...reads.values()].slice(0, 6)
   chosen.sort((a, b) => ACTION_RANK[b.action] - ACTION_RANK[a.action])
-  return chosen.slice(0, 12)
+  return disambiguateTurnFileNames(chosen.slice(0, 12))
 }
 
 export function buildNativeTakeoverInfo(

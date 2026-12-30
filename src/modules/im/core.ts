@@ -4,19 +4,20 @@ import { basename, dirname, join } from 'node:path'
 import type { Entry, FileRef, ImTestResult } from '../../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../../contracts/errors.ts'
 import { MAX_UPLOAD } from '../../contracts/protocol.ts'
-import type { Change, Hub } from '../../host/hub.ts'
+import type { Change, Hub, TurnOrigin } from '../../host/hub.ts'
 import type { Store, StoredFile } from '../../store/store.ts'
+import { attachTurnBroadcast, pruneImRetention, type RetentionOptions } from './broadcast.ts'
 import { connectWeixin, hash, wx, type WeixinMedia } from './ilink.ts'
 import { buildApprovalCard, buildNodeAdmissionCard, wecom, type Address, type Frame, type Link, type TemplateCard } from './wecom.ts'
 
-export { hash }
+export { hash, pruneImRetention, type RetentionOptions }
 
 export type ImChannel = 'wecom' | 'weixin'
 export type ChannelToggles = { chat: boolean; notify: boolean; approveLogin: boolean }
 export type BotConfig = { id: string; url: string; file: string }
 export type Binding = Address & { id: string; bot: string; actor: string; project: string; topic: string; channel?: ImChannel }
 export type GroupPolicy = { enabled?: boolean; allowAllSenders?: boolean; allowedSenders?: string[] }
-export type Alert = { id: string; project: string; topic: string; text: string; binding?: string }
+export type Alert = { id: string; project: string; topic?: string; text: string; binding?: string }
 export type GroupContextEntry = { msgid: string; actor: string; at: number; text: string }
 export type MediaRef = WeixinMedia
 export type LoginCommandContext = { channel: ImChannel; actor: string; chat: string; group: boolean; text: string }
@@ -30,7 +31,7 @@ export type ImHooks = {
   onNodeAdmission?: (ctx: CardActionContext & { approved: boolean }) => CardActionResult | void | Promise<CardActionResult | void>
 }
 
-type Notice = Alert & { binding: string; code: string; at: number }
+type Notice = Alert & { topic: string; binding: string; code: string; at: number }
 type Receipt = { id: string; req: string; actor: string; external: string; channel: string; topic: string; binding: string; at: number; alert?: string; answer?: string; complete?: boolean }
 type OutboxJob = { id: string; binding: string; at: number; text: string; reply?: string; code?: string; menu?: string; state: 'ready' | 'unconfirmed' | 'sent' | 'rejected' | 'withdrawn' }
 type Desk = { current?: string; fixed?: boolean; menu?: { items: string[]; page: number; expires: number }; pending?: { id: string; text: string }[] }
@@ -73,7 +74,10 @@ export function safeReadSecret(file?: string): string | undefined {
   catch (err: any) { if (err?.code === 'ENOENT') return undefined; throw err }
 }
 
-export function sendFromIm(hub: Hub, input: { topic: string; id: string; text: string; files?: FileRef[] }): { id: string } {
+export function sendFromIm(
+  hub: Hub,
+  input: { topic: string; id: string; text: string; files?: FileRef[]; origin?: TurnOrigin },
+): { id: string } {
   return hub.send(input)
 }
 
@@ -116,9 +120,24 @@ export function bindingAllowsActor(store: Store, b: Binding, actor: string): boo
 
 export function destination(hub: Hub, topicId: string, projectId: string, id?: string): Binding {
   const bot = hub.store.getImChannel<BotConfig>('bot')
-  const matches = hub.store.listImBindings<Binding>(topicId).filter(
-    (b) => (!id || b.id === id) && b.project === projectId && b.bot === (b.channel === 'weixin' ? wx(hub)?.id : bot?.id) && available(hub, b),
-  )
+  const matchBot = (b: Binding) => b.bot === (b.channel === 'weixin' ? wx(hub)?.id : bot?.id)
+  const parentId = hub.store.getProject(projectId)?.parent
+  if (topicId) {
+    const exact = hub.store.listImBindings<Binding>(topicId).filter(
+      (b) => (!id || b.id === id) && b.project === projectId && matchBot(b) && available(hub, b),
+    )
+    if (exact.length === 1) return exact[0]!
+    ensure(exact.length === 0, '请选择一个有效的消息目标', 409)
+  }
+  if (id) {
+    const b = hub.store.getImBinding<Binding>(id)
+    const allowedProj = b && (b.project === projectId || (b.group && Boolean(parentId && b.project === parentId)))
+    const allowedTopic = !topicId || Boolean(b?.group)
+    ensure(b && allowedProj && allowedTopic && matchBot(b) && available(hub, b) && projectAvailable(hub, projectId), '请选择一个有效的消息目标', 409)
+    return b
+  }
+  ensure(!topicId && projectAvailable(hub, projectId), '请选择一个有效的消息目标', 409)
+  const matches = hub.store.listImBindings<Binding>().filter((b) => b.project === projectId && matchBot(b) && available(hub, b))
   ensure(matches.length === 1, '请选择一个有效的消息目标', 409)
   return matches[0]!
 }
@@ -284,7 +303,9 @@ export function alert(hub: Hub, args: Alert) {
   const { store } = hub
   return store.write(() => {
     const id = required(args.id, '报警编号', 256)
-    const binding = destination(hub, required(args.topic), required(args.project), args.binding)
+    const projectId = required(args.project, '项目编号')
+    const topicId = typeof args.topic === 'string' ? args.topic.trim() : ''
+    const binding = destination(hub, topicId, projectId, args.binding)
     const text = required(args.text, '报警正文', 100_000)
     if (!getChannelToggles(store, binding.channel ?? 'wecom').notify) {
       return { id, code: '', duplicate: false, suppressed: true as const, reason: 'notify_disabled' as const }
@@ -299,8 +320,10 @@ export function alert(hub: Hub, args: Alert) {
     do { code = randomBytes(4).toString('hex').toUpperCase() } while (store.getImNotice(code))
     store.putImNotice<Notice>({ id, topic: binding.topic, project: binding.project, binding: binding.id, code, at: Date.now(), text })
     store.putImAlertCode(id, code)
-    const project = store.needProject(binding.project), topic = store.needTopic(binding.topic)
-    enqueue(hub, { binding: binding.id, code, text: `反馈 ${code} 你的回复\n【${project.name} · ${topic.name}】\n\n${text}` })
+    const project = store.needProject(projectId)
+    const rawTopic = topicId ? store.getTopic(topicId) : undefined
+    const header = rawTopic && rawTopic.project === project.id ? `【${project.name} · ${rawTopic.name}】` : `【${project.name}】`
+    enqueue(hub, { binding: binding.id, code, text: `反馈 ${code} 你的回复\n${header}\n\n${text}` })
     return { id, code, duplicate: false }
   })
 }
@@ -728,36 +751,16 @@ function observe(hub: Hub, entry: Entry): void {
   store.putImReply(receipt)
 }
 
-export type RetentionOptions = { now?: number; seenTtlMs?: number; fireTtlMs?: number; outboxTtlMs?: number; maxSeen?: number; maxFires?: number; maxOutbox?: number }
-
-export function pruneImRetention(hub: Hub, opts: RetentionOptions = {}) {
-  if (hub.paused) return { seen: 0, fires: 0, outbox: 0, tokens: 0 }
-  const { store } = hub, now = opts.now ?? Date.now()
-  return store.write(() => {
-    const prune = (table: string, col: string, cutoff: number, max: number, extra = '') => {
-      const cond = extra ? `${extra} AND ${col} < ?` : `${col} < ?`
-      const sub = extra ? `SELECT rowid FROM ${table} WHERE ${extra} ORDER BY rowid DESC LIMIT -1 OFFSET ?` : `SELECT rowid FROM ${table} ORDER BY rowid DESC LIMIT -1 OFFSET ?`
-      return Number(store.stmt(`DELETE FROM ${table} WHERE ${cond}`).run(cutoff).changes) +
-        Number(store.stmt(`DELETE FROM ${table} WHERE rowid IN (${sub})`).run(max).changes)
-    }
-    const seen = prune('im_seen', 'seen_at', now - (opts.seenTtlMs ?? 7 * 86_400_000), opts.maxSeen ?? 5_000)
-    const fires = prune('im_fires', 'at', now - (opts.fireTtlMs ?? 30 * 86_400_000), opts.maxFires ?? 1_000)
-    const outbox = prune('im_outbox', 'at', now - (opts.outboxTtlMs ?? 7 * 86_400_000), opts.maxOutbox ?? 500, "state IN ('sent', 'rejected', 'withdrawn')")
-    let tokens = 0
-    for (const row of store.stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'im-login-token'").all() as Array<{ key: string; value_json: string }>) {
-      let expired = true
-      try { const rec = JSON.parse(row.value_json) as LoginTokenRecord; expired = rec.used || now > rec.expires } catch { /* corrupt */ }
-      if (expired) { store.removeMeta('im-login-token', row.key); tokens++ }
-    }
-    return { seen, fires, outbox, tokens }
-  })
-}
-
 export function attach(hub: Hub, transport?: typeof fetch): () => void {
   const { store } = hub, buffers = new Map<string, string>()
   streamBuffers.set(hub, buffers)
   function onChange(change: Change) {
-    if (hub.paused || change.type !== 'entry' || !/^we(com|ixin)-/.test(change.entry.id ?? '') || !['delta', 'progress', 'answer', 'end', 'error', 'status'].includes(change.entry.type)) return
+    if (
+      hub.paused ||
+      change.type !== 'entry' ||
+      !/^we(com|ixin)-/.test(change.entry.id ?? '') ||
+      !['delta', 'progress', 'answer', 'end', 'error', 'status'].includes(change.entry.type)
+    ) return
     if (change.entry.type === 'delta' || change.entry.type === 'progress') {
       const receipt = store.getImReply<Receipt>(change.entry.id!)
       const link = sessions.get(hub)
@@ -773,6 +776,7 @@ export function attach(hub: Hub, transport?: typeof fetch): () => void {
   if (cursor !== undefined && !hub.paused) for (const entry of store.listImEventsAfter(cursor)) onChange({ type: 'entry', entry })
   if (!hub.paused) store.putMeta('im', 'seq', hub.seq)
   hub.listeners.add(onChange)
+  const stopBroadcast = attachTurnBroadcast(hub)
   const disconnect = connectWeixin(
     hub,
     (owner, key, text, media) => personal(hub, owner, key, text, media),
@@ -783,7 +787,7 @@ export function attach(hub: Hub, transport?: typeof fetch): () => void {
   pruneTimer.unref()
   try { reconnect(hub) } catch { /* keep console reachable if local secret was removed */ }
   return () => {
-    clearInterval(pruneTimer); hub.listeners.delete(onChange); disconnect()
+    clearInterval(pruneTimer); stopBroadcast(); hub.listeners.delete(onChange); disconnect()
     sessions.get(hub)?.close(); sessions.delete(hub); streamBuffers.delete(hub)
   }
 }

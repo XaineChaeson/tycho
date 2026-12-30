@@ -133,11 +133,14 @@ test('work M2: cron/interval/once, nextRuns(3), preview route, expiresAt, missed
   assert.deepEqual(apiPreview.runs, [baseMs + 30_000, baseMs + 60_000])
 
   const tFire = Date.now() + 30_000
+  r.host.store.putImBinding({ id: 'ops-oncall', bot: 'bot', chat: 'g-ops', actor: '', group: true, project: topic.project, topic: topic.id, channel: 'wecom' })
+  r.host.store.putImBinding({ id: 'dev-lead', bot: 'bot', chat: 'g-dev', actor: '', group: true, project: topic.project, topic: topic.id, channel: 'wecom' })
   const ind = saveRule(r.host.hub, {
     project: topic.project, title: '独立巡检', text: 'check', mode: 'independent', kind: 'interval',
     everyMs: 60_000, runAt: tFire, expiresAt: tFire + 150_000, missed: 'skip', broadcastGroups: ['ops-oncall', 'dev-lead'],
   })
   assert.deepEqual(getRule(r.host.hub, ind.id)?.broadcastGroups, ['ops-oncall', 'dev-lead'])
+  assert.equal(getRule(r.host.hub, ind.id)?.pushResult, true)
   fire(r.host.hub, ind.id, false, tFire)
   await until(() => settingsLog.length === 1)
   assert.equal(settingsLog[0]?.readOnly, undefined)

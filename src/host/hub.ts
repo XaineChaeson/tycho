@@ -97,6 +97,28 @@ export {
 
 export type Change = ChangeEvent
 export type MaintenanceState = 'running' | 'draining' | 'paused'
+export type TurnOriginKind = 'webhook' | 'schedule' | 'mail'
+export type TurnOrigin = {
+  kind: TurnOriginKind
+  label: string
+  sourceId?: string
+}
+
+const VALID_ORIGIN_KINDS = new Set<TurnOriginKind>(['webhook', 'schedule', 'mail'])
+
+function normalizeTurnOrigin(raw: unknown): TurnOrigin | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.kind !== 'string' || !VALID_ORIGIN_KINDS.has(obj.kind as TurnOriginKind)) return undefined
+  const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 160) : ''
+  if (!label) return undefined
+  const sourceId = typeof obj.sourceId === 'string' && obj.sourceId.trim() ? obj.sourceId.trim().slice(0, 160) : undefined
+  return {
+    kind: obj.kind as TurnOriginKind,
+    label,
+    ...(sourceId ? { sourceId } : {}),
+  }
+}
 
 export type Connection = {
   deliver: (packet: ToNode) => void
@@ -496,12 +518,13 @@ export class Hub {
     return id
   }
 
-  send(input: SendRequest): { id: string } {
+  send(input: SendRequest & { origin?: TurnOrigin }): { id: string } {
     return this.store.write(() => {
       const id = required(input.id, '请求编号', 160)
       const topic = this.store.needTopic(required(input.topic, '话题'))
       const command = normalizeCommandInvocation(input.command)
       const skills = normalizeSkillRefs(input.skills)
+      const origin = normalizeTurnOrigin(input.origin)
       const text = input.text || (command ? `/${command.name}${command.args ? ` ${command.args}` : ''}` : '')
       ensure(
         typeof text === 'string' && text.length <= 500_000 && (text.trim() || input.files?.length || command),
@@ -556,7 +579,12 @@ export class Hub {
         text,
         id,
         state: 'pending',
-        detail: { files, ...(command ? { command } : {}), ...(skills ? { skills } : {}) },
+        detail: {
+          files,
+          ...(command ? { command } : {}),
+          ...(skills ? { skills } : {}),
+          ...(origin ? { origin } : {}),
+        },
       })
       topic.updated = Date.now()
       if (topic.name === '新对话') {

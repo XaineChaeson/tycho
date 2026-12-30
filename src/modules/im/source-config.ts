@@ -44,6 +44,7 @@ export type SourceMeta = {
   leadRoutes?: Record<string, LeadRoute>
   broadcastGroups?: boolean
   broadcastGroupIds?: string[]
+  pushFinal?: boolean
   queue?: string
   session?: string
   [key: string]: unknown
@@ -129,10 +130,21 @@ export function normalizeLeadRoutes(raw: unknown): Record<string, LeadRoute> | u
   return Object.keys(out).length ? out : undefined
 }
 
-const normalizeGroupIds = (raw: unknown): string[] | undefined => {
+export const normalizeGroupIds = (raw: unknown): string[] | undefined => {
   if (!Array.isArray(raw)) return undefined
   const ids = [...new Set(raw.filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean))]
   return ids.length ? ids : undefined
+}
+
+export function allowedGroupBindingProjects(store: Store, projectIds: Iterable<string>): Set<string> {
+  const set = new Set<string>()
+  for (const pid of projectIds) {
+    if (!pid) continue
+    set.add(pid)
+    const parent = store.getProject(pid)?.parent
+    if (parent) set.add(parent)
+  }
+  return set
 }
 
 export function getSourceMeta(store: Store, id: string): SourceMeta | undefined {
@@ -167,6 +179,7 @@ export function projectSource(store: Store, source: Source) {
     ...(meta?.leadRoutes ? { leadRoutes: meta.leadRoutes } : {}),
     ...(meta?.broadcastGroups ? { broadcastGroups: true } : {}),
     ...(meta?.broadcastGroupIds ? { broadcastGroupIds: meta.broadcastGroupIds } : {}),
+    pushFinal: meta?.pushFinal === true,
     ...(meta?.queue ? { queue: meta.queue } : {}),
     ...(meta?.session ? { session: meta.session } : {}),
   }
@@ -268,7 +281,14 @@ export function buildSourceConfig(
     '项目编号',
   )
   ensure(projectAvailable(hub, project), '目标项目已失效', 409)
-  if (binding) ensure(binding.project === project, '消息目标不属于目标项目', 409)
+  const parentId = store.getProject(project)?.parent
+  if (binding) {
+    ensure(
+      binding.project === project || Boolean(binding.group && parentId && binding.project === parentId),
+      '消息目标不属于目标项目',
+      409,
+    )
+  }
 
   let topic = ''
   if (topicMode === 'new') {
@@ -282,6 +302,16 @@ export function buildSourceConfig(
         : prev && project === prev.project
           ? prev.topic
           : ''
+    if (topic) ensure(available(hub, { project, topic }), '目标项目或话题已失效', 409)
+  } else if (mode === 'notify') {
+    const rawTopic =
+      body.topic !== undefined
+        ? body.topic === null || body.topic === ''
+          ? ''
+          : required(body.topic)
+        : (binding && binding.project === project ? binding.topic : undefined) ??
+          (prev && project === prev.project ? prev.topic : '')
+    topic = rawTopic || ''
     if (topic) ensure(available(hub, { project, topic }), '目标项目或话题已失效', 409)
   } else {
     const rawTopic =
@@ -328,7 +358,7 @@ export function buildSourceConfig(
         : parseLeadRoutes(hub, body.leadRoutes)
       : prevMeta?.leadRoutes
   if (broadcastGroupIds) {
-    const allowed = new Set<string>([
+    const allowed = allowedGroupBindingProjects(store, [
       project,
       ...(projects ?? []),
       ...Object.values(leadRoutes ?? {}).map((r) => r.project),
@@ -338,6 +368,12 @@ export function buildSourceConfig(
       ensure(gb.group && allowed.has(gb.project) && available(hub, gb), '广播群绑定无效', 409)
     }
   }
+  const pushFinal =
+    mode === 'session'
+      ? body.pushFinal !== undefined
+        ? body.pushFinal === true
+        : prevMeta?.pushFinal === true
+      : false
   const queue =
     mode === 'external'
       ? body.queue !== undefined
@@ -368,6 +404,7 @@ export function buildSourceConfig(
   setOrDel('leadRoutes', leadRoutes)
   setOrDel('broadcastGroups', broadcastGroups ? true : undefined)
   setOrDel('broadcastGroupIds', broadcastGroupIds)
+  setOrDel('pushFinal', pushFinal ? true : undefined)
   setOrDel('queue', queue)
   setOrDel('session', session)
 
@@ -375,4 +412,49 @@ export function buildSourceConfig(
     source: { name, kind, binding: binding?.id, project, topic, mode, instruction, reply, repo },
     meta,
   }
+}
+
+const PARTIAL_META_KEYS = new Set(['id', 'pushFinal', 'broadcastGroupIds', 'broadcastGroups', 'enabled'])
+
+export function isPartialSourceToggle(body: Record<string, any>): boolean {
+  const keys = Object.keys(body).filter((k) => body[k] !== undefined)
+  return keys.length > 1 && keys.every((k) => PARTIAL_META_KEYS.has(k))
+}
+
+export function patchSourceMeta(
+  hub: Hub,
+  store: Store,
+  source: Source,
+  prevMeta: SourceMeta | undefined,
+  body: Record<string, any>,
+): SourceMeta {
+  const meta: SourceMeta = { ...(prevMeta ?? {}) }
+  if (body.enabled !== undefined) meta.enabled = Boolean(body.enabled)
+  if (body.broadcastGroups !== undefined) {
+    if (body.broadcastGroups) meta.broadcastGroups = true
+    else delete meta.broadcastGroups
+  }
+  if (body.broadcastGroupIds !== undefined) {
+    ensure(body.broadcastGroupIds === null || Array.isArray(body.broadcastGroupIds), '广播群列表无效')
+    const ids = body.broadcastGroupIds === null ? undefined : normalizeGroupIds(body.broadcastGroupIds)
+    if (ids) {
+      const allowed = allowedGroupBindingProjects(store, [
+        source.project,
+        ...(prevMeta?.projects ?? []),
+        ...Object.values(prevMeta?.leadRoutes ?? {}).map((r) => r.project),
+      ])
+      for (const gid of ids) {
+        const gb = store.needImBinding<Binding>(gid)
+        ensure(gb.group && allowed.has(gb.project) && available(hub, gb), '广播群绑定无效', 409)
+      }
+      meta.broadcastGroupIds = ids
+    } else {
+      delete meta.broadcastGroupIds
+    }
+  }
+  if (body.pushFinal !== undefined) {
+    if (source.mode === 'session' && body.pushFinal === true) meta.pushFinal = true
+    else delete meta.pushFinal
+  }
+  return meta
 }

@@ -109,7 +109,7 @@ export function ProjectSettings({
   }, [anyDirty])
 
   const imQ = useQuery({
-    queryKey: ['im-status'],
+    queryKey: ['im-status', 'project-webhooks'],
     queryFn: () => api<ImStatusBrief>('/api/im/status').catch(() => null),
     enabled: section === 'collaboration',
   })

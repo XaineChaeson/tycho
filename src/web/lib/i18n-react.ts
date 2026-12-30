@@ -34,11 +34,13 @@ const readTheme = (): ThemeChoice => {
   return v === 'light' || v === 'dark' ? v : 'auto'
 }
 let currentTheme: ThemeChoice = readTheme()
+const resolveTheme = (mode: ThemeChoice): 'light' | 'dark' =>
+  mode === 'dark' || (mode === 'auto' && Boolean(darkMedia?.matches)) ? 'dark' : 'light'
 
 function syncThemeDom(mode: ThemeChoice): void {
   if (typeof document === 'undefined') return
   document.documentElement.dataset.theme = mode
-  const isDark = mode === 'dark' || (mode === 'auto' && Boolean(darkMedia?.matches))
+  const isDark = resolveTheme(mode) === 'dark'
   let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
   if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.append(meta) }
   meta.content = isDark ? '#11141b' : '#f5f7fa'
@@ -58,7 +60,11 @@ export function setTheme(mode: ThemeChoice): void {
   for (const fn of themeSubs) fn()
 }
 export function useTheme() {
-  const theme = useSyncExternalStore((cb) => { themeSubs.add(cb); return () => themeSubs.delete(cb) }, () => currentTheme, () => 'auto' as ThemeChoice)
-  const resolved: 'light' | 'dark' = theme === 'dark' || (theme === 'auto' && Boolean(darkMedia?.matches)) ? 'dark' : 'light'
+  const snapshot = useSyncExternalStore(
+    (cb) => { themeSubs.add(cb); return () => themeSubs.delete(cb) },
+    () => `${currentTheme}:${resolveTheme(currentTheme)}`,
+    () => 'auto:light',
+  )
+  const [theme, resolved] = snapshot.split(':') as [ThemeChoice, 'light' | 'dark']
   return { theme, resolved, setTheme }
 }

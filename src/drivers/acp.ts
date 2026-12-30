@@ -23,6 +23,18 @@ import type {
 import { menuOrder, mergeAuthModelsControl, pipe, resolveSpawn, scrubSecrets, secretsFromConfig, turns, type Row } from './stdio.ts'
 
 export type ProbeOutput = { out: string; err: string; exit: number | null }
+export type BeforeDispatchError = Error & { beforeDispatch: true }
+
+export function markBeforeDispatch(err: unknown): BeforeDispatchError {
+  const e = err instanceof Error ? err : Error(String(err))
+  ;(e as BeforeDispatchError).beforeDispatch = true
+  return e as BeforeDispatchError
+}
+
+export function isBeforeDispatchError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { beforeDispatch?: unknown }).beforeDispatch === true)
+}
+
 export type AcpHooks = {
   decorateControls?: (controls: Control[], ctx: { processMode?: string }) => Control[]
   normalizeUsage?: (raw: unknown) => Usage | undefined
@@ -240,7 +252,8 @@ export async function openACP(
   let thread = cfg.thread, processMode: string | undefined, closed = false
   let child: ReturnType<typeof pipe> | undefined
   let sequence = 0, answer = '', turnUsage: unknown, caps: Row = {}
-  let loading = false, passiveSeq = 0, passiveTurn: string | undefined, passiveUser = '', passiveAnswer = '', passiveStarted = false
+  let loading = false, connecting = false, sessionWasResumed = false, missingReconnectTried = false
+  let passiveSeq = 0, passiveTurn: string | undefined, passiveUser = '', passiveAnswer = '', passiveStarted = false
   const redact = secretsFromConfig(cfg)
 
   const actor = turns(emit)
@@ -345,7 +358,10 @@ export async function openACP(
         fields.get(id)!.control.actual = current
       }
     }
-    if (hasConfigPayload(data)) { publish(); for (const notify of [...configWaiters]) notify() }
+    if (hasConfigPayload(data)) {
+      if (!connecting) publish()
+      for (const notify of [...configWaiters]) notify()
+    }
     if (Array.isArray(data.availableCommands)) {
       const cmdThread = thread ?? (typeof data.sessionId === 'string' ? data.sessionId : undefined)
       emit({ type: 'commands', thread: cmdThread, commands: parseAvailableCommands(data.availableCommands) })
@@ -433,14 +449,40 @@ export async function openACP(
     if (old === child) child = undefined
   }
 
-  async function connect(mode?: string): Promise<void> {
+  function waitForFields(ids: readonly string[], timeoutMs: number): Promise<void> {
+    if (ids.every((id) => fields.has(id))) return Promise.resolve()
+    return new Promise((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        configWaiters.delete(onUpdate)
+        resolve()
+      }
+      const onUpdate = () => {
+        if (!child || ids.every((id) => fields.has(id))) finish()
+      }
+      const timer = setTimeout(finish, timeoutMs)
+      configWaiters.add(onUpdate)
+    })
+  }
+
+  async function connect(mode?: string, expectedSettings?: Record<string, string>): Promise<void> {
     await stop()
     fields.clear()
     processMode = mode
     const { args, env } = launch(mode)
     const owner = pipe({ ...cfg, env: env ?? cfg.env, redactSecrets: redact }, args, receive)
     child = owner
-    owner.done.then((reason) => { if (owner === child) { child = undefined; for (const w of pending.values()) w.reject(reason) } })
+    owner.done.then((reason) => {
+      if (owner === child) {
+        child = undefined
+        for (const w of pending.values()) w.reject(reason)
+        for (const notify of [...configWaiters]) notify()
+      }
+    })
+    connecting = true
     try {
       const info = await call('initialize', { protocolVersion: 1, clientInfo: { name: 'tycho', version: '3' }, clientCapabilities: {} })
       caps = info.agentCapabilities ?? {}
@@ -448,6 +490,7 @@ export async function openACP(
         await call('authenticate', { methodId: hooks.authenticateMethodId })
       }
       const method = !thread ? 'new' : caps.sessionCapabilities?.resume ? 'resume' : 'load'
+      sessionWasResumed = method !== 'new'
       const mcpServers = (cfg.mcp ?? []).map((s) => ({ ...s, env: Object.entries(s.env).map(([name, value]) => ({ name, value })) }))
       if (method === 'load') loading = true
       let session: Row
@@ -456,8 +499,16 @@ export async function openACP(
       if (!thread) thread = session.sessionId
       if (!thread || (session.sessionId && session.sessionId !== thread)) throw Error('未接续指定的原生会话')
       emit({ type: 'thread', thread })
+      if (method !== 'new') {
+        const wanted = expectedSettings ?? cfg.settings
+        const missing = (['model', 'effort'] as const).filter((k) => Boolean(wanted?.[k]) && !fields.has(k))
+        if (missing.length) await waitForFields(missing, 800)
+        if (owner !== child) throw Error('原生程序连接已断开')
+      }
+      connecting = false
       publish()
     } catch (e) { await owner.close(); throw e }
+    finally { connecting = false }
   }
 
   function waitConfig(id: string, target: string, timeoutMs: number): Promise<'matched' | 'changed' | 'timeout'> {
@@ -480,14 +531,29 @@ export async function openACP(
     delete effective.schedule
     if (isReadOnly) delete effective.mode
     const mode = isReadOnly ? undefined : launchMode(effective.mode)
-    if (!child || mode !== processMode) await connect(mode)
+    let justConnected = false
+    if (!child || mode !== processMode) {
+      missingReconnectTried = false
+      await connect(mode, effective)
+      justConnected = true
+    }
+    const needsResumedReconnect =
+      !justConnected &&
+      sessionWasResumed &&
+      Boolean(thread) &&
+      !missingReconnectTried &&
+      (['model', 'effort'] as const).some((id) => Boolean(effective[id]) && !fields.has(id))
+    if (needsResumedReconnect) {
+      missingReconnectTried = true
+      await connect(mode, effective)
+    }
     if (isReadOnly || effective.mode === 'read-only') {
       const modeControl = fields.get('mode')?.control
       const resolved = resolveAcpReadOnlyMode(modeControl?.options)
       if (resolved) {
         effective.mode = resolved
       } else if (modeControl?.options.length) {
-        throw Error('当前原生会话不支持只读模式，拒绝降级为可写模式')
+        throw markBeforeDispatch(Error('当前原生会话不支持只读模式，拒绝降级为可写模式'))
       } else if (effective.mode !== 'read-only') {
         delete effective.mode
       }
@@ -496,7 +562,13 @@ export async function openACP(
       const value = effective[id], f = fields.get(id)
       if (value === undefined || value === f?.control.current || (id === 'mode' && mode)) continue
       if (value === '' && !f?.control.options.some((x) => x.id === '')) continue
-      if (!f || !f.control.options.some((x) => x.id === value)) throw Error(`当前原生会话不支持 ${id} = ${value}`)
+      if (!f) {
+        if (sessionWasResumed && Boolean(thread) && (id === 'model' || id === 'effort')) continue
+        throw markBeforeDispatch(Error(`当前原生会话不支持 ${id} = ${value}`))
+      }
+      if (!f.control.options.some((x) => x.id === value)) {
+        throw markBeforeDispatch(Error(`当前原生会话不支持 ${id} = ${value}`))
+      }
       const data = f.api === 'config' ? { configId: f.id, value } : { [`${id}Id`]: value }
       const res = await call(`session/set_${f.api === 'config' ? 'config_option' : id}`, { sessionId: thread, ...data })
       const hasPayload = hasConfigPayload(res)
@@ -505,7 +577,7 @@ export async function openACP(
       const next = fields.get(id)
       if (outcome === 'matched' || next?.control.current === value) continue
       if (!hasPayload && outcome === 'timeout' && next) { next.control.current = value; publish(); continue }
-      throw Error(`原生会话未切换 ${id}`)
+      throw markBeforeDispatch(Error(`原生会话未切换 ${id}`))
     }
   }
 
@@ -534,11 +606,16 @@ export async function openACP(
     configure,
     resetLaunchMode,
     async send(input: Input) {
-      if (closed || actor.active) throw Error('会话已关闭或仍在运行')
+      if (closed || actor.active) throw markBeforeDispatch(Error('会话已关闭或仍在运行'))
       if (passiveStarted || passiveUser) flushPassiveTurn(true)
-      await configure(input.settings ?? cfg.settings ?? {})
-      answer = ''; turnUsage = undefined; tools.clear(); lastToolProgress.clear()
-      const blocks = await prompt(input)
+      let blocks: Row[]
+      try {
+        await configure(input.settings ?? cfg.settings ?? {})
+        answer = ''; turnUsage = undefined; tools.clear(); lastToolProgress.clear()
+        blocks = await prompt(input)
+      } catch (err) {
+        throw markBeforeDispatch(err)
+      }
       const startedAt = Date.now()
       actor.begin(input.id)
       try {

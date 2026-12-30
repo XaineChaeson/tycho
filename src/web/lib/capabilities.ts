@@ -1,4 +1,4 @@
-import type { Control, Driver, Machine, Option, Project, Topic } from '../../contracts/api.ts'
+import type { Control, Driver, Entry, Machine, Option, Project, Topic } from '../../contracts/api.ts'
 
 const EFFORT_RANK = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
 export const isModelControl = (c: Control) => c.category === 'model' || c.id === 'model'
@@ -7,6 +7,55 @@ export const isEffortControl = (c: Control) =>
 export const isPermissionControl = (c: Control) =>
   c.category === 'permission' || c.category === 'mode' || ['mode', 'permissions', 'permission', 'approvalPolicy'].includes(c.id)
 export const actualId = (c: Control) => c.actual ?? c.current
+
+/**
+ * Merge partial non-empty live controls (e.g. cold ACP `[mode]`) with same-driver fallbacks.
+ * An explicit empty `incoming` array (`controls: []` from `topic.rebind`) is a hard reset marker.
+ */
+export function mergeLiveControls(
+  incoming: ReadonlyArray<Control>,
+  ...fallbacks: Array<ReadonlyArray<Control> | undefined>
+): Control[] {
+  if (incoming.length === 0) return []
+  const out = [...incoming]
+  const ensureKind = (pred: (c: Control) => boolean) => {
+    const idx = out.findIndex(pred)
+    if (idx >= 0 && out[idx]!.options.length > 0) return
+    for (const fb of fallbacks) {
+      const hit = fb?.find((c) => pred(c) && c.options.length > 0)
+      if (!hit) continue
+      if (idx >= 0) out[idx] = hit
+      else out.push(hit)
+      return
+    }
+  }
+  ensureKind(isModelControl)
+  ensureKind(isEffortControl)
+  return out
+}
+
+/** Fold ordered entry history into next `liveControls`, honoring `controls: []` reset markers. */
+export function foldLiveControls(
+  entries: ReadonlyArray<Pick<Entry, 'type' | 'controls'>>,
+  prev: ReadonlyArray<Control>,
+): Control[] | null {
+  let seen = false
+  let reset = false
+  let folded: Control[] = []
+  for (const e of entries) {
+    if (e.type !== 'controls' || !Array.isArray(e.controls)) continue
+    seen = true
+    if (e.controls.length === 0) {
+      folded = []
+      reset = true
+    } else {
+      folded = mergeLiveControls(e.controls, folded)
+    }
+  }
+  if (!seen) return null
+  if (reset || folded.length === 0) return folded
+  return mergeLiveControls(folded, prev)
+}
 
 function sortEfforts(list: Option[]): Option[] {
   return [...list].sort((a, b) => {

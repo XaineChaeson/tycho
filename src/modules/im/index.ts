@@ -30,11 +30,13 @@ import {
   buildSourceConfig,
   DEFAULT_GRACE_MS,
   getSourceMeta,
+  isPartialSourceToggle,
   listFirePreviews,
   listRejections,
   makeSecret,
   MAX_GRACE_MS,
   normalizeLeadRoutes,
+  patchSourceMeta,
   progress,
   projectSource,
   publicRoute,
@@ -47,6 +49,7 @@ import {
   type Source,
   type SourceMeta,
 } from './sources.ts'
+import { replayTurnBroadcastEvents, TURN_BROADCAST_NS, type TurnBroadcastRecord } from './broadcast.ts'
 import { service } from './wecom.ts'
 
 export {
@@ -60,6 +63,7 @@ export {
   publicRoute,
   readGroupContext,
   redeemImLoginToken,
+  replayTurnBroadcastEvents,
   sendAlert,
   sendTestMessage,
   sendWecomApprovalCard,
@@ -68,9 +72,11 @@ export {
   setChannelToggles,
   setDndConfig,
   setImHooks,
+  TURN_BROADCAST_NS,
   type ExternalDelivery,
   type ImTestResult,
   type InboundDeliveryLog,
+  type TurnBroadcastRecord,
 }
 
 export function attach(hub: Hub, transport?: typeof fetch): () => void {
@@ -353,7 +359,28 @@ export const route: Route = (req) => {
       message: typeof body.message === 'string' ? body.message : undefined,
     })
   }
+  const updateExistingSource = () => {
+    const existing = store.needImSource<Source>(required(body.id, '来源编号'))
+    const prevMeta = getSourceMeta(store, existing.id)
+    if (isPartialSourceToggle(body)) {
+      const nextMeta = patchSourceMeta(hub, store, existing, prevMeta, body)
+      store.write(() => {
+        if (Object.keys(nextMeta).length) store.putMeta('im-source-meta', existing.id, nextMeta, existing.project)
+        else store.removeMeta('im-source-meta', existing.id)
+      })
+      return projectSource(store, existing)
+    }
+    const built = buildSourceConfig(hub, store, body, { source: existing, meta: prevMeta })
+    const updated: Source = { ...built.source, id: existing.id, file: existing.file }
+    store.write(() => {
+      store.putImSource<Source>(updated)
+      if (Object.keys(built.meta).length) store.putMeta('im-source-meta', existing.id, built.meta, updated.project)
+      else store.removeMeta('im-source-meta', existing.id)
+    })
+    return projectSource(store, updated)
+  }
   if (action === 'source') {
+    if (typeof body.id === 'string' && body.id.trim()) return updateExistingSource()
     const built = buildSourceConfig(hub, store, body)
     const id = uid()
     const secret = makeSecret(built.source.kind)
@@ -373,20 +400,10 @@ export const route: Route = (req) => {
       path: `/inbound/${id}`,
       topicMode: built.meta.topicMode ?? 'fixed',
       authMode: built.meta.authMode ?? 'hmac',
+      pushFinal: built.meta.pushFinal === true,
     }
   }
-  if (action === 'source/update') {
-    const existing = store.needImSource<Source>(required(body.id, '来源编号'))
-    const prevMeta = getSourceMeta(store, existing.id)
-    const built = buildSourceConfig(hub, store, body, { source: existing, meta: prevMeta })
-    const updated: Source = { ...built.source, id: existing.id, file: existing.file }
-    store.write(() => {
-      store.putImSource<Source>(updated)
-      if (Object.keys(built.meta).length) store.putMeta('im-source-meta', existing.id, built.meta, updated.project)
-      else store.removeMeta('im-source-meta', existing.id)
-    })
-    return projectSource(store, updated)
-  }
+  if (action === 'source/update') return updateExistingSource()
   if (action === 'source/test') {
     return testSource(req, body)
   }

@@ -4,33 +4,17 @@ import type { WebSocket } from 'ws'
 import type { Driver, FileRef, Machine } from '../contracts/api.ts'
 import { Fault, ensure, uid } from '../contracts/errors.ts'
 import type { ManagedAuthRuntime, NativeEvent, Open } from '../contracts/native.ts'
-import {
-  TYCHO_PROTOCOL_VERSION,
-  TYCHO_VERSION,
-  type Job,
-  type Packet,
-  type ToHost,
-  type ToNode,
-} from '../contracts/protocol.ts'
+import { TYCHO_PROTOCOL_VERSION, TYCHO_VERSION, type Job, type Packet, type ToHost, type ToNode } from '../contracts/protocol.ts'
+import { isBeforeDispatchError } from '../drivers/acp.ts'
 import { scrubSecrets } from '../drivers/stdio.ts'
 import { openNodeStore, type NodeStore } from '../store/store.ts'
 import { canSelfUpdateRoot, computeCodeBuildId, DEFAULT_APP_ROOT } from '../util/build-id.ts'
 import { createIdleReprobeTimer } from './driver-paths.ts'
 import { Inspector } from './inspector.ts'
 import {
-  buildMachineDescriptor,
-  clearTopicThread,
-  createNodeSession,
-  detachNativeSession,
-  downloadNodeFile,
-  getTopicBinding,
-  isSessionBusy,
-  NodeLinkClient,
-  NodeWireAuthSession,
-  putTopicBinding,
-  sameFolderPath,
-  type ActiveLink,
-  type NodeSession,
+  buildMachineDescriptor, clearTopicThread, createNodeSession, detachNativeSession, downloadNodeFile,
+  getTopicBinding, isSessionBusy, NodeLinkClient, NodeWireAuthSession, putTopicBinding, sameFolderPath,
+  type ActiveLink, type NodeSession,
 } from './link.ts'
 
 export type Installed = Driver & {
@@ -738,17 +722,16 @@ export class AgentNode {
       await activeSession.native.send({ ...input, text: outboundText, files })
     } catch (err) {
       if (!this.stopped && (attempted || (this.link === link && link.open))) {
+        const beforeDispatch = isBeforeDispatchError(err)
+        const state = !attempted || beforeDispatch ? 'failed' : 'unconfirmed'
         const activeAuth = this.managedAuth.get(topicId)
-        const safeText = scrubSecrets(
-          err instanceof Error ? err.message : String(err),
-          activeAuth ? [activeAuth.secret] : undefined,
-        )
+        const safeText = scrubSecrets(err instanceof Error ? err.message : String(err), activeAuth ? [activeAuth.secret] : undefined)
         this.store.write(() => {
           this.store.removeActiveWork(job.id)
           emit({
             type: 'status',
             id: command.op === 'send' ? command.input.id : undefined,
-            state: attempted ? 'unconfirmed' : 'failed',
+            state,
             text: safeText,
           })
         })
@@ -758,6 +741,9 @@ export class AgentNode {
           activeSession.queued.delete(command.input.id)
         }
         if (activeSession.owned.size === 0) activeSession.busy = false
+        if (state === 'failed' && activeSession.native && activeSession.owned.size === 0) {
+          activeSession.dead = true
+        }
       }
     } finally {
       activeSession.starting = false

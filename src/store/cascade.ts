@@ -84,7 +84,7 @@ export function faultWithDetail(message: string, status: number, code: string, d
 const PROJECT_META_NAMESPACES = [
   'project-pinned', 'project-meta', 'lead-meta', 'project-logins', 'projectNativeMachines',
   'projectIdentity', 'router-model', 'legacy-entry-grant', 'legacy-node-grant', 'im-dnd',
-  'im-digest', 'im-external-queue', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
+  'im-digest', 'im-external-queue', 'im-turn-broadcast', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
   'schedule-cursor', 'proposal-meta', 'action-card', 'review-queue', 'mail-meta', 'mail-wake',
   'mail-wake-rate', 'transfer-meta', 'checkpoint', 'handoff-copy', 'legacy-usage', 'legacy-front-desk',
   'legacy-unassigned-message', 'legacy-run', 'legacy-approval', 'taskSource', 'nativeWorkspace', 'nativeWork',
@@ -308,14 +308,16 @@ function scrubSurvivingImSourceMeta(
     const meta = parseJsonSafe<Record<string, any>>(row.value_json)
     if (!meta) continue
     let dirty = false
-    if (Array.isArray(meta.projects)) {
-      const next = meta.projects.filter((pid: unknown) => typeof pid !== 'string' || !projectSet.has(pid))
-      if (next.length !== meta.projects.length) {
-        if (next.length) meta.projects = next
-        else delete meta.projects
-        dirty = true
-      }
+    const pruneArray = (field: 'projects' | 'broadcastGroupIds', dead: Set<string>) => {
+      if (!Array.isArray(meta[field])) return
+      const next = meta[field].filter((id: unknown) => typeof id !== 'string' || !dead.has(id))
+      if (next.length === meta[field].length) return
+      if (next.length) meta[field] = next
+      else delete meta[field]
+      dirty = true
     }
+    pruneArray('projects', projectSet)
+    pruneArray('broadcastGroupIds', bindingSet)
     if (meta.leadRoutes && typeof meta.leadRoutes === 'object' && !Array.isArray(meta.leadRoutes)) {
       const nextRoutes: Record<string, any> = {}
       let routeChanged = false
@@ -358,40 +360,34 @@ function scrubTopicScopedMeta(
   bindingSet: Set<string>,
   sourceSet: Set<string>,
 ): void {
-  if (topicSet.size > 0) {
-    const copyRows = store
-      .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'handoff-copy'")
-      .all() as Array<{ key: string; value_json: string }>
-    for (const row of copyRows) {
+  const removeWhere = <T>(ns: string, pred: (key: string, val: T | undefined) => boolean) => {
+    const rows = store
+      .stmt('SELECT key, value_json FROM meta_kv WHERE namespace = ?')
+      .all(ns) as Array<{ key: string; value_json: string }>
+    for (const row of rows) {
       const key = String(row.key)
+      if (pred(key, parseJsonSafe<T>(row.value_json))) store.removeMeta(ns, key)
+    }
+  }
+  if (topicSet.size > 0) {
+    removeWhere<{ topicId?: string; copyTopicId?: string }>('handoff-copy', (key, val) => {
       const suffix = key.includes(':') ? key.slice(key.lastIndexOf(':') + 1) : ''
-      const val = parseJsonSafe<{ topicId?: string; copyTopicId?: string }>(row.value_json)
-      if (
+      return (
         topicSet.has(suffix) ||
-        (val?.topicId && topicSet.has(val.topicId)) ||
-        (val?.copyTopicId && topicSet.has(val.copyTopicId))
-      ) {
-        store.removeMeta('handoff-copy', key)
-      }
-    }
-    const createRows = store
-      .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'topic-create'")
-      .all() as Array<{ key: string; value_json: string }>
-    for (const row of createRows) {
-      if (topicSet.has(parseJsonSafe<{ topicId?: string }>(row.value_json)?.topicId ?? '')) {
-        store.removeMeta('topic-create', String(row.key))
-      }
-    }
+        Boolean(val?.topicId && topicSet.has(val.topicId)) ||
+        Boolean(val?.copyTopicId && topicSet.has(val.copyTopicId))
+      )
+    })
+    removeWhere<{ topicId?: string }>('topic-create', (_, val) => topicSet.has(val?.topicId ?? ''))
   }
-  const digestRows = store
-    .stmt("SELECT key, value_json FROM meta_kv WHERE namespace = 'im-digest'")
-    .all() as Array<{ key: string; value_json: string }>
-  for (const row of digestRows) {
-    const b = parseJsonSafe<{ topic?: string; binding?: string }>(row.value_json)
-    if ((b?.topic && topicSet.has(b.topic)) || (b?.binding && bindingSet.has(b.binding))) {
-      store.removeMeta('im-digest', String(row.key))
-    }
-  }
+  removeWhere<{ topic?: string; binding?: string }>(
+    'im-digest',
+    (_, b) => Boolean((b?.topic && topicSet.has(b.topic)) || (b?.binding && bindingSet.has(b.binding))),
+  )
+  removeWhere<{ topicId?: string; sourceId?: string }>(
+    'im-turn-broadcast',
+    (_, rec) => Boolean((rec?.topicId && topicSet.has(rec.topicId)) || (rec?.sourceId && sourceSet.has(rec.sourceId))),
+  )
   const extRows = store
     .stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'im-external-queue'")
     .all() as Array<{ key: string; scope: string; value_json: string }>

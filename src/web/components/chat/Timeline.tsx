@@ -1,14 +1,14 @@
 import {
   AlertCircle, AlertTriangle, ArrowDown, Ban, Check, Clock3, Copy,
-  FilePenLine, FilePlus2, FileText, Loader2, MessageCircleQuestion,
-  Minimize2, Quote, RefreshCw,
+  FilePenLine, FilePlus2, FileText, Loader2, Mail, MessageCircleQuestion,
+  Minimize2, Quote, RefreshCw, Webhook,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStickToBottom } from 'use-stick-to-bottom'
 import type { Entry, FileRef, Project, SideQuestionQuote } from '../../../contracts/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { copyText } from '../../lib/ui-helpers.ts'
-import { Button, cn } from '../ui/primitives.tsx'
+import { Button, Lozenge, cn } from '../ui/primitives.tsx'
 import { AttachmentLightbox } from './AttachmentLightbox.tsx'
 import { ChatEmptyState } from './ChatEmptyState.tsx'
 import { MarkdownContent } from './MarkdownContent.tsx'
@@ -16,18 +16,27 @@ import { QuestionCard } from './QuestionCard.tsx'
 import { TurnActivity } from './TurnActivity.tsx'
 import { extractTurnFiles, type TurnFileRef } from './remote-file-helpers.ts'
 import {
-  extractContextUsage, reduceTimeline, splitLeadingBlockquote, type TurnCallout,
+  extractContextUsage, reduceTimeline, splitLeadingBlockquote, type TimelineItem, type TurnCallout,
 } from './timeline-model.ts'
 
 export { extractContextUsage, reduceTimeline }
 
 type SelectionMenu = { quote: SideQuestionQuote; x: number; y: number }
 type ScrollAnchor = { key: string | null; offsetTop: number; scrollHeightFromBottom: number }
+type EntryOrigin = { kind: 'webhook' | 'schedule' | 'mail'; label: string }
+type UserTimelineItem = Extract<TimelineItem, { kind: 'user' }>
 
-const ACTION_BTN_CLS =
-  '[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] px-1.5 text-content-tertiary hover:text-content'
-const REVEAL_CLS =
-  'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity duration-[var(--duration-fast)] ease-ui'
+function parseEntryOrigin(detail: unknown): EntryOrigin | null {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null
+  const raw = (detail as { origin?: unknown }).origin
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as { kind?: unknown; label?: unknown }
+  if (rec.kind !== 'webhook' && rec.kind !== 'schedule' && rec.kind !== 'mail') return null
+  return { kind: rec.kind, label: typeof rec.label === 'string' ? rec.label.trim() : '' }
+}
+
+const ACTION_BTN_CLS = '[@media(pointer:fine)]:h-7 [@media(pointer:fine)]:min-h-[28px] px-1.5 text-content-tertiary hover:text-content'
+const REVEAL_CLS = 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity duration-[var(--duration-fast)] ease-ui'
 const ACTIVE_RECEIPT_STATES = new Set(['pending', 'queued', 'unconfirmed', 'failed', 'error'])
 
 function usePrefersReducedMotion(): boolean {
@@ -58,28 +67,21 @@ function hasUpwardScrollableAncestor(target: EventTarget | null, stopAt: HTMLEle
 }
 
 const entryTailKey = (e: Entry): string | null =>
-  e.type === 'user'
-    ? `u-${e.seq}`
-    : (e.type === 'start' || e.type === 'delta' || e.type === 'answer' || e.type === 'end')
-      ? `t-${e.turn || e.id || e.seq}`
-      : null
+  e.type === 'user' ? `u-${e.seq}`
+    : (e.type === 'start' || e.type === 'delta' || e.type === 'answer' || e.type === 'end') ? `t-${e.turn || e.id || e.seq}` : null
 
 function CopyBtn({ text }: { text: string }) {
   const { tr } = useLocale()
   const [ok, setOk] = useState(false)
   return (
-    <Button
-      variant="ghost" size="sm" aria-label={tr('复制')} title={tr('复制')} className={ACTION_BTN_CLS}
-      onClick={async () => { if (await copyText(text, '')) { setOk(true); window.setTimeout(() => setOk(false), 1500) } }}
-    >
+    <Button variant="ghost" size="sm" aria-label={tr('复制')} title={tr('复制')} className={ACTION_BTN_CLS}
+      onClick={async () => { if (await copyText(text, '')) { setOk(true); window.setTimeout(() => setOk(false), 1500) } }}>
       {ok ? <Check className="h-3.5 w-3.5 text-status-success-fg" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
     </Button>
   )
 }
 
-function QuoteActions({
-  quote, onQuote, onSideQuestion,
-}: {
+function QuoteActions({ quote, onQuote, onSideQuestion }: {
   quote: SideQuestionQuote; onQuote: (q: SideQuestionQuote) => void; onSideQuestion?: (q: SideQuestionQuote) => void
 }) {
   const { tr } = useLocale()
@@ -97,25 +99,18 @@ function QuoteActions({
   )
 }
 
-function CalloutBanner({
-  callout, interrupted, timelineKey, className,
-}: {
+function CalloutBanner({ callout, interrupted, timelineKey, className }: {
   callout: TurnCallout; interrupted?: boolean; timelineKey?: string; className?: string
 }) {
   const isDanger = callout.tone === 'danger'
   const Icon = isDanger ? AlertCircle : interrupted ? Ban : AlertTriangle
   return (
-    <div
-      role={isDanger ? 'alert' : 'status'}
-      data-timeline-key={timelineKey}
-      className={cn(
-        'flex items-start gap-2 rounded-card border px-3 py-2 text-caption',
-        isDanger
-          ? 'border-status-danger-stroke bg-status-danger-bg/80 text-status-danger-fg'
-          : 'border-status-warning-stroke bg-status-warning-bg/70 text-status-warning-fg',
-        className,
-      )}
-    >
+    <div role={isDanger ? 'alert' : 'status'} data-timeline-key={timelineKey} className={cn(
+      'flex items-start gap-2 rounded-card border px-3 py-2 text-caption',
+      isDanger ? 'border-status-danger-stroke bg-status-danger-bg/80 text-status-danger-fg'
+        : 'border-status-warning-stroke bg-status-warning-bg/70 text-status-warning-fg',
+      className,
+    )}>
       <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <span className="font-medium">{callout.title}</span>
@@ -159,6 +154,103 @@ function TurnFilesStrip({ files, onOpenFile }: { files: TurnFileRef[]; onOpenFil
   )
 }
 
+function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpenLightbox, onRetryFailed }: {
+  item: UserTimelineItem; deferCls?: string; clock: Intl.DateTimeFormat
+  onQuote: (q: SideQuestionQuote) => void; onSideQuestion?: (q: SideQuestionQuote) => void
+  onOpenLightbox: (files: FileRef[], index: number) => void; onRetryFailed?: (entry: Entry) => void
+}) {
+  const { tr, trLabel } = useLocale()
+  const r = item.receipt
+  const hasActiveReceipt = Boolean(r?.state && ACTIVE_RECEIPT_STATES.has(r.state))
+  const isFailed = Boolean(r && (r.state === 'failed' || r.state === 'error'))
+  const isUnconfirmed = Boolean(r && r.state === 'unconfirmed')
+  const receiptLabel = !r ? '' : isUnconfirmed ? tr('尚未确认送达，可继续发送') : isFailed ? tr('未能送达') : r.state === 'queued' ? tr('已排队') : tr('等待投递')
+  const rawReason = isFailed || isUnconfirmed ? (r?.text?.trim() || '') : ''
+  const receiptReason = rawReason && rawReason !== receiptLabel && rawReason !== '未能送达' && rawReason !== '尚未确认送达，可继续发送' ? rawReason : ''
+  const origin = parseEntryOrigin(item.entry.detail)
+  const OriginIcon = origin?.kind === 'webhook' ? Webhook : origin?.kind === 'schedule' ? Clock3 : Mail
+  const originPrefix = !origin ? ''
+    : origin.kind === 'webhook' ? trLabel('Webhook', 'Webhook')
+      : origin.kind === 'schedule' ? trLabel('Scheduled', '定时') : trLabel('Collaboration', '协作')
+  const originText = origin ? (origin.label ? `${originPrefix} · ${origin.label}` : originPrefix) : ''
+  const rawText = item.entry.text || ''
+  const quoted = rawText ? splitLeadingBlockquote(rawText) : null
+  const userQuote: SideQuestionQuote | null = rawText.trim() ? { text: rawText, role: 'user', entryId: item.entry.id || item.key } : null
+
+  return (
+    <article data-timeline-key={item.key} className={cn('group ml-auto flex max-w-[min(78%,600px)] flex-col items-end gap-1.5', deferCls)}>
+      {origin && (
+        <Lozenge tone="neutral" className="max-w-full">
+          <OriginIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span data-testid="user-origin-badge" className="truncate">{originText}</span>
+        </Lozenge>
+      )}
+      {item.files.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {item.files.map((f, idx) => (
+            <Button key={f.path} size="sm" onClick={() => onOpenLightbox(item.files, idx)}
+              className="attachment max-w-[240px] rounded-control border-border-subtle bg-card px-2.5 py-1 hover:bg-hover">
+              <FileText className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+              <span className="truncate">{f.name}</span>
+            </Button>
+          ))}
+        </div>
+      )}
+      {rawText && (
+        <div data-msg-role="user" data-msg-id={item.entry.id || item.key}
+          className="rounded-2xl rounded-br-sm border border-user-bubble-border bg-user-bubble px-4 py-2.5 text-prose leading-[var(--leading-read)] text-content">
+          {quoted ? (
+            <>
+              <div data-testid="user-quote-excerpt" className={cn(
+                'line-clamp-3 whitespace-pre-wrap break-words rounded-control border border-border bg-canvas/65 px-2.5 py-1.5 text-caption text-content-secondary',
+                quoted.bodyText && 'mb-2',
+              )}>
+                {quoted.quoteText}
+              </div>
+              {quoted.bodyText && <div className="whitespace-pre-wrap break-words">{quoted.bodyText}</div>}
+            </>
+          ) : <div className="whitespace-pre-wrap break-words">{rawText}</div>}
+        </div>
+      )}
+      <div className="flex max-w-full flex-col items-end gap-1">
+        <div className="flex min-h-[28px] flex-wrap items-center justify-end gap-1.5 text-caption text-content-tertiary">
+          {hasActiveReceipt && r && (
+            <span role={isFailed ? 'alert' : isUnconfirmed ? 'status' : undefined} title={r.text} className={cn(
+              'inline-flex items-center gap-1 opacity-100',
+              isFailed ? 'text-status-danger-fg' : isUnconfirmed ? 'text-status-warning-fg' : 'text-content-secondary',
+            )}>
+              {isFailed ? <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                : isUnconfirmed ? <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  : <Clock3 className="h-3 w-3 shrink-0" aria-hidden="true" />}
+              <span className="font-medium">{receiptLabel}</span>
+            </span>
+          )}
+          {isFailed && onRetryFailed && (
+            <Button size="sm" variant="ghost" data-testid="retry-failed-btn" onClick={() => onRetryFailed(item.entry)}
+              className="[@media(pointer:fine)]:min-h-[24px] px-1.5 py-0 text-caption font-medium text-status-danger-fg hover:bg-status-danger-bg">
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              <span>{tr('重试')}</span>
+            </Button>
+          )}
+          <span className={cn('inline-flex items-center gap-0.5', REVEAL_CLS)}>
+            <time className="mr-1 tabular">{clock.format(item.entry.time)}</time>
+            {userQuote && (<><QuoteActions quote={userQuote} onQuote={onQuote} onSideQuestion={onSideQuestion} /><CopyBtn text={rawText} /></>)}
+          </span>
+        </div>
+        {receiptReason && (
+          <div data-testid="user-receipt-reason" title={receiptReason} className={cn(
+            'max-w-full break-words rounded-control border px-2 py-1 text-right text-caption',
+            isFailed ? 'border-status-danger-stroke bg-status-danger-bg text-status-danger-fg'
+              : 'border-status-warning-stroke bg-status-warning-bg text-status-warning-fg',
+          )}>
+            {receiptReason}
+          </div>
+        )}
+      </div>
+    </article>
+  )
+}
+
 function closestMsgHost(node: Node | null): HTMLElement | null {
   const el = node instanceof HTMLElement ? node : node?.parentElement ?? null
   return el?.closest<HTMLElement>('[data-msg-role]') ?? null
@@ -168,7 +260,7 @@ export function Timeline({
   scrollKey, project, projectName, envLabel, skillTrigger, entries, openRequestIds,
   hasMore, loadingEarlier, loadEarlierError = null, prependToken = 0, initialLoaded = true,
   onLoadEarlier, onQuote, onSideQuestion, onBusyChange, onOpenLocation,
-  onInsertTrigger, onOpenSideQuestion, onOpenFile,
+  onInsertTrigger, onOpenSideQuestion, onOpenFile, onRetryFailed,
 }: {
   scrollKey: string; project?: Project; projectName: string; envLabel?: string; skillTrigger?: '/' | '$'
   entries: Entry[]; openRequestIds: Set<string> | null
@@ -178,6 +270,7 @@ export function Timeline({
   onSideQuestion?: (quote: SideQuestionQuote) => void; onBusyChange: (busy: boolean) => void
   onOpenLocation?: () => void; onInsertTrigger?: (trigger: '/' | '$') => void
   onOpenSideQuestion?: () => void; onOpenFile?: (href: string) => void
+  onRetryFailed?: (entry: Entry) => void
 }) {
   const { tr, trLabel, lang } = useLocale()
   const prefersReducedMotion = usePrefersReducedMotion()
@@ -211,12 +304,8 @@ export function Timeline({
   const [lightbox, setLightbox] = useState<{ files: FileRef[]; index: number } | null>(null)
   const [selMenu, setSelMenu] = useState<SelectionMenu | null>(null)
 
-  const setScrollEl = useCallback((el: HTMLDivElement | null) => {
-    scrollerRef.current = el; stickScrollRef(el); setScrollerNode(el)
-  }, [stickScrollRef])
-  const setContentEl = useCallback((el: HTMLDivElement | null) => {
-    logRef.current = el; stickContentRef(el)
-  }, [stickContentRef])
+  const setScrollEl = useCallback((el: HTMLDivElement | null) => { scrollerRef.current = el; stickScrollRef(el); setScrollerNode(el) }, [stickScrollRef])
+  const setContentEl = useCallback((el: HTMLDivElement | null) => { logRef.current = el; stickContentRef(el) }, [stickContentRef])
 
   const clock = useMemo(() => new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' }), [lang])
   const { items, activeBusy } = useMemo(() => reduceTimeline(entries, openRequestIds, tr), [entries, openRequestIds, tr])
@@ -518,28 +607,16 @@ export function Timeline({
         }}
         className="timeline-scroller flex min-w-0 flex-1 flex-col overflow-y-auto px-5 pt-3 pb-6 sm:px-8"
       >
-        <div
-          ref={setContentEl}
-          role="log"
-          aria-label={tr('对话记录')}
-          className={cn(
-            'timeline mx-auto flex w-full min-w-0 max-w-[var(--content-max-chat)] flex-col gap-7 pb-4',
-            !hasItems && 'my-auto flex-1 justify-center',
-          )}
-        >
+        <div ref={setContentEl} role="log" aria-label={tr('对话记录')} className={cn(
+          'timeline mx-auto flex w-full min-w-0 max-w-[var(--content-max-chat)] flex-col gap-7 pb-4',
+          !hasItems && 'my-auto flex-1 justify-center',
+        )}>
           {hasItems && (
             <div className="timeline-top-slot flex flex-col">
-              <div
-                ref={topSentinelRef}
-                aria-hidden="true"
-                data-testid="timeline-top-sentinel"
-                className="pointer-events-none h-px w-full shrink-0"
-              />
+              <div ref={topSentinelRef} aria-hidden="true" data-testid="timeline-top-sentinel" className="pointer-events-none h-px w-full shrink-0" />
               {loadingEarlier ? (
-                <div
-                  role="status" aria-live="polite" data-testid="timeline-loading-earlier"
-                  className="-mb-3 flex min-h-[28px] items-center justify-center gap-2 text-caption text-content-secondary transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter starting:opacity-0 starting:-translate-y-1 motion-reduce:starting:translate-y-0"
-                >
+                <div role="status" aria-live="polite" data-testid="timeline-loading-earlier"
+                  className="-mb-3 flex min-h-[28px] items-center justify-center gap-2 text-caption text-content-secondary transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter starting:opacity-0 starting:-translate-y-1 motion-reduce:starting:translate-y-0">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none text-accent" aria-hidden="true" />
                   <span>{trLabel('Loading earlier messages…', '正在加载更早对话…')}</span>
                 </div>
@@ -548,28 +625,20 @@ export function Timeline({
                   <div className="inline-flex flex-wrap items-center gap-2 rounded-pill border border-status-warning-stroke bg-status-warning-bg px-3 py-1 text-caption text-status-warning-fg transition-[opacity,translate] duration-[var(--duration-normal)] ease-enter starting:opacity-0 starting:-translate-y-1 motion-reduce:starting:translate-y-0">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>{trLabel('Failed to load earlier messages', '加载更早对话失败')}</span>
-                    <Button
-                      size="sm" variant="ghost"
-                      className="min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] rounded-pill px-2 py-0.5 text-caption font-medium text-status-warning-fg hover:bg-hover"
-                      onClick={() => triggerLoadEarlier(true)}
-                    >
-                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                      <span>{tr('重试')}</span>
+                    <Button size="sm" variant="ghost" onClick={() => triggerLoadEarlier(true)}
+                      className="min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] rounded-pill px-2 py-0.5 text-caption font-medium text-status-warning-fg hover:bg-hover">
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>{tr('重试')}</span>
                     </Button>
                   </div>
                 </div>
               ) : !hasMore && initialLoaded ? (
-                <div
-                  role="separator" data-testid="timeline-start-divider"
-                  className="-mb-3 flex min-h-[28px] items-center gap-3 text-caption text-content-tertiary transition-opacity duration-[var(--duration-normal)] ease-enter starting:opacity-0"
-                >
+                <div role="separator" data-testid="timeline-start-divider"
+                  className="-mb-3 flex min-h-[28px] items-center gap-3 text-caption text-content-tertiary transition-opacity duration-[var(--duration-normal)] ease-enter starting:opacity-0">
                   <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
                   <span className="shrink-0">{trLabel('Start of conversation', '对话起点')}</span>
                   <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
                 </div>
-              ) : (
-                <div aria-hidden="true" className="-mb-3 min-h-[28px] shrink-0" />
-              )}
+              ) : <div aria-hidden="true" className="-mb-3 min-h-[28px] shrink-0" />}
             </div>
           )}
 
@@ -588,10 +657,8 @@ export function Timeline({
 
             if (item.kind === 'divider') {
               return (
-                <div
-                  key={item.key} data-timeline-key={item.key} role="separator" data-testid="compaction-divider"
-                  className={cn('my-1 flex items-center gap-3 text-caption text-content-tertiary', deferCls)}
-                >
+                <div key={item.key} data-timeline-key={item.key} role="separator" data-testid="compaction-divider"
+                  className={cn('my-1 flex items-center gap-3 text-caption text-content-tertiary', deferCls)}>
                   <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
                   <span className="inline-flex shrink-0 items-center gap-1.5">
                     <Minimize2 className="h-3 w-3" aria-hidden="true" />
@@ -612,91 +679,15 @@ export function Timeline({
                 </div>
               )
             }
-            if (item.kind === 'request') {
-              return <div key={item.key} data-timeline-key={item.key}><QuestionCard entry={item.entry} /></div>
-            }
-
+            if (item.kind === 'request') return <div key={item.key} data-timeline-key={item.key}><QuestionCard entry={item.entry} /></div>
             if (item.kind === 'user') {
-              const r = item.receipt
-              const hasActiveReceipt = Boolean(r?.state && ACTIVE_RECEIPT_STATES.has(r.state))
-              const rawText = item.entry.text || ''
-              const quoted = rawText ? splitLeadingBlockquote(rawText) : null
-              const userQuote: SideQuestionQuote | null = rawText.trim()
-                ? { text: rawText, role: 'user', entryId: item.entry.id || item.key }
-                : null
-
               return (
-                <article
-                  key={item.key} data-timeline-key={item.key}
-                  className={cn('group ml-auto flex max-w-[min(78%,600px)] flex-col items-end gap-1.5', deferCls)}
-                >
-                  {item.files.length > 0 && (
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      {item.files.map((f, idx) => (
-                        <Button
-                          key={f.path} size="sm"
-                          className="attachment max-w-[240px] rounded-control border-border-subtle bg-card px-2.5 py-1 hover:bg-hover"
-                          onClick={() => setLightbox({ files: item.files, index: idx })}
-                        >
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
-                          <span className="truncate">{f.name}</span>
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-
-                  {rawText && (
-                    <div
-                      data-msg-role="user" data-msg-id={item.entry.id || item.key}
-                      className="rounded-2xl rounded-br-sm border border-user-bubble-border bg-user-bubble px-4 py-2.5 text-prose leading-[var(--leading-read)] text-content"
-                    >
-                      {quoted ? (
-                        <>
-                          <div
-                            data-testid="user-quote-excerpt"
-                            className={cn(
-                              'line-clamp-3 whitespace-pre-wrap break-words rounded-control border border-border bg-canvas/65 px-2.5 py-1.5 text-caption text-content-secondary',
-                              quoted.bodyText && 'mb-2',
-                            )}
-                          >
-                            {quoted.quoteText}
-                          </div>
-                          {quoted.bodyText && <div className="whitespace-pre-wrap break-words">{quoted.bodyText}</div>}
-                        </>
-                      ) : (
-                        <div className="whitespace-pre-wrap break-words">{rawText}</div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex min-h-[28px] items-center justify-end gap-1.5 text-caption text-content-tertiary">
-                    {hasActiveReceipt && r && (
-                      <span
-                        title={r.text}
-                        className={cn(
-                          'inline-flex items-center gap-1 opacity-100',
-                          r.state === 'failed' || r.state === 'error'
-                            ? 'text-status-danger-fg'
-                            : r.state === 'unconfirmed' ? 'text-status-warning-fg' : 'text-content-secondary',
-                        )}
-                      >
-                        {(r.state === 'pending' || r.state === 'queued') && <Clock3 className="h-3 w-3" aria-hidden="true" />}
-                        {r.state === 'unconfirmed' ? tr('尚未确认送达，可继续发送')
-                          : r.state === 'failed' || r.state === 'error' ? tr('未能送达')
-                            : r.state === 'queued' ? tr('已排队') : tr('等待投递')}
-                      </span>
-                    )}
-                    <span className={cn('inline-flex items-center gap-0.5', REVEAL_CLS)}>
-                      <time className="mr-1 tabular">{clock.format(item.entry.time)}</time>
-                      {userQuote && (
-                        <>
-                          <QuoteActions quote={userQuote} onQuote={onQuote} onSideQuestion={onSideQuestion} />
-                          <CopyBtn text={rawText} />
-                        </>
-                      )}
-                    </span>
-                  </div>
-                </article>
+                <UserMessageItem
+                  key={item.key} item={item} deferCls={deferCls} clock={clock}
+                  onQuote={onQuote} onSideQuestion={onSideQuestion}
+                  onOpenLightbox={(files, index) => setLightbox({ files, index })}
+                  onRetryFailed={onRetryFailed}
+                />
               )
             }
 
@@ -739,52 +730,37 @@ export function Timeline({
       </div>
 
       {selMenu && (
-        <div
-          role="toolbar" aria-label={tr('引用')} data-testid="selection-toolbar"
-          style={{ left: `${selMenu.x}px`, top: `${selMenu.y}px` }}
-          onMouseDown={(e) => e.preventDefault()}
-          className="absolute z-[var(--z-popover)] flex -translate-x-1/2 items-center gap-0.5 rounded-pill border border-border bg-panel p-1 shadow-popover transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter starting:scale-95 starting:opacity-0 motion-reduce:starting:scale-100"
-        >
+        <div role="toolbar" aria-label={tr('引用')} data-testid="selection-toolbar"
+          style={{ left: `${selMenu.x}px`, top: `${selMenu.y}px` }} onMouseDown={(e) => e.preventDefault()}
+          className="absolute z-[var(--z-popover)] flex -translate-x-1/2 items-center gap-0.5 rounded-pill border border-border bg-panel p-1 shadow-popover transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter starting:scale-95 starting:opacity-0 motion-reduce:starting:scale-100">
           <Button size="sm" variant="ghost" className="rounded-pill px-2.5" onClick={() => pickSelection('quote')}>
-            <Quote className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{tr('引用')}</span>
+            <Quote className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('引用')}</span>
           </Button>
           {onSideQuestion && (
             <Button size="sm" variant="ghost" className="rounded-pill px-2.5" onClick={() => pickSelection('sideq')}>
-              <MessageCircleQuestion className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span>{tr('追问')}</span>
+              <MessageCircleQuestion className="h-3.5 w-3.5 text-accent" aria-hidden="true" /><span>{tr('追问')}</span>
             </Button>
           )}
         </div>
       )}
 
-      <button
-        type="button" data-testid="scroll-to-latest" data-visible={showDown ? 'true' : undefined}
-        aria-hidden={!showDown} tabIndex={showDown ? 0 : -1}
+      <button type="button" data-testid="scroll-to-latest" data-visible={showDown ? 'true' : undefined}
+        aria-hidden={!showDown} tabIndex={showDown ? 0 : -1} title={tr('跳到最新消息')} onClick={scrollToLatest}
         aria-label={unreadCount > 0 ? `${tr('跳到最新消息')} (${unreadBadgeText})` : tr('跳到最新消息')}
-        title={tr('跳到最新消息')} onClick={scrollToLatest}
         className={cn(
           'absolute left-1/2 bottom-3 z-[var(--z-sticky)] inline-flex min-h-[var(--control-md)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] -translate-x-1/2 items-center gap-1.5 rounded-pill border bg-panel px-3 py-1 text-caption font-medium text-content shadow-popover hover:bg-hover transition-[opacity,translate,background-color,border-color] cursor-pointer',
           unreadCount > 0 ? 'border-accent-stroke' : 'border-border',
-          showDown
-            ? 'opacity-100 translate-y-0 duration-[var(--duration-normal)] ease-enter'
+          showDown ? 'opacity-100 translate-y-0 duration-[var(--duration-normal)] ease-enter'
             : 'pointer-events-none opacity-0 translate-y-2 motion-reduce:translate-y-0 duration-[var(--duration-fast)] ease-exit',
-        )}
-      >
+        )}>
         <ArrowDown className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
         <span>{tr('回到最新')}</span>
         {unreadCount > 0 && (
-          <>
-            <span aria-hidden="true" className="text-content-tertiary">·</span>
-            <span data-testid="timeline-unread-badge" className="font-medium text-accent tabular">{unreadBadgeText}</span>
-          </>
+          <><span aria-hidden="true" className="text-content-tertiary">·</span><span data-testid="timeline-unread-badge" className="font-medium text-accent tabular">{unreadBadgeText}</span></>
         )}
       </button>
 
-      <AttachmentLightbox
-        files={lightbox?.files ?? []} initialIndex={lightbox?.index ?? 0}
-        open={Boolean(lightbox)} onOpenChange={(v) => { if (!v) setLightbox(null) }}
-      />
+      <AttachmentLightbox files={lightbox?.files ?? []} initialIndex={lightbox?.index ?? 0} open={Boolean(lightbox)} onOpenChange={(v) => { if (!v) setLightbox(null) }} />
     </div>
   )
 }

@@ -6,7 +6,7 @@ import { ensure, required } from '../contracts/errors.ts'
 import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, Input, InstalledDriver, ManagedAuthRuntime, NativeCommand, Open, Option, ProbeStatus, ThreadPreview, ThreadSummary, Usage } from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
-import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, parseAvailableCommands, previewAcpSession, probeCli } from './acp.ts'
+import { cliPrefix, extractSemver, listAcpSessions, markBeforeDispatch, normalizeAcpUsage, openACP, parseAvailableCommands, previewAcpSession, probeCli } from './acp.ts'
 import { ancestorDirsToGitRoot, scanSkillFrontmatter, type SkillScanRoot } from './skill-frontmatter.ts'
 import { help, menuOrder, pipe, probeCwdOf, secretsFromConfig, type Row } from './stdio.ts'
 
@@ -405,7 +405,7 @@ export function parseAgyConversations(output: string, limit: number): ThreadSumm
 export const agy: Open = async (cfg, emit) => {
   const rawArgs = [...(cfg.args ?? [])]
   if (rawArgs.includes(AGY_TURBO_FLAG)) {
-    throw Error('请通过项目或话题权限模式启用 Turbo，不要在静态启动参数中固定 --dangerously-skip-permissions')
+    throw markBeforeDispatch(Error('请通过项目或话题权限模式启用 Turbo，不要在静态启动参数中固定 --dangerously-skip-permissions'))
   }
   const acpArgs = resolveAcpArgs(rawArgs)
   const usage = await help(cfg, [...acpArgs.slice(0, acpArgs.indexOf('acp')), 'acp', '--help'])
@@ -436,7 +436,7 @@ export const agy: Open = async (cfg, emit) => {
       const effective: Record<string, string> = { ...(input.settings ?? cfg.settings ?? {}) }
       const isReadOnly = effective.readOnly === 'true' || effective.readOnly === '1'
       if (!isReadOnly && effective.mode === 'turbo' && !supportsTurbo) {
-        throw Error('当前 Antigravity CLI 不支持 Turbo 模式')
+        throw markBeforeDispatch(Error('当前 Antigravity CLI 不支持 Turbo 模式'))
       }
       await session.send({ ...input, settings: effective })
     },

@@ -1,38 +1,26 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowRight, Bell, Check, Copy, Eye, EyeOff, FileText, Inbox, KeyRound,
-  Pencil, Play, Plus, RefreshCw, Send, Shield, Sparkles, Trash2, Webhook, Zap,
+  ArrowRight, Check, Copy, Eye, EyeOff, KeyRound, Pencil, Play, Plus, RefreshCw, Send, Trash2, Webhook,
 } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import { api } from '../../lib/api.ts'
 import { isPermissionControl, matchDriver, optionLabel } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
-import { copyText, formatProjectLabel, formatProjectNameById, statusTone, useAsyncForm } from '../../lib/ui-helpers.ts'
+import { copyText, formatProjectNameById, statusTone, useAsyncForm } from '../../lib/ui-helpers.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
 import {
-  Button, Checkbox, CodeSnippet, Collapsible, EmptyState, ErrorState, FilterBar,
-  IdChip, LoadingState, Lozenge, PageHeader, RadioCardGroup, SegmentedControl,
-  Select, SettingsGroup, Sheet, StatusDot, Switch, Tabs, toast,
-  type CodeSnippetTab, type SelectOption, type StatusTone,
+  Button, CodeSnippet, Collapsible, EmptyState, ErrorState, FilterBar,
+  IdChip, LoadingState, Lozenge, PageHeader, Select, SettingsGroup, Sheet,
+  StatusDot, Switch, Tabs, toast, type CodeSnippetTab, type StatusTone,
 } from '../ui/index.ts'
 import { Callout, Field, INPUT_CLS, SimpleTable, TEXTAREA_CLS, useConfirm } from './shared.tsx'
+import {
+  eligibleWebhookGroupBindings, formFromSource, makeInitialForm, validateWebhookForm, WebhookEditDialog,
+  type ImBinding, type SourceForm, type SourceKind, type TopicMode, type WebhookSource,
+} from './WebhookEditDialog.tsx'
 
-type SourceKind = 'tycho-v1' | 'standard-webhooks' | 'github'
-type SourceMode = 'session' | 'notify' | 'record' | 'external'
-type TopicMode = 'new' | 'fixed'
-type AuthMode = 'hmac' | 'bearer'
-type LeadRoute = { project: string; topic?: string; binding?: string }
-type LeadRow = { key: string; project: string; topic: string }
-type WebhookSource = {
-  id: string; name: string; kind: SourceKind; project: string; topic: string; topicMode: TopicMode
-  mode: SourceMode; authMode: AuthMode; enabled: boolean; needsSecret: boolean; path: string
-  binding?: string; instruction?: string; reply?: boolean; repo?: string; retiresAt?: number
-  projects?: string[]; leadRoutes?: Record<string, LeadRoute>; broadcastGroups?: boolean
-  broadcastGroupIds?: string[]; queue?: string; session?: string
-}
-type ImBinding = { id: string; chat: string; actor: string; group: boolean; project: string; topic: string }
 type DeliveryLog = {
   fireId: string; sourceId: string; status: string; httpStatus: number
   projectId?: string; topicId?: string; eventId?: string; preview?: string; error?: string; at: number
@@ -47,17 +35,6 @@ type ImStatus = {
 }
 type QueueItem = { id: string; source?: string; topic?: string; queue?: string; event?: string; state: string; at: number; updatedAt?: number }
 type TestResult = { ok: boolean; httpStatus: number; fireId: string; status: string; projectId: string; topicId?: string; detail: string }
-type SourceForm = {
-  name: string; project: string; mode: SourceMode; topicMode: TopicMode; topicId: string; authMode: AuthMode
-  protocol: SourceKind; repo: string; instruction: string; binding: string; broadcastGroupIds: string[]
-  queueName: string; readback: boolean; enabled: boolean; leadRows: LeadRow[]
-}
-
-const makeInitialForm = (defaultProject: string): SourceForm => ({
-  name: '', project: defaultProject, mode: 'session', topicMode: 'new', topicId: '', authMode: 'hmac',
-  protocol: 'tycho-v1', repo: '', instruction: '', binding: '', broadcastGroupIds: [], queueName: '',
-  readback: false, enabled: true, leadRows: [],
-})
 
 const PROTOCOL_LABEL: Record<SourceKind, string> = { 'tycho-v1': 'Tycho v1', 'standard-webhooks': 'Standard Webhooks', github: 'GitHub' }
 const makeTabs = (curl: string, py: string, node: string): CodeSnippetTab[] => [
@@ -66,7 +43,8 @@ const makeTabs = (curl: string, py: string, node: string): CodeSnippetTab[] => [
   { id: 'node', label: 'Node.js', language: 'javascript', code: node },
 ]
 const pyPost = (headers: string) =>
-  `req = urllib.request.Request(URL, data=BODY, method="POST", headers={${headers}})\nwith urllib.request.urlopen(req, timeout=15) as r:\n    print(r.status, r.read().decode("utf-8"))`
+  `req = urllib.request.Request(URL, data=BODY, method="POST", headers={${headers}})\n`
+  + 'with urllib.request.urlopen(req, timeout=15) as r:\n    print(r.status, r.read().decode("utf-8"))'
 const nodePost = (u: string, headers: string) =>
   `const res = await fetch("${u}", { method: "POST", body, headers: { ${headers} } })\nconsole.log(res.status, await res.text())`
 
@@ -89,24 +67,42 @@ function buildSnippets(source: WebhookSource, url: string): CodeSnippetTab[] {
     )
   }
   if (source.kind === 'github') {
-    const c = `URL="${u}"; SECRET="<WEBHOOK_SECRET>"; BODY='${body}'\nSIG=$(printf "%s" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $NF}')\ncurl -sS -X POST "$URL" -H "Content-Type: application/json" \\\n  -H "x-hub-signature-256: sha256=$SIG" --data-raw "$BODY"`
-    const p = `import hashlib, hmac, json, urllib.request\nURL, SECRET = "${u}", "<WEBHOOK_SECRET>"\n${pyBody}\nSIG = "sha256=" + hmac.new(SECRET.encode(), BODY, hashlib.sha256).hexdigest()\n${pyPost('"Content-Type": "application/json", "x-hub-signature-256": SIG')}`
-    const n = `import { createHmac } from "node:crypto"\n${jsBody}\nconst sig = "sha256=" + createHmac("sha256", "<WEBHOOK_SECRET>").update(body).digest("hex")\n${nodePost(u, '"Content-Type": "application/json", "x-hub-signature-256": sig')}`
+    const c = `URL="${u}"; SECRET="<WEBHOOK_SECRET>"; BODY='${body}'\n`
+      + 'SIG=$(printf "%s" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk \'{print $NF}\')\n'
+      + 'curl -sS -X POST "$URL" -H "Content-Type: application/json" \\\n  -H "x-hub-signature-256: sha256=$SIG" --data-raw "$BODY"'
+    const p = `import hashlib, hmac, json, urllib.request\nURL, SECRET = "${u}", "<WEBHOOK_SECRET>"\n${pyBody}\n`
+      + `SIG = "sha256=" + hmac.new(SECRET.encode(), BODY, hashlib.sha256).hexdigest()\n${pyPost('"Content-Type": "application/json", "x-hub-signature-256": SIG')}`
+    const n = `import { createHmac } from "node:crypto"\n${jsBody}\n`
+      + `const sig = "sha256=" + createHmac("sha256", "<WEBHOOK_SECRET>").update(body).digest("hex")\n${nodePost(u, '"Content-Type": "application/json", "x-hub-signature-256": sig')}`
     return makeTabs(c, p, n)
   }
   if (source.kind === 'standard-webhooks') {
     const hPy = '"Content-Type": "application/json", "webhook-id": EID, "webhook-timestamp": TS, "webhook-signature": f"v1,{SIG}"'
     const hJs = '"Content-Type": "application/json", "webhook-id": eid, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}`'
-    const c = `URL="${u}"; SECRET="<WEBHOOK_SECRET>" # whsec_...\nEVENT_ID="msg_$(date +%s)"; TS=$(date +%s); BODY='${body}'\nKEY_HEX=$(printf "%s" "\${SECRET#whsec_}" | base64 -d | od -An -tx1 | tr -d " \\n")\nSIG=$(printf "%s.%s.%s" "$EVENT_ID" "$TS" "$BODY" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$KEY_HEX" -binary | base64)\ncurl -sS -X POST "$URL" -H "Content-Type: application/json" \\\n  -H "webhook-id: $EVENT_ID" -H "webhook-timestamp: $TS" -H "webhook-signature: v1,$SIG" --data-raw "$BODY"`
-    const p = `import base64, hashlib, hmac, json, time, urllib.request, uuid\nURL, SECRET = "${u}", "<WEBHOOK_SECRET>"\nRAW = base64.b64decode(SECRET.removeprefix("whsec_"))\nEID, TS = f"msg_{uuid.uuid4().hex[:12]}", str(int(time.time()))\n${pyBody}\nSIG = base64.b64encode(hmac.new(RAW, f"{EID}.{TS}.".encode() + BODY, hashlib.sha256).digest()).decode()\n${pyPost(hPy)}`
-    const n = `import { createHmac, randomUUID } from "node:crypto"\nconst raw = Buffer.from("<WEBHOOK_SECRET>".replace(/^whsec_/, ""), "base64")\nconst eid = \`msg_\${randomUUID().slice(0, 12)}\`, ts = String(Math.floor(Date.now() / 1000))\n${jsBody}\nconst sig = createHmac("sha256", raw).update(\`\${eid}.\${ts}.\${body}\`).digest("base64")\n${nodePost(u, hJs)}`
+    const c = `URL="${u}"; SECRET="<WEBHOOK_SECRET>" # whsec_...\nEVENT_ID="msg_$(date +%s)"; TS=$(date +%s); BODY='${body}'\n`
+      + 'KEY_HEX=$(printf "%s" "${SECRET#whsec_}" | base64 -d | od -An -tx1 | tr -d " \\n")\n'
+      + 'SIG=$(printf "%s.%s.%s" "$EVENT_ID" "$TS" "$BODY" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$KEY_HEX" -binary | base64)\n'
+      + 'curl -sS -X POST "$URL" -H "Content-Type: application/json" \\\n  -H "webhook-id: $EVENT_ID" -H "webhook-timestamp: $TS" -H "webhook-signature: v1,$SIG" --data-raw "$BODY"'
+    const p = `import base64, hashlib, hmac, json, time, urllib.request, uuid\nURL, SECRET = "${u}", "<WEBHOOK_SECRET>"\n`
+      + `RAW = base64.b64decode(SECRET.removeprefix("whsec_"))\nEID, TS = f"msg_{uuid.uuid4().hex[:12]}", str(int(time.time()))\n${pyBody}\n`
+      + `SIG = base64.b64encode(hmac.new(RAW, f"{EID}.{TS}.".encode() + BODY, hashlib.sha256).digest()).decode()\n${pyPost(hPy)}`
+    const n = 'import { createHmac, randomUUID } from "node:crypto"\n'
+      + 'const raw = Buffer.from("<WEBHOOK_SECRET>".replace(/^whsec_/, ""), "base64")\n'
+      + `const eid = \`msg_\${randomUUID().slice(0, 12)}\`, ts = String(Math.floor(Date.now() / 1000))\n${jsBody}\n`
+      + `const sig = createHmac("sha256", raw).update(\`\${eid}.\${ts}.\${body}\`).digest("base64")\n${nodePost(u, hJs)}`
     return makeTabs(c, p, n)
   }
   const hPy = '"Content-Type": "application/json", "x-tycho-timestamp": TS, "x-tycho-event-id": EID, "x-tycho-project": PROJ, "x-tycho-signature": SIG'
   const hJs = '"Content-Type": "application/json", "x-tycho-timestamp": ts, "x-tycho-event-id": eid, "x-tycho-project": proj, "x-tycho-signature": sig'
-  const c = `URL="${u}"; SECRET="<WEBHOOK_SECRET>"\nTS=$(date +%s); EVENT_ID="evt-$TS-001"; PROJECT=""; BODY='${body}'\nSIG=$(printf "v1\\n%s\\n%s\\n%s\\n%s" "$TS" "$EVENT_ID" "$PROJECT" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $NF}')\ncurl -sS -X POST "$URL" -H "Content-Type: application/json" \\\n  -H "x-tycho-timestamp: $TS" -H "x-tycho-event-id: $EVENT_ID" \\\n  -H "x-tycho-project: $PROJECT" -H "x-tycho-signature: $SIG" --data-raw "$BODY"`
-  const p = `import hashlib, hmac, json, time, urllib.request, uuid\nURL, SECRET = "${u}", "<WEBHOOK_SECRET>"\nTS, EID, PROJ = str(int(time.time())), f"evt-{uuid.uuid4().hex[:12]}", ""\n${pyBody}\nSIG = hmac.new(SECRET.encode(), f"v1\\n{TS}\\n{EID}\\n{PROJ}\\n".encode() + BODY, hashlib.sha256).hexdigest()\n${pyPost(hPy)}`
-  const n = `import { createHmac, randomUUID } from "node:crypto"\nconst ts = String(Math.floor(Date.now() / 1000)), eid = \`evt-\${randomUUID().slice(0, 12)}\`, proj = ""\n${jsBody}\nconst sig = createHmac("sha256", "<WEBHOOK_SECRET>").update(\`v1\\n\${ts}\\n\${eid}\\n\${proj}\\n\${body}\`).digest("hex")\n${nodePost(u, hJs)}`
+  const c = `URL="${u}"; SECRET="<WEBHOOK_SECRET>"\nTS=$(date +%s); EVENT_ID="evt-$TS-001"; PROJECT=""; BODY='${body}'\n`
+    + 'SIG=$(printf "v1\\n%s\\n%s\\n%s\\n%s" "$TS" "$EVENT_ID" "$PROJECT" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk \'{print $NF}\')\n'
+    + 'curl -sS -X POST "$URL" -H "Content-Type: application/json" \\\n  -H "x-tycho-timestamp: $TS" -H "x-tycho-event-id: $EVENT_ID" \\\n  -H "x-tycho-project: $PROJECT" -H "x-tycho-signature: $SIG" --data-raw "$BODY"'
+  const p = `import hashlib, hmac, json, time, urllib.request, uuid\nURL, SECRET = "${u}", "<WEBHOOK_SECRET>"\n`
+    + `TS, EID, PROJ = str(int(time.time())), f"evt-{uuid.uuid4().hex[:12]}", ""\n${pyBody}\n`
+    + `SIG = hmac.new(SECRET.encode(), f"v1\\n{TS}\\n{EID}\\n{PROJ}\\n".encode() + BODY, hashlib.sha256).hexdigest()\n${pyPost(hPy)}`
+  const n = 'import { createHmac, randomUUID } from "node:crypto"\n'
+    + `const ts = String(Math.floor(Date.now() / 1000)), eid = \`evt-\${randomUUID().slice(0, 12)}\`, proj = ""\n${jsBody}\n`
+    + `const sig = createHmac("sha256", "<WEBHOOK_SECRET>").update(\`v1\\n\${ts}\\n\${eid}\\n\${proj}\\n\${body}\`).digest("hex")\n${nodePost(u, hJs)}`
   return makeTabs(c, p, n)
 }
 
@@ -116,14 +112,6 @@ function headerRefLines(s: WebhookSource): string[] {
   if (s.kind === 'standard-webhooks') return ['webhook-id · webhook-timestamp (±300s)', 'webhook-signature: v1,<base64(HMAC-SHA256(raw_key, id.ts.body))>']
   return ['x-tycho-timestamp (±300s) · x-tycho-event-id · x-tycho-project', 'x-tycho-signature: hex(HMAC-SHA256(secret, "v1\\nts\\nevent_id\\nproject\\nbody"))']
 }
-
-const FieldBlock = ({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) => (
-  <div className="flex flex-col gap-1">
-    <span className="text-caption font-medium text-content-secondary">{label}</span>
-    {children}
-    {hint && <span className="text-caption text-content-tertiary">{hint}</span>}
-  </div>
-)
 
 const DeliveryBadges = ({ httpStatus, status }: { httpStatus: number; status: string }) => (
   <>
@@ -155,7 +143,8 @@ export function WebhooksPage() {
 
   const [tab, setTab] = useState<'sources' | 'deliveries' | 'queue'>('sources')
   const [editorOpen, setEditorOpen] = useState(false), [editingId, setEditingId] = useState<string | null>(null)
-  const [inspectId, setInspectId] = useState<string | null>(null)
+  const [focusBroadcast, setFocusBroadcast] = useState(false), [inspectId, setInspectId] = useState<string | null>(null)
+  const [toggleBusyId, setToggleBusyId] = useState<string | null>(null)
   const [oneTimeSecret, setOneTimeSecret] = useState<{ sourceId: string; secret: string; retiresAt?: number } | null>(null)
   const [revealSecret, setRevealSecret] = useState(false), [testInput, setTestInput] = useState('')
   const [testBusy, setTestBusy] = useState(false), [testErr, setTestErr] = useState<string | null>(null)
@@ -189,11 +178,22 @@ export function WebhooksPage() {
     const p = projectName(projectId || state.topics.find((t) => t.id === topicId)?.project)
     return topicId ? `${p} · ${topicOnlyName(topicId)}` : p
   }
-  const modeMeta = (mode: SourceMode): { label: string; tone: StatusTone } => (
-    mode === 'session' ? { label: tr('触发 Agent 会话'), tone: 'info' }
-      : mode === 'notify' ? { label: tr('企微播报'), tone: 'warning' }
-        : mode === 'external' ? { label: tr('外部模式'), tone: 'neutral' } : { label: tr('仅记录'), tone: 'neutral' }
-  )
+  const sourceModeBadge = (s: WebhookSource): { label: string; tone: StatusTone } => {
+    const n = s.broadcastGroupIds?.length ?? 0
+    if (s.mode === 'session') {
+      return s.pushFinal && n > 0
+        ? { label: trLabel(`AI · Push to ${n} ${n === 1 ? 'group' : 'groups'}`, `AI 处理 · 推送至 ${n} 个群`), tone: 'info' }
+        : { label: trLabel('AI · Chat only', 'AI 处理 · 仅会话内'), tone: 'neutral' }
+    }
+    if (s.mode === 'notify') {
+      return {
+        label: n > 0 ? trLabel(`Forward only · ${n} ${n === 1 ? 'group' : 'groups'}`, `仅转发通知 · ${n} 个群`) : trLabel('Forward only', '仅转发通知'),
+        tone: 'warning',
+      }
+    }
+    return { label: s.mode === 'external' ? tr('外部模式') : tr('仅记录'), tone: 'neutral' }
+  }
+
   const effectivePerm = (projectId: string, topicId?: string, topicMode?: TopicMode): { text: string; risky: boolean } => {
     const proj = state.projects.find((p) => p.id === projectId)
     const parent = proj?.parent ? state.projects.find((p) => p.id === proj.parent) : undefined
@@ -213,15 +213,16 @@ export function WebhooksPage() {
       parts.push(ctrl ? (optionLabel(ctrl, val, controls) || val) : (val === 'turbo' ? 'Turbo' : val))
       if (opt?.risky || val === 'turbo' || val === 'bypassPermissions' || val === 'never' || /danger|full[-_]?access/i.test(val)) risky = true
     }
-    if (!parts.length) return { text: lang === 'en' ? 'Effective permissions: inherits native default' : '生效权限：沿用原生默认', risky: false }
-    const joined = parts.join(' · ')
+    if (!parts.length) {
+      return { text: lang === 'en' ? 'Effective permissions: inherits native default' : '生效权限：沿用原生默认', risky: false }
+    }
     const fromTopic = Boolean(topic && keys.some((k) => Boolean(topic.settings?.[k])))
     const fromProj = !fromTopic && Boolean(proj && keys.some((k) => Boolean(proj.settings?.[k])))
     const scope = fromTopic
       ? (lang === 'en' ? 'target topic' : '目标话题')
       : fromProj ? (lang === 'en' ? 'target project' : '目标项目') : (lang === 'en' ? 'parent project' : '主项目')
     return {
-      text: lang === 'en' ? `Effective permissions: inherits ${scope} (${joined})` : `生效权限：沿用${scope}（${joined}）`,
+      text: lang === 'en' ? `Effective permissions: inherits ${scope} (${parts.join(' · ')})` : `生效权限：沿用${scope}（${parts.join(' · ')}）`,
       risky,
     }
   }
@@ -240,59 +241,20 @@ export function WebhooksPage() {
 
   const inspectedSource = useMemo(() => (inspectId ? sources.find((s) => s.id === inspectId) ?? null : null), [inspectId, sources])
 
-  const openCreate = () => { formCtrl.reset(); setEditingId(null); setForm(makeInitialForm(activeProjects[0]?.id ?? '')); setEditorOpen(true) }
-  const openEdit = (s: WebhookSource) => {
-    formCtrl.reset(); setInspectId(null); setEditingId(s.id)
-    setForm({
-      name: s.name, project: s.project, mode: s.mode, topicMode: s.topicMode ?? (s.topic ? 'fixed' : 'new'),
-      topicId: s.topic || '', authMode: s.authMode ?? 'hmac', protocol: s.kind, repo: s.repo ?? '',
-      instruction: s.instruction ?? '', binding: s.binding ?? '', broadcastGroupIds: s.broadcastGroupIds ?? [],
-      queueName: s.queue ?? '', readback: Boolean(s.reply), enabled: s.enabled !== false,
-      leadRows: Object.entries(s.leadRoutes ?? {}).map(([key, r]) => ({ key, project: r.project, topic: r.topic ?? '' })),
-    })
-    setEditorOpen(true)
+  const openCreate = () => { formCtrl.reset(); setEditingId(null); setFocusBroadcast(false); setForm(makeInitialForm(activeProjects[0]?.id ?? '')); setEditorOpen(true) }
+  const openEdit = (s: WebhookSource, opts?: { enablePushFinal?: boolean; focusBroadcast?: boolean }) => {
+    formCtrl.reset(); setInspectId(null); setEditingId(s.id); setFocusBroadcast(Boolean(opts?.focusBroadcast))
+    setForm(formFromSource(s, opts)); setEditorOpen(true)
   }
-  const openInspect = (sourceId: string) => {
-    setInspectId(sourceId); setTestErr(null); setTestResult(null); setTestInput(''); setRevealSecret(false)
-  }
-  const updateLeadRow = (idx: number, patch: Partial<LeadRow>) => setForm((p) => ({
-    ...p, leadRows: p.leadRows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
-  }))
-
-  const projectTopics = useMemo(() => activeTopics.filter((t) => t.project === form.project), [activeTopics, form.project])
-  const projectBindings = useMemo(() => bindings.filter((b) => b.project === form.project), [bindings, form.project])
-  const projectGroupBindings = useMemo(() => {
-    const allowed = new Set<string>([form.project, ...form.leadRows.map((r) => r.project).filter(Boolean)])
-    return bindings.filter((b) => b.group && allowed.has(b.project))
-  }, [bindings, form.project, form.leadRows])
+  const openInspect = (sourceId: string) => { setInspectId(sourceId); setTestErr(null); setTestResult(null); setTestInput(''); setRevealSecret(false) }
 
   const submitForm = async () => {
-    if (!form.name.trim()) { formCtrl.setError(tr('请填写来源名称')); return }
-    if (!form.project) { formCtrl.setError(tr('请先创建至少一个项目。')); return }
-    if (form.mode === 'session' && !form.instruction.trim()) { formCtrl.setError(tr('请回答「{0}」', tr('固定处理指令'))); return }
-    if (form.mode !== 'external' && form.topicMode === 'fixed' && !form.topicId) {
-      formCtrl.setError(tr('此项目暂无话题，可先新建对话或改选「每次新建对话」。')); return
-    }
-    if (form.authMode === 'hmac' && form.protocol === 'github' && !form.repo.trim()) {
-      formCtrl.setError(tr('请回答「{0}」', tr('GitHub 仓库'))); return
-    }
-    const leadRoutes: Record<string, LeadRoute> = {}
-    for (const row of form.leadRows) {
-      if (row.key.trim() && row.project) leadRoutes[row.key.trim()] = { project: row.project, ...(row.topic ? { topic: row.topic } : {}) }
-    }
-    const validGroupSet = new Set(projectGroupBindings.map((b) => b.id))
-    const chosenGroups = form.broadcastGroupIds.filter((gid) => validGroupSet.has(gid))
-    const payload: Record<string, unknown> = {
-      name: form.name.trim(), project: form.project, mode: form.mode,
-      topicMode: form.mode === 'external' ? 'fixed' : form.topicMode,
-      topic: form.mode === 'external' ? (form.topicId || '') : (form.topicMode === 'new' ? '' : form.topicId),
-      authMode: form.authMode, instruction: form.instruction.trim() || '',
-      reply: (form.mode === 'session' || form.mode === 'external') && form.protocol === 'tycho-v1' && form.readback,
-      enabled: form.enabled, broadcastGroupIds: form.mode === 'session' || form.mode === 'notify' ? chosenGroups : [],
-      binding: form.mode === 'notify' ? (form.binding || null) : null, leadRoutes,
-      ...(form.protocol === 'github' ? { repo: form.repo.trim() } : {}),
-      ...(form.mode === 'external' ? { queue: form.queueName.trim() || '' } : {}),
-    }
+    const resolvedForm = (form.mode === 'session' || form.mode === 'record') && form.topicMode === 'fixed' && !form.topicId
+      ? { ...form, topicId: activeTopics.find((t) => t.project === form.project)?.id ?? '' }
+      : form
+    const checked = validateWebhookForm(resolvedForm, state.projects, bindings, tr, trLabel)
+    if (checked.error || !checked.payload) { formCtrl.setError(checked.error ?? ''); return }
+    const payload = checked.payload
     await formCtrl.run(async () => {
       if (editingId) {
         await api<WebhookSource>('/api/im/source/update', { id: editingId, ...payload })
@@ -305,10 +267,36 @@ export function WebhooksPage() {
     })
   }
 
+  const togglePushFinal = async (s: WebhookSource, next: boolean) => {
+    const eligible = eligibleWebhookGroupBindings(
+      s.project, state.projects, bindings, Object.values(s.leadRoutes ?? {}).map((r) => r.project),
+    )
+    const validIds = new Set(eligible.map((b) => b.id))
+    const currentGroups = (s.broadcastGroupIds ?? []).filter((id) => validIds.has(id))
+    let nextGroups: string[] | undefined
+    if (next && currentGroups.length === 0) {
+      if (eligible.length === 1) nextGroups = [eligible[0]!.id]
+      else { openEdit(s, { enablePushFinal: true, focusBroadcast: true }); return }
+    }
+    setToggleBusyId(s.id)
+    try {
+      await api<WebhookSource>('/api/im/source/update', {
+        id: s.id, pushFinal: next, ...(nextGroups !== undefined ? { broadcastGroupIds: nextGroups } : {}),
+      })
+      toast({
+        title: next
+          ? nextGroups
+            ? trLabel('Group push enabled and linked to the project group', '已开启群聊推送并自动关联群聊')
+            : trLabel('Group push enabled', '已开启 AI 结果推送至群聊')
+          : trLabel('Group push disabled — AI now stays inside Tycho chat only', '已关闭群聊推送，AI 结果将仅保留在会话内'),
+        tone: 'success',
+      })
+      await refresh()
+    } catch (err) { toast(err as Error) } finally { setToggleBusyId(null) }
+  }
+
   const rotateSecret = (source: WebhookSource) => ask({
-    title: tr('确认轮换密钥'),
-    desc: tr('生成新的签名密钥？旧密钥将在宽限期（24 小时）内继续有效。'),
-    label: tr('轮换密钥'),
+    title: tr('确认轮换密钥'), desc: tr('生成新的签名密钥？旧密钥将在宽限期（24 小时）内继续有效。'), label: tr('轮换密钥'),
     run: async () => {
       const res = await api<{ id: string; secret: string; retiresAt?: number }>('/api/im/rotate-source', { id: source.id })
       setOneTimeSecret({ sourceId: source.id, secret: res.secret, retiresAt: res.retiresAt })
@@ -328,94 +316,6 @@ export function WebhooksPage() {
       await Promise.all([refresh(), sessionStore.refresh()])
     } catch (err) { setTestErr((err as Error).message) } finally { setTestBusy(false) }
   }
-
-  const sourceCols: DataColumn<WebhookSource>[] = useMemo(() => [
-    {
-      id: 'name', header: tr('来源'), accessorKey: 'name',
-      cell: ({ row }) => {
-        const s = row.original
-        const target = s.topicMode === 'new'
-          ? `${projectName(s.project)} · ${tr('每次新建对话')}`
-          : s.topic ? `${projectName(s.project)} · ${topicOnlyName(s.topic)}` : projectName(s.project)
-        const perm = effectivePerm(s.project, s.topic, s.topicMode)
-        const groups = s.broadcastGroupIds?.length ?? 0, routes = Object.keys(s.leadRoutes ?? {}).length
-        return (
-          <div className="flex min-w-[180px] flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-medium text-content">{s.name}</span>
-              <Lozenge tone="neutral">{PROTOCOL_LABEL[s.kind] ?? s.kind}</Lozenge>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-caption text-content-secondary">
-              <span className="truncate">{target}</span>
-              <span data-testid={`webhook-perm-${s.id}`}><Lozenge tone={perm.risky ? 'warning' : 'neutral'}>{perm.text}</Lozenge></span>
-              {groups > 0 && <Lozenge tone="neutral">+{groups} {tr('企微播报')}</Lozenge>}
-              {routes > 0 && <Lozenge tone="neutral">+{routes} {tr('多项目与子项目路由')}</Lozenge>}
-            </div>
-          </div>
-        )
-      },
-    },
-    {
-      id: 'mode', header: tr('触发模式'), accessorKey: 'mode',
-      cell: ({ row }) => { const m = modeMeta(row.original.mode); return <Lozenge tone={m.tone}>{m.label}</Lozenge> },
-    },
-    {
-      id: 'auth', header: tr('鉴权方式'), accessorKey: 'authMode',
-      cell: ({ row }) => (
-        <Lozenge tone={row.original.authMode === 'bearer' ? 'info' : 'neutral'}>
-          {row.original.authMode === 'bearer' ? tr('Bearer 令牌') : tr('HMAC 签名')}
-        </Lozenge>
-      ),
-    },
-    {
-      id: 'url', header: tr('回调地址'), enableSorting: false,
-      cell: ({ row }) => {
-        const url = fullUrlOf(row.original)
-        return (
-          <div className="inline-flex max-w-[260px] items-center gap-1">
-            <code
-              translate="no" title={url}
-              className="truncate rounded-lozenge border border-border-subtle bg-subtle px-2 py-0.5 font-code text-caption text-content"
-            >{url}</code>
-            <CopyUrlButton url={url} ariaLabel={tr('复制完整 URL')} />
-          </div>
-        )
-      },
-    },
-    {
-      id: 'status', header: tr('状态'), enableSorting: false,
-      cell: ({ row }) => {
-        const s = row.original
-        if (s.needsSecret) return <StatusDot tone="danger" label={tr('待配置密钥')} />
-        if (!s.enabled) return <StatusDot tone="muted" label={tr('已停用')} />
-        if (s.retiresAt && s.retiresAt > Date.now()) return <StatusDot tone="warning" label={tr('宽限轮换中')} />
-        return <StatusDot tone="online" label={tr('已启用')} />
-      },
-    },
-    {
-      id: 'actions', header: tr('操作'), enableSorting: false,
-      cell: ({ row }) => {
-        const s = row.original
-        return (
-          <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-            <Button size="sm" onClick={() => openInspect(s.id)}><Play className="h-3.5 w-3.5" aria-hidden="true" />{tr('详情与测试')}</Button>
-            <Button size="sm" variant="ghost" aria-label={tr('编辑')} onClick={() => openEdit(s)}>
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />{tr('编辑')}
-            </Button>
-            <Button
-              size="sm" variant="danger" aria-label={tr('撤销来源')}
-              onClick={() => ask({
-                title: tr('撤销来源'), desc: tr('撤销后此签名密钥会失效。确认撤销？'), label: tr('撤销'), danger: true,
-                run: async () => { await api('/api/im/remove-source', { id: s.id }); if (inspectId === s.id) setInspectId(null); await refresh() },
-              })}
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{tr('撤销')}
-            </Button>
-          </div>
-        )
-      },
-    },
-  ], [lang, tr, state.projects, state.topics, state.nodes, baseOrigin, inspectId])
 
   const filteredDeliveries = useMemo(() => {
     const q = logSearch.trim().toLowerCase()
@@ -442,11 +342,7 @@ export function WebhooksPage() {
     },
     {
       id: 'status', header: tr('状态'), accessorKey: 'status',
-      cell: ({ row }) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <DeliveryBadges httpStatus={row.original.httpStatus} status={row.original.status} />
-        </div>
-      ),
+      cell: ({ row }) => <div className="flex flex-wrap items-center gap-1.5"><DeliveryBadges httpStatus={row.original.httpStatus} status={row.original.status} /></div>,
     },
     {
       id: 'preview', header: tr('事件 ID / 负载预览'), enableSorting: false,
@@ -478,13 +374,6 @@ export function WebhooksPage() {
     },
   ], [tr, fmtDate, sources, state.projects, state.topics])
 
-  const projectOptions: SelectOption[] = useMemo(() => activeProjects.map((p) => ({ value: p.id, label: formatProjectLabel(p, state.projects) })), [activeProjects, state.projects])
-  const topicOptions: SelectOption[] = useMemo(() => projectTopics.map((t) => ({ value: t.id, label: t.name })), [projectTopics])
-  const externalTopicOptions: SelectOption[] = useMemo(() => [{ value: '', label: tr('暂不关联') }, ...topicOptions], [topicOptions, tr])
-  const bindingOptions: SelectOption[] = useMemo(() => [
-    { value: '', label: tr('暂不关联') },
-    ...projectBindings.map((b) => ({ value: b.id, label: `${b.group ? tr('群聊') : tr('私聊')} · ${b.chat}`, description: topicOnlyName(b.topic) })),
-  ], [projectBindings, tr, state.topics])
   const inspectedSnippets = useMemo(() => (inspectedSource ? buildSnippets(inspectedSource, fullUrlOf(inspectedSource)) : []), [inspectedSource, baseOrigin])
   const inspectedDeliveries = useMemo(() => (inspectedSource ? deliveries.filter((d) => d.sourceId === inspectedSource.id).slice(0, 10) : []), [inspectedSource, deliveries])
   const activeSecretBanner = inspectedSource && oneTimeSecret?.sourceId === inspectedSource.id ? oneTimeSecret : null
@@ -521,7 +410,92 @@ export function WebhooksPage() {
             description={tr('HMAC 签名适合自定义或标准 Webhook；Bearer 令牌适合单行 cURL 与监控工具。')}
             action={<Button variant="primary" onClick={openCreate}><Plus className="h-3.5 w-3.5" aria-hidden="true" />{tr('添加事件来源')}</Button>}
           />
-        ) : <DataTable data={sources} columns={sourceCols} emptyText={tr('暂无外部事件来源。')} onRowClick={(s) => openInspect(s.id)} />
+        ) : (
+          <div className="flex flex-col gap-3">
+            {sources.map((s) => {
+              const badge = sourceModeBadge(s), url = fullUrlOf(s)
+              const perm = effectivePerm(s.project, s.topic, s.topicMode)
+              const routes = Object.keys(s.leadRoutes ?? {}).length
+              const pushActive = s.mode === 'session' && Boolean(s.pushFinal && (s.broadcastGroupIds?.length ?? 0) > 0)
+              const targetText = s.mode === 'notify'
+                ? projectName(s.project)
+                : s.topicMode === 'new'
+                  ? `${projectName(s.project)} · ${trLabel('New isolated chat', '每次新建独立会话')}`
+                  : s.topic ? `${projectName(s.project)} · ${topicOnlyName(s.topic)}` : projectName(s.project)
+              return (
+                <article
+                  key={s.id}
+                  className="overflow-hidden rounded-card border border-border bg-card transition-[border-color] duration-[var(--duration-fast)] ease-ui hover:border-border-strong"
+                >
+                  <div className="flex flex-col gap-2.5 px-4 py-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button" onClick={() => openInspect(s.id)}
+                            className="inline-flex min-h-[28px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center text-left text-subtitle font-semibold text-content hover:text-accent cursor-pointer"
+                          >{s.name}</button>
+                          <Lozenge tone={badge.tone}>{badge.label}</Lozenge>
+                          <Lozenge tone={s.authMode === 'bearer' ? 'info' : 'neutral'}>{s.authMode === 'bearer' ? tr('Bearer 令牌') : PROTOCOL_LABEL[s.kind]}</Lozenge>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-content-secondary">
+                          <span className="truncate">{targetText}</span>
+                          {s.mode !== 'notify' && (
+                            <span data-testid={`webhook-perm-${s.id}`}><Lozenge tone={perm.risky ? 'warning' : 'neutral'}>{perm.text}</Lozenge></span>
+                          )}
+                          {routes > 0 && <Lozenge tone="neutral">+{routes} {tr('多项目与子项目路由')}</Lozenge>}
+                        </div>
+                      </div>
+                      <div className="shrink-0 pt-0.5">
+                        {s.needsSecret ? <StatusDot tone="danger" label={tr('待配置密钥')} />
+                          : !s.enabled ? <StatusDot tone="muted" label={tr('已停用')} />
+                            : s.retiresAt && s.retiresAt > Date.now() ? <StatusDot tone="warning" label={tr('宽限轮换中')} />
+                              : <StatusDot tone="online" label={tr('已启用')} />}
+                      </div>
+                    </div>
+                    {s.instruction && <p className="m-0 line-clamp-2 text-caption text-content-secondary">{s.instruction}</p>}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <code translate="no" title={url} className="min-w-0 max-w-full truncate rounded-lozenge border border-border-subtle bg-subtle px-2 py-0.5 font-code text-caption text-content">{url}</code>
+                      <CopyUrlButton url={url} ariaLabel={tr('复制完整 URL')} />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border-subtle bg-rail/60 px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {s.mode === 'session' ? (
+                        <Switch
+                          checked={pushActive} disabled={toggleBusyId === s.id}
+                          label={trLabel('Push AI result to groups', '推送 AI 结果至群聊')}
+                          ariaLabel={`${s.name} · ${trLabel('Push AI result to groups', '推送 AI 结果至群聊')}`}
+                          onCheckedChange={(checked) => void togglePushFinal(s, checked)}
+                        />
+                      ) : (
+                        <span className="text-caption text-content-tertiary">
+                          {s.mode === 'notify' ? trLabel('Direct IM forward without AI session', '直接转发至群聊，不触发 AI 会话') : badge.label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button size="sm" onClick={() => openInspect(s.id)}><Play className="h-3.5 w-3.5" aria-hidden="true" />{tr('详情与测试')}</Button>
+                      <Button size="sm" variant="ghost" aria-label={tr('编辑')} onClick={() => openEdit(s)}>
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />{tr('编辑')}
+                      </Button>
+                      <Button
+                        size="sm" variant="danger" aria-label={tr('撤销来源')}
+                        onClick={() => ask({
+                          title: tr('撤销来源'), desc: tr('撤销后此签名密钥会失效。确认撤销？'), label: tr('撤销'), danger: true,
+                          run: async () => { await api('/api/im/remove-source', { id: s.id }); if (inspectId === s.id) setInspectId(null); await refresh() },
+                        })}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{tr('撤销')}
+                      </Button>
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        )
       ) : tab === 'deliveries' ? (
         <div className="flex flex-col gap-3">
           <FilterBar
@@ -565,204 +539,13 @@ export function WebhooksPage() {
         />
       )}
 
-      <Sheet
-        open={editorOpen} onOpenChange={setEditorOpen} widthClass="sm:w-[min(580px,94vw)]"
-        title={editingId ? tr('编辑事件来源') : tr('添加事件来源')} error={formCtrl.error}
-        footer={
-          <>
-            <Button disabled={formCtrl.busy} onClick={() => setEditorOpen(false)}>{tr('取消')}</Button>
-            <Button variant="primary" disabled={formCtrl.busy || activeProjects.length === 0} onClick={() => void submitForm()}>
-              {editingId ? tr('保存') : tr('创建并显示密钥')}
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          {activeProjects.length === 0 && <Callout tone="warning"><span>{tr('请先创建至少一个项目。')}</span></Callout>}
-          <Field label={tr('来源名称')}>
-            <input value={form.name} placeholder={tr('例如每日运行检查')} className={INPUT_CLS} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} />
-          </Field>
-          <FieldBlock label={tr('目标项目')}>
-            <Select
-              ariaLabel={tr('目标项目')} value={form.project} disabled={activeProjects.length === 0} options={projectOptions} placeholder={tr('选择项目')}
-              onValueChange={(nextProj) => {
-                const nextTopics = activeTopics.filter((t) => t.project === nextProj)
-                setForm((p) => ({ ...p, project: nextProj, topicId: nextTopics[0]?.id ?? '', binding: '', broadcastGroupIds: [] }))
-              }}
-            />
-          </FieldBlock>
-          {form.project && (() => {
-            const ep = effectivePerm(form.project, form.topicId || undefined, form.mode === 'external' ? 'fixed' : form.topicMode)
-            return (
-              <Callout tone={ep.risky ? 'warning' : 'info'}>
-                <span data-testid="webhook-editor-permission" className="inline-flex items-center gap-1.5 text-caption">
-                  {ep.risky ? <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-                  <span>{ep.text}</span>
-                </span>
-              </Callout>
-            )
-          })()}
-          <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
-            <legend className="mb-1 text-caption font-medium text-content-secondary">{tr('触发模式')}</legend>
-            <RadioCardGroup<SourceMode>
-              ariaLabel={tr('触发模式')} columns={2} value={form.mode} onValueChange={(mode) => setForm((p) => ({ ...p, mode }))}
-              options={[
-                { value: 'session', label: tr('触发 Agent 会话'), description: tr('自动唤醒项目绑定的原生 Agent 按指令处理'), icon: <Sparkles className="h-4 w-4" /> },
-                { value: 'notify', label: tr('企微/微信播报'), description: tr('推送到绑定群或私聊，支持编号回复'), icon: <Bell className="h-4 w-4" /> },
-                { value: 'record', label: tr('仅记录到时间线'), description: tr('写入对话留痕，不唤醒 Agent'), icon: <FileText className="h-4 w-4" /> },
-                { value: 'external', label: tr('写入外部队列'), description: tr('供外部 Worker 轮询处理'), icon: <Inbox className="h-4 w-4" /> },
-              ]}
-            />
-          </fieldset>
-
-          {form.mode !== 'external' ? (
-            <div className="flex flex-col gap-2.5">
-              <FieldBlock label={tr('会话策略')}>
-                <SegmentedControl<TopicMode>
-                  fullWidth ariaLabel={tr('会话策略')} value={form.topicMode}
-                  onValueChange={(topicMode) => setForm((p) => ({
-                    ...p, topicMode, topicId: topicMode === 'fixed' ? (p.topicId || projectTopics[0]?.id || '') : '',
-                  }))}
-                  options={[{ value: 'new', label: tr('每次新建对话') }, { value: 'fixed', label: tr('固定话题') }]}
-                />
-              </FieldBlock>
-              {form.topicMode === 'fixed' && (
-                projectTopics.length > 0 ? (
-                  <FieldBlock label={tr('目标话题')}>
-                    <Select
-                      ariaLabel={tr('目标话题')} value={form.topicId || projectTopics[0]!.id}
-                      options={topicOptions} onValueChange={(topicId) => setForm((p) => ({ ...p, topicId }))}
-                    />
-                  </FieldBlock>
-                ) : <Callout tone="warning"><span>{tr('此项目暂无话题，可先新建对话或改选「每次新建对话」。')}</span></Callout>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <FieldBlock label={tr('目标话题')}>
-                <Select
-                  ariaLabel={tr('目标话题')} value={form.topicId}
-                  options={externalTopicOptions} onValueChange={(topicId) => setForm((p) => ({ ...p, topicId }))}
-                />
-              </FieldBlock>
-              <Field label={tr('外部队列名称（可选）')}>
-                <input value={form.queueName} onChange={(e) => setForm((p) => ({ ...p, queueName: e.target.value }))} className={INPUT_CLS} />
-              </Field>
-            </div>
-          )}
-
-          {(form.mode === 'session' || form.mode === 'external') && (
-            <Field label={<span>{tr('固定处理指令')}{form.mode === 'session' && <span className="ml-1 text-status-danger-fg" aria-hidden="true">*</span>}</span>}>
-              <textarea
-                rows={3} required={form.mode === 'session'} value={form.instruction} className={TEXTAREA_CLS}
-                onChange={(e) => setForm((p) => ({ ...p, instruction: e.target.value }))}
-                placeholder={tr('例如：汇总告警根因、排查日志并给出修复建议')}
-              />
-            </Field>
-          )}
-
-          <div className="flex flex-col gap-2.5">
-            <FieldBlock label={tr('鉴权方式')} hint={tr('HMAC 签名适合自定义或标准 Webhook；Bearer 令牌适合单行 cURL 与监控工具。')}>
-              <SegmentedControl<AuthMode>
-                fullWidth ariaLabel={tr('鉴权方式')} value={form.authMode}
-                onValueChange={(authMode) => setForm((p) => ({
-                  ...p, authMode, ...(!editingId && authMode === 'bearer' ? { protocol: 'tycho-v1', repo: '' } : {}),
-                }))}
-                options={[{ value: 'hmac', label: tr('HMAC 签名') }, { value: 'bearer', label: tr('Bearer 令牌') }]}
-              />
-            </FieldBlock>
-            {form.authMode === 'hmac' && (
-              <div className="flex flex-col gap-2.5">
-                <FieldBlock label={tr('签名协议')}>
-                  <SegmentedControl<SourceKind>
-                    fullWidth disabled={Boolean(editingId)} ariaLabel={tr('签名协议')} value={form.protocol}
-                    onValueChange={(protocol) => setForm((p) => ({ ...p, protocol }))}
-                    options={[{ value: 'tycho-v1', label: 'Tycho v1' }, { value: 'standard-webhooks', label: 'Standard' }, { value: 'github', label: 'GitHub' }]}
-                  />
-                </FieldBlock>
-                {form.protocol === 'github' && (
-                  <Field label={tr('GitHub 仓库')}>
-                    <input
-                      value={form.repo} placeholder={tr('组织名/仓库名')} className={INPUT_CLS}
-                      onChange={(e) => setForm((p) => ({ ...p, repo: e.target.value }))}
-                    />
-                  </Field>
-                )}
-              </div>
-            )}
-          </div>
-
-          {form.mode === 'notify' && projectBindings.length > 0 && (
-            <FieldBlock label={tr('绑定目标')}>
-              <Select ariaLabel={tr('绑定目标')} value={form.binding} options={bindingOptions} onValueChange={(binding) => setForm((p) => ({ ...p, binding }))} />
-            </FieldBlock>
-          )}
-
-          {(form.mode === 'session' || form.mode === 'notify') && projectGroupBindings.length > 0 && (
-            <div className="flex flex-col gap-1.5 rounded-card border border-border-subtle bg-subtle/40 p-3">
-              <span className="text-caption font-medium text-content-secondary">{tr('企微群同步播报')}</span>
-              {projectGroupBindings.map((gb) => (
-                <Checkbox
-                  key={gb.id} checked={form.broadcastGroupIds.includes(gb.id)}
-                  onCheckedChange={(checked) => setForm((p) => ({
-                    ...p, broadcastGroupIds: checked ? [...new Set([...p.broadcastGroupIds, gb.id])] : p.broadcastGroupIds.filter((x) => x !== gb.id),
-                  }))}
-                  label={`${tr('群聊')} · ${gb.chat}`} description={topicFullName(gb.project, gb.topic)}
-                />
-              ))}
-            </div>
-          )}
-
-          <Collapsible title={tr('高级路由与回读')} variant="card">
-            <div className="flex flex-col gap-3.5">
-              <Switch checked={form.enabled} onCheckedChange={(enabled) => setForm((p) => ({ ...p, enabled }))} label={tr('启用此事件来源')} />
-              {(form.mode === 'session' || form.mode === 'external') && form.protocol === 'tycho-v1' && (
-                <Checkbox checked={form.readback} onCheckedChange={(readback) => setForm((p) => ({ ...p, readback }))} label={tr('允许来源回读带本次编号的公开答复')} />
-              )}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-caption font-medium text-content-secondary">{tr('多项目与子项目路由')}</span>
-                  <Button
-                    size="sm"
-                    onClick={() => setForm((p) => ({ ...p, leadRows: [...p.leadRows, { key: '', project: activeProjects[0]?.id ?? '', topic: '' }] }))}
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />{tr('新建')}
-                  </Button>
-                </div>
-                <p className="m-0 text-caption text-content-tertiary">
-                  {trLabel('Matches header x-tycho-lead / x-tycho-route or JSON body lead / route field', '按请求头 x-tycho-lead / x-tycho-route 或 JSON 请求体中的 lead / route 字段匹配')}
-                </p>
-                {form.leadRows.map((row, idx) => {
-                  const rowTopics = activeTopics.filter((t) => t.project === row.project)
-                  return (
-                    <div key={idx} className="grid grid-cols-1 gap-2 rounded-control border border-border-subtle bg-subtle/40 p-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                      <input
-                        value={row.key} aria-label={trLabel('Route key', '路由键')} placeholder="x-tycho-lead / lead" className={INPUT_CLS}
-                        onChange={(e) => updateLeadRow(idx, { key: e.target.value })}
-                      />
-                      <Select
-                        size="sm" ariaLabel={tr('目标项目')} value={row.project} options={projectOptions}
-                        onValueChange={(val) => updateLeadRow(idx, { project: val, topic: '' })}
-                      />
-                      <Select
-                        size="sm" ariaLabel={tr('目标话题')} value={row.topic}
-                        options={[{ value: '', label: tr('每次新建对话') }, ...rowTopics.map((t) => ({ value: t.id, label: t.name }))]}
-                        onValueChange={(val) => updateLeadRow(idx, { topic: val })}
-                      />
-                      <Button
-                        size="icon" variant="ghost" aria-label={tr('删除')}
-                        onClick={() => setForm((p) => ({ ...p, leadRows: p.leadRows.filter((_, i) => i !== idx) }))}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Button>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </Collapsible>
-        </div>
-      </Sheet>
+      <WebhookEditDialog
+        open={editorOpen} onOpenChange={(o) => { setEditorOpen(o); if (!o) setFocusBroadcast(false) }}
+        editingId={editingId} form={form} setForm={setForm} busy={formCtrl.busy} error={formCtrl.error}
+        focusBroadcast={focusBroadcast} projects={state.projects} activeProjects={activeProjects}
+        activeTopics={activeTopics} bindings={bindings} effectivePerm={effectivePerm}
+        topicFullName={topicFullName} topicOnlyName={topicOnlyName} onSubmit={submitForm}
+      />
 
       <Sheet
         open={Boolean(inspectedSource)}
@@ -770,16 +553,18 @@ export function WebhooksPage() {
         widthClass="sm:w-[min(660px,95vw)]" title={inspectedSource?.name ?? ''}
         description={inspectedSource ? (
           <span className="inline-flex flex-wrap items-center gap-1.5">
-            <Lozenge tone={modeMeta(inspectedSource.mode).tone}>{modeMeta(inspectedSource.mode).label}</Lozenge>
+            <Lozenge tone={sourceModeBadge(inspectedSource).tone}>{sourceModeBadge(inspectedSource).label}</Lozenge>
             <Lozenge tone={inspectedSource.authMode === 'bearer' ? 'info' : 'neutral'}>
               {inspectedSource.authMode === 'bearer' ? tr('Bearer 令牌') : `${tr('HMAC 签名')} · ${PROTOCOL_LABEL[inspectedSource.kind]}`}
             </Lozenge>
             <span>
-              {inspectedSource.topicMode === 'new'
-                ? `${projectName(inspectedSource.project)} · ${tr('每次新建对话')}`
-                : topicFullName(inspectedSource.project, inspectedSource.topic)}
+              {inspectedSource.mode === 'notify'
+                ? projectName(inspectedSource.project)
+                : inspectedSource.topicMode === 'new'
+                  ? `${projectName(inspectedSource.project)} · ${trLabel('New isolated chat', '每次新建独立会话')}`
+                  : topicFullName(inspectedSource.project, inspectedSource.topic)}
             </span>
-            {(() => {
+            {inspectedSource.mode !== 'notify' && (() => {
               const p = effectivePerm(inspectedSource.project, inspectedSource.topic, inspectedSource.topicMode)
               return <Lozenge tone={p.risky ? 'warning' : 'neutral'}>{p.text}</Lozenge>
             })()}
@@ -809,9 +594,7 @@ export function WebhooksPage() {
                   <Button size="icon" aria-label={tr('显示或隐藏')} aria-pressed={revealSecret} onClick={() => setRevealSecret((v) => !v)}>
                     {revealSecret ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                   </Button>
-                  <Button onClick={() => void copyText(activeSecretBanner.secret, tr('已复制'))}>
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />{tr('复制密钥')}
-                  </Button>
+                  <Button onClick={() => void copyText(activeSecretBanner.secret, tr('已复制'))}><Copy className="h-3.5 w-3.5" aria-hidden="true" />{tr('复制密钥')}</Button>
                 </div>
                 <p className="m-0 text-caption">{tr('密钥仅显示这一次。请妥善保存，部署于代理后请使用实际公网地址。')}</p>
               </Callout>
@@ -830,7 +613,7 @@ export function WebhooksPage() {
             <CodeSnippet title={tr('回调地址')} code={fullUrlOf(inspectedSource)} maxHeightClass="max-h-24" />
             {inspectedSource.instruction && (
               <div className="rounded-card border border-border-subtle bg-subtle/40 px-3.5 py-2.5 text-caption">
-                <div className="font-medium text-content-secondary">{tr('固定处理指令')}</div>
+                <div className="font-medium text-content-secondary">{trLabel('Trigger Prompt', '触发处理 Prompt')}</div>
                 <p className="mt-1 mb-0 whitespace-pre-wrap text-ui text-content">{inspectedSource.instruction}</p>
               </div>
             )}
@@ -848,11 +631,7 @@ export function WebhooksPage() {
             <SettingsGroup
               icon={<Send className="h-4 w-4" />} title={tr('发送测试事件')}
               action={
-                <Button
-                  size="sm" variant="primary"
-                  disabled={testBusy || inspectedSource.needsSecret || !inspectedSource.enabled}
-                  onClick={() => void runSelfTest(inspectedSource)}
-                >
+                <Button size="sm" variant="primary" disabled={testBusy || inspectedSource.needsSecret || !inspectedSource.enabled} onClick={() => void runSelfTest(inspectedSource)}>
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />{tr('发送测试事件')}
                 </Button>
               }
@@ -874,10 +653,7 @@ export function WebhooksPage() {
                         {testResult.fireId && <IdChip id={testResult.fireId} />}
                       </div>
                       {testResult.projectId && testResult.topicId && (
-                        <Button
-                          size="sm" variant="primary"
-                          onClick={() => { setInspectId(null); navigateProject(testResult.projectId, testResult.topicId!, 'chat') }}
-                        >
+                        <Button size="sm" variant="primary" onClick={() => { setInspectId(null); navigateProject(testResult.projectId, testResult.topicId!, 'chat') }}>
                           {tr('前往对话')}<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                         </Button>
                       )}
@@ -898,9 +674,7 @@ export function WebhooksPage() {
                       <DeliveryBadges httpStatus={d.httpStatus} status={d.status} />
                       <span className="text-content-secondary tabular">{fmtDate(d.at)}</span>
                     </div>
-                    {(d.error || d.preview) && (
-                      <span className={`truncate ${d.error ? 'text-status-danger-fg' : 'text-content'}`}>{d.error || d.preview}</span>
-                    )}
+                    {(d.error || d.preview) && <span className={`truncate ${d.error ? 'text-status-danger-fg' : 'text-content'}`}>{d.error || d.preview}</span>}
                   </div>
                   {d.projectId && d.topicId && (
                     <Button size="sm" variant="ghost" onClick={() => { setInspectId(null); navigateProject(d.projectId!, d.topicId!, 'chat') }}>

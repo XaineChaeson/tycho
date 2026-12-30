@@ -8,5 +8,8 @@ export const queryClient = new QueryClient({
 })
 
 export const clearQueryCache = () => { queryClient.clear() }
-const LIVE_KEYS = new Set(['work', 'inbox', 'schedules', 'transfers', 'project-files', 'accounts', 'quota', 'project-scope', 'project-accounts'])
+const LIVE_KEYS = new Set([
+  'work', 'inbox', 'schedules', 'transfers', 'project-files',
+  'accounts', 'quota', 'project-scope', 'project-accounts', 'im-status', 'im-ext-queue',
+])
 export const invalidateLiveQueries = () => { void queryClient.invalidateQueries({ predicate: (q) => LIVE_KEYS.has(String(q.queryKey[0])) }) }

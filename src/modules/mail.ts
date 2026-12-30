@@ -396,6 +396,7 @@ function tryWakeRecipient(
               id: `mail:${msg.deliveryId}`,
               topic: targetTopic.id,
               text: envelopeText,
+              origin: { kind: 'mail', label: from.name, sourceId: from.id },
             })
             hub.store.putMeta('mail-wake-rate', from.id, [...recentWakes, now], from.id)
             return targetTopic.id
@@ -452,6 +453,7 @@ function tryWakeRecipient(
         id: `mail:${msg.deliveryId}`,
         topic: session.id,
         text: envelopeText,
+        origin: { kind: 'mail', label: from.name, sourceId: from.id },
       })
       hub.store.putMeta('mail-wake-rate', from.id, [...recentWakes, now], from.id)
       return session.id

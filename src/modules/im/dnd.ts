@@ -1,7 +1,7 @@
 import { Fault, ensure, required, uid } from '../../contracts/errors.ts'
 import type { Hub } from '../../host/hub.ts'
 import type { Store } from '../../store/store.ts'
-import { alert, available, destination, getChannelToggles, type Binding, type ImChannel } from './core.ts'
+import { alert, available, destination, getChannelToggles, projectAvailable, type Binding, type ImChannel } from './core.ts'
 import { wx } from './ilink.ts'
 
 export type DndConfig = {
@@ -98,10 +98,10 @@ export function listDigestBuckets(store: Store, projectId?: string): DigestBucke
 }
 
 function resolveAlertBinding(hub: Hub, projectId: string, opts?: SendAlertOptions): Binding {
-  if (opts?.topic) return destination(hub, opts.topic, projectId, opts.binding)
+  if (opts?.topic || opts?.binding) return destination(hub, opts?.topic ?? '', projectId, opts?.binding)
   const bot = hub.store.getImChannel<{ id: string }>('bot')
   const matches = hub.store.listImBindings<Binding>().filter(
-    (b) => b.project === projectId && (!opts?.binding || b.id === opts.binding) && b.bot === (b.channel === 'weixin' ? wx(hub)?.id : bot?.id) && available(hub, b),
+    (b) => b.project === projectId && b.bot === (b.channel === 'weixin' ? wx(hub)?.id : bot?.id) && available(hub, b),
   )
   ensure(matches.length === 1, '请选择一个有效的消息目标', 409)
   return matches[0]!
@@ -115,6 +115,7 @@ export function sendAlert(hub: Hub, projectId: string, text: string, opts: SendA
   const id = opts.id ? required(opts.id, '报警编号', 256) : uid()
   const now = opts.now ?? Date.now(), urgent = opts.urgent === true
   const binding = resolveAlertBinding(hub, project, opts)
+  const alertTopic = opts.topic !== undefined ? opts.topic : binding.project === project ? binding.topic : ''
   const channel: ImChannel = binding.channel ?? 'wecom'
   if (!getChannelToggles(store, channel).notify) return { id, delivered: false, suppressed: true, reason: 'notify_disabled' }
 
@@ -132,12 +133,12 @@ export function sendAlert(hub: Hub, projectId: string, text: string, opts: SendA
         if (items.length > MAX_DIGEST_ITEMS) items.splice(0, items.length - MAX_DIGEST_ITEMS)
       }
       const firstAt = cur?.firstAt ?? now
-      store.putMeta('im-digest', key, { key, project, topic: binding.topic, binding: binding.id, firstAt, flushAt: deferDigest ? firstAt + Math.max(windowMs, 1) : firstAt, items }, project)
+      store.putMeta('im-digest', key, { key, project, topic: alertTopic, binding: binding.id, firstAt, flushAt: deferDigest ? firstAt + Math.max(windowMs, 1) : firstAt, items }, project)
       return items.length
     })
     return { id, delivered: false, deferred: true, reason: deferQuiet ? 'quiet_hours' : 'digest_window', queuedCount }
   }
-  const res = alert(hub, { id, project, topic: binding.topic, binding: binding.id, text: body })
+  const res = alert(hub, { id, project, topic: alertTopic, binding: binding.id, text: body })
   if ('suppressed' in res && res.suppressed) return { id, delivered: false, suppressed: true, reason: res.reason }
   return { id, delivered: true, urgent: urgent || undefined, code: res.code, duplicate: res.duplicate }
 }
@@ -156,7 +157,8 @@ export function flushDigests(hub: Hub, now = Date.now(), projectId?: string, for
     try {
       store.write(() => {
         if (hub.paused) return
-        if (!available(hub, { project: bucket.project, topic: bucket.topic })) { store.removeMeta('im-digest', bucket.key); return }
+        const binding = store.getImBinding<Binding>(bucket.binding)
+        if (!binding || !available(hub, binding) || !projectAvailable(hub, bucket.project)) { store.removeMeta('im-digest', bucket.key); return }
         alert(hub, { id: `digest:${bucket.key}:${bucket.firstAt}:${bucket.items.length}`, project: bucket.project, topic: bucket.topic, binding: bucket.binding, text: summary })
         store.removeMeta('im-digest', bucket.key)
         flushed++
