@@ -219,12 +219,10 @@ test('Part 2: Permanent project delete & topic delete cascade across all tables,
   host.store.putImBinding({ id: 'b1', topic: tParent.id, project: parent.id, bot: 'bot1', chat: 'c1', actor: 'u1', group: false })
   host.store.putImSource({ id: 's1', project: parent.id, topic: tParent.id, binding: 'b1', name: 'Src1', kind: 'tycho-v1', mode: 'notify', file: secFile })
   host.store.putMeta('im-source-meta', 's1', { retiring: { file: retiringSec, retiresAt: Date.now() + 60_000 } }, parent.id)
-  host.store.putImSource({ id: 's-survive', project: survivor.id, topic: tKeep.id, name: 'MultiSrc', kind: 'tycho-v1', mode: 'record', file: join(secretsDir, 'keep') })
+  host.store.putImSource({ id: 's-survive', project: survivor.id, topic: tKeep.id, name: 'MultiSrc', kind: 'tycho-v1', mode: 'session', instruction: 'handle', file: join(secretsDir, 'keep') })
   host.store.putMeta('im-source-meta', 's-survive', {
-    projects: [survivor.id, parent.id],
-    leadRoutes: { rDel: { project: parent.id, topic: tParent.id }, rKeep: { project: survivor.id, topic: tKeep.id } },
+    broadcastGroupIds: ['b1', 'b-keep'],
   }, survivor.id)
-  host.store.putMeta('im-external-queue', 'ext-cross', { id: 'ext-cross', source: 's1', project: survivor.id, state: 'queued' }, survivor.id)
   host.store.putImFire({ id: 'imf1', source: 's1', project: parent.id, topic: tParent.id, event: 'e1', digest: 'd1', at: Date.now() })
   host.store.putImOutbox({ id: 'imo1', state: 'ready', binding: 'b1', at: Date.now(), text: 'hello' })
   host.store.putImNotice({ code: 'ABCD1234', topic: tParent.id, project: parent.id, binding: 'b1', id: 'alert-1', at: Date.now(), text: 'alert' })
@@ -307,14 +305,12 @@ test('Part 2: Permanent project delete & topic delete cascade across all tables,
   assert.equal(host.store.getMeta('wiki-grant', `vault-1:${parent.id}`), undefined)
   assert.equal(host.store.getMeta('wiki-pinned', `${parent.id}:vault-1`), undefined)
   assert.equal(host.store.getMeta('checkpoint', tParent.id), undefined)
-  assert.equal(host.store.getMeta('im-external-queue', 'ext-cross'), undefined)
 
   assert.deepEqual(host.store.needProject(survivor.id).contacts, [])
   assert.equal(host.store.needTopic(tKeep.id).from, undefined)
   assert.deepEqual(host.store.listVaults<{ id: string; projects: string[] }>()[0].projects, [survivor.id])
-  const survivedMeta = host.store.getMeta<{ projects?: string[]; leadRoutes?: Record<string, unknown> }>('im-source-meta', 's-survive')
-  assert.deepEqual(survivedMeta?.projects, [survivor.id])
-  assert.deepEqual(Object.keys(survivedMeta?.leadRoutes ?? {}), ['rKeep'])
+  const survivedMeta = host.store.getMeta<{ broadcastGroupIds?: string[] }>('im-source-meta', 's-survive')
+  assert.deepEqual(survivedMeta?.broadcastGroupIds, ['b-keep'])
   const desk = host.store.getImDesk<{ current?: string; fixed?: boolean; menu?: { items: string[] } }>('owner1')
   assert.equal(desk?.current, undefined)
   assert.equal(desk?.fixed, undefined)
@@ -337,7 +333,6 @@ test('Part 2: Permanent project delete & topic delete cascade across all tables,
   host.store.putFire({ id: 'f-keep', rule: 'r-pin', project: survivor.id, topic: tDel.id, at: Date.now(), status: 'ok' })
   host.store.putImBinding({ id: 'b-top', topic: tDel.id, project: survivor.id, bot: 'bot1', chat: 'c2', actor: 'u2', group: false })
   host.store.putMeta('im-digest', `${survivor.id}:b-top`, { key: `${survivor.id}:b-top`, project: survivor.id, topic: tDel.id, binding: 'b-top', firstAt: 1, flushAt: 2, items: [] }, survivor.id)
-  host.store.putMeta('im-external-queue', 'ext-1', { id: 'ext-1', source: 's-survive', project: survivor.id, topic: tDel.id, state: 'queued' }, survivor.id)
   node.store.putTopicThread(tDel.id, 'th-del')
 
   host.store.putInflight('inf-t', tDel.id, 'n1')
@@ -365,7 +360,6 @@ test('Part 2: Permanent project delete & topic delete cascade across all tables,
   assert.equal(disabledRule.error, '关联话题已删除')
   assert.equal(host.store.getFire<{ topic?: string }>('f-keep')?.topic, undefined)
   assert.equal(host.store.getMeta('im-digest', `${survivor.id}:b-top`), undefined)
-  assert.equal(host.store.getMeta<{ topic?: string }>('im-external-queue', 'ext-1')?.topic, undefined)
   await until(() => node.store.getTopicThread(tDel.id) === undefined)
   assert.equal(host.store.listScopesByProject(survivor.id).filter((s) => s.topicId === tDel.id).length, 0)
 })

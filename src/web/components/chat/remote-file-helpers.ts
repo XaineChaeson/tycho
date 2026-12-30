@@ -35,7 +35,7 @@ export type RemoteFileApiResponse = RemoteDirResponse | RemoteFileResponse
 
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const WIN_DRIVE_RE = /^[A-Za-z]:[/\\]/
-const FILE_LINE_SUFFIX_RE = /^[^/\\:]+\.[A-Za-z0-9]{1,10}:\d+(?:[:-]\d+)?$/
+const FILE_LINE_SUFFIX_RE = /^[^/\\:]+\.[A-Za-z0-9]{1,10}:L?\d+(?:[:-]L?\d+)?$/i
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
 const PREVIEW_PREFIX_RE = /^(\/api\/machines\/preview\/[^/]+\/)/
 const PATH_KEYS = [
@@ -65,8 +65,20 @@ export function formatFileSize(sizeBytes?: number): string {
   return `${(sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+function stripWrappingQuotes(raw: string): string {
+  let s = raw.trim()
+  while (
+    (s.startsWith('<') && s.endsWith('>')) ||
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("'") && s.endsWith("'"))
+  ) {
+    s = s.slice(1, -1).trim()
+  }
+  return s.replace(/^["']+|["']+$/g, '').trim()
+}
+
 export function isLocalFileHref(href: string): boolean {
-  const trimmed = href.trim().replace(/^<(.+)>$/, '$1').trim()
+  const trimmed = stripWrappingQuotes(href)
   if (!trimmed || trimmed.length > 4000 || /[\x00-\x1f]/.test(trimmed)) return false
   if (trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('\\\\')) return false
   if (/^file:/i.test(trimmed)) return !/^file:\/\/(?!\/|localhost(?:\/|$)|[A-Za-z]:)/i.test(trimmed)
@@ -75,7 +87,7 @@ export function isLocalFileHref(href: string): boolean {
 }
 
 export function parseFileHref(raw: string): { path: string; lineStart?: number; lineEnd?: number } | null {
-  const trimmed = raw.trim().replace(/^<(.+)>$/, '$1').trim()
+  const trimmed = stripWrappingQuotes(raw)
   if (!isLocalFileHref(trimmed)) return null
 
   let work = trimmed
@@ -107,7 +119,7 @@ export function parseFileHref(raw: string): { path: string; lineStart?: number; 
   }
 
   if (lineStart === undefined) {
-    const cm = /^(.*):(\d+)(?:-(\d+)|:(\d+))$/.exec(work) ?? /^(.*):(\d+)$/.exec(work)
+    const cm = /^(.*):L?(\d+)(?:-L?(\d+)|:(\d+))$/i.exec(work) ?? /^(.*):L?(\d+)$/i.exec(work)
     if (cm && cm[1]!.length > 1 && !/^[A-Za-z]$/.test(cm[1]!)) {
       const start = Number(cm[2])
       const end = cm[3] ? Number(cm[3]) : undefined
@@ -119,10 +131,12 @@ export function parseFileHref(raw: string): { path: string; lineStart?: number; 
     }
   }
 
-  const cleanPath = work.trim()
-  if (!cleanPath || cleanPath.length > 4000 || /[\x00-\x1f]/.test(cleanPath) || cleanPath.startsWith('\\\\')) {
+  work = stripWrappingQuotes(work)
+  if (!work || work.length > 4000 || /[\x00-\x1f]/.test(work) || work.startsWith('\\\\') || work.startsWith('//')) {
     return null
   }
+  const cleanPath = work.replaceAll('\\', '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '')
+  if (!cleanPath) return null
   return { path: cleanPath, ...(lineStart !== undefined ? { lineStart } : {}), ...(lineEnd !== undefined ? { lineEnd } : {}) }
 }
 
@@ -203,7 +217,11 @@ export function buildPreviewSubresourceUrl(previewUrl: string, rawSrc: string, b
 }
 
 function normalizeDedupKey(rawPath: string): string {
-  const clean = rawPath.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  const clean = stripWrappingQuotes(rawPath)
+    .replaceAll('\\', '/')
+    .replace(/\/{2,}/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+$/, '')
   return /^[A-Za-z]:\//.test(clean) ? clean.toLowerCase() : clean
 }
 
@@ -286,50 +304,6 @@ function extractMarkdownFileLinks(text: string) {
   return out
 }
 
-function splitPathSegments(rawPath: string): string[] {
-  return rawPath
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .replaceAll('\\', '/')
-    .split('/')
-    .filter((seg) => seg.length > 0 && seg !== '.')
-}
-
-function disambiguateTurnFileNames(files: TurnFileRef[]): TurnFileRef[] {
-  if (files.length < 2) return files
-  const segments = files.map((f) => {
-    const segs = splitPathSegments(f.path)
-    return segs.length > 0 ? segs : [f.name]
-  })
-  const depths = files.map(() => 1)
-  const labelOf = (i: number) => segments[i]!.slice(-depths[i]!).join('/')
-  const labels = files.map((_, i) => labelOf(i))
-
-  for (let guard = 0; guard < 64; guard++) {
-    const groups = new Map<string, number[]>()
-    for (let i = 0; i < labels.length; i++) {
-      const key = labels[i]!.toLowerCase()
-      const list = groups.get(key)
-      if (list) list.push(i)
-      else groups.set(key, [i])
-    }
-    let progressed = false
-    for (const idxs of groups.values()) {
-      if (idxs.length < 2) continue
-      for (const i of idxs) {
-        if (depths[i]! < segments[i]!.length) {
-          depths[i] = depths[i]! + 1
-          labels[i] = labelOf(i)
-          progressed = true
-        }
-      }
-    }
-    if (!progressed) break
-  }
-
-  return files.map((f, i) => (depths[i]! > 1 ? { ...f, name: labels[i]! } : f))
-}
-
 export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: string): TurnFileRef[] {
   const primary = new Map<string, TurnFileRef>()
   const reads = new Map<string, TurnFileRef>()
@@ -377,7 +351,7 @@ export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: str
 
   const chosen = primary.size > 0 ? [...primary.values()] : [...reads.values()].slice(0, 6)
   chosen.sort((a, b) => ACTION_RANK[b.action] - ACTION_RANK[a.action])
-  return disambiguateTurnFileNames(chosen.slice(0, 12))
+  return chosen.slice(0, 12)
 }
 
 export function buildNativeTakeoverInfo(

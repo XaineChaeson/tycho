@@ -154,12 +154,12 @@ export const Tabs = ({
   </BaseTabs.Root>
 )
 
-export const Tooltip = ({ content, children }: { content: ReactNode; children: ReactElement }) => (
+export const Tooltip = ({ content, className, children }: { content: ReactNode; className?: string; children: ReactElement }) => (
   <BaseTooltip.Root>
     <BaseTooltip.Trigger render={children} />
     <BaseTooltip.Portal>
       <BaseTooltip.Positioner sideOffset={6} className="z-[var(--z-popover)]">
-        <BaseTooltip.Popup className="max-w-xs rounded-control border border-border bg-panel px-2.5 py-1.5 text-caption text-content shadow-popover origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[ending-style]:ease-exit motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100">
+        <BaseTooltip.Popup className={cn(!className?.includes('max-w-') && 'max-w-xs', 'rounded-control border border-border bg-panel px-2.5 py-1.5 text-caption text-content shadow-popover origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[ending-style]:ease-exit motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:scale-100', className)}>
           {content}
         </BaseTooltip.Popup>
       </BaseTooltip.Positioner>

@@ -725,15 +725,31 @@ test('P23-6: im-turn-broadcast cleans up on un-id\'d fatal topic error (live + r
   assert.equal(store.getMeta(TURN_BROADCAST_NS, 'inbound-topic-del'), undefined)
   assert.ok(store.getMeta(TURN_BROADCAST_NS, 'inbound-topic-keep'))
 
-  // Deleting childGrpTopic cascades childGrp binding and prunes childGrp.id from surviving source's meta.broadcastGroupIds
-  hub.deleteTopic({ id: childGrpTopic.id, cascadeIm: true })
+  // Deleting childGrpTopic preserves group binding with topic_id='' while keeping childGrp.id in broadcastGroupIds;
+  // explicit im/unbind deletes childGrp and prunes childGrp.id from surviving source's meta.broadcastGroupIds
+  hub.deleteTopic({ id: childGrpTopic.id })
+  const preservedGrp = store.getImBinding<{ id: string; topic: string; group: boolean }>(childGrp.id)
+  assert.ok(preservedGrp && preservedGrp.group === true && preservedGrp.topic === '')
+  assert.deepEqual(store.getMeta<{ broadcastGroupIds?: string[] }>('im-source-meta', src.id)?.broadcastGroupIds, [
+    parentGrp.id,
+    childGrp.id,
+  ])
+  assert.equal((await api('im/unbind', { id: childGrp.id })).status, 200)
+  assert.equal(store.getImBinding(childGrp.id), undefined)
   assert.deepEqual(store.getMeta<{ broadcastGroupIds?: string[] }>('im-source-meta', src.id)?.broadcastGroupIds, [
     parentGrp.id,
   ])
 
-  // 3. Project delete cascades im-turn-broadcast via PROJECT_META_NAMESPACES
+  // 3. Project delete cascades im-turn-broadcast AND deletes project's group bindings (pruning broadcastGroupIds)
   const tempProj = hub.project({ name: 'TempCascadeProj', node: 'n1', driver: 'native', cwd: data })
   const tempTopic = hub.topic({ project: tempProj.id, name: '临时话题' })
+  const tempGrp = (
+    await api('im/bind', { project: tempProj.id, topic: '', actor: 'owner', chat: 'wr-temp', group: true })
+  ).body
+  store.putMeta('im-source-meta', src.id, {
+    ...store.getMeta<any>('im-source-meta', src.id),
+    broadcastGroupIds: [parentGrp.id, tempGrp.id],
+  }, child.id)
   registerTurnBroadcast(store, {
     kind: 'schedule', runId: 'timer:proj-del-1', ruleId: 'r-temp',
     projectId: tempProj.id, topicId: tempTopic.id, title: '删项目清理', bindingIds: [parentGrp.id], at: Date.now(),
@@ -741,4 +757,8 @@ test('P23-6: im-turn-broadcast cleans up on un-id\'d fatal topic error (live + r
   assert.ok(store.getMeta(TURN_BROADCAST_NS, 'timer:proj-del-1'))
   hub.deleteProject({ id: tempProj.id, confirmName: tempProj.name, cascadeIm: true })
   assert.equal(store.getMeta(TURN_BROADCAST_NS, 'timer:proj-del-1'), undefined)
+  assert.equal(store.getImBinding(tempGrp.id), undefined)
+  assert.deepEqual(store.getMeta<{ broadcastGroupIds?: string[] }>('im-source-meta', src.id)?.broadcastGroupIds, [
+    parentGrp.id,
+  ])
 })

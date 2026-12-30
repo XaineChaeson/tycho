@@ -10,111 +10,11 @@ import { openACP } from '../src/drivers/acp.ts'
 import { agy } from '../src/drivers/agy.ts'
 import { catalog as codexCatalog } from '../src/drivers/codex-controls.ts'
 import { route as inspectRoute } from '../src/host/routes/inspect.ts'
-import { Host } from '../src/host/server.ts'
-import { import44 } from '../src/migration/legacy.ts'
 import * as mcp from '../src/modules/mcp.ts'
 import { closeOpsStores } from '../src/modules/operations/execute.ts'
 import * as ops from '../src/modules/operations/index.ts'
-import * as skills from '../src/modules/skills/index.ts'
-import * as work from '../src/modules/work.ts'
 import { AgentNode } from '../src/node/node.ts'
-import { Store } from '../src/store/store.ts'
-import { createV73Fixture } from './helpers/v73-fixture.ts'
 import { rig, until } from './rig.ts'
-
-test('D-01, D-02, D-08, D-17: v73 migration sets mcp:true, contacts, canonical node user/platform, defaults for independent schedule & legacySkills catalog', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'tycho-p7-mig-'))
-  const closers: Array<() => Promise<void> | void> = []
-  t.after(async () => {
-    for (const fn of closers.reverse()) await fn()
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 80 })
-  })
-
-  const dirWin = join(root, 'win-repo'), dirLin = join(root, 'lin-repo')
-  mkdirSync(dirWin, { recursive: true }); mkdirSync(dirLin, { recursive: true })
-
-  const fixture = createV73Fixture(join(root, 'backup'), {
-    machines: [
-      { id: 'mac-lin', uid: 'uid-lin', host: 'xaineubuntu', nodeId: 'n-lin', platform: 'linux v24.14.0', pairedUser: { user: 'xainechaeson', identity: 'id-lin', shell: 'sh' } },
-      { id: 'mac-win', uid: 'uid-win', host: 'DP-DM-XUEWANZ', nodeId: 'n-win', platform: 'win32 v26.15.0', pairedUser: { user: 'IVOCAP\\wanzhong.xue', identity: 'id-win', shell: 'powershell' } },
-    ],
-    projects: [
-      {
-        id: 'proj-a', name: '交接回执', machines: ['mac-lin', 'mac-win'],
-        sources: [
-          { id: 'src-lin', kind: 'folder', machine_uid: 'uid-lin', path: dirLin },
-          { id: 'src-win', kind: 'folder', machine_uid: 'uid-win', path: dirWin },
-        ],
-      },
-      { id: 'proj-b', name: '交接核对', machines: ['mac-win'], sources: [{ id: 'src-b', kind: 'folder', machine_uid: 'uid-win', path: dirWin }] },
-    ],
-    leads: [
-      { id: 'lead-a1', projectId: 'proj-a', name: '回执子项', defaultMachineId: 'mac-win', defaultSourceId: 'src-win' },
-    ],
-    segments: [
-      { id: 'seg-a', projectId: 'proj-a', seq: 1, title: '主话题' },
-    ],
-    contexts: [
-      { id: 'ctx-a', segmentId: 'seg-a', projectId: 'proj-a', sessionRef: 'agy-thr-1', state: 'open', hostMachineUid: 'uid-lin', machineId: 'mac-lin', executor: 'gemini', cwd: dirLin, trustedOwnerController: true },
-    ],
-    settings: {
-      'project_contacts.proj-b': ['proj-a'],
-      'project_message:deliv-p7': { from_project: 'proj-a', to_project: 'proj-b', summary: '跨项目协同', at: '2026-12-26T00:00:00Z' },
-      skill_registry: {
-        'health-assistant': { enabled: true, loading: 'on_demand', project_ids: ['proj-a'], machine_ids: ['mac-lin'] },
-      },
-    },
-  })
-
-  const outDir = join(root, 'native')
-  await import44(fixture.dbPath, outDir)
-  const store = new Store(join(outDir, 'host.db'))
-  closers.push(() => store.close())
-
-  // D-01: mcp:true on all migrated projects & subprojects + preserved contacts
-  const projA = store.needProject('proj-a'), projB = store.needProject('proj-b'), leadA1 = store.needProject('lead-a1')
-  assert.equal(projA.mcp, true)
-  assert.equal(projB.mcp, true)
-  assert.equal(leadA1.mcp, true)
-  assert.deepEqual(projA.contacts, ['proj-b'])
-  assert.deepEqual(projB.contacts, ['proj-a'])
-
-  // D-02 (migration): canonical platform & Windows domain-stripped username
-  const mLin = store.needMachine('uid-lin'), mWin = store.needMachine('uid-win')
-  assert.equal(mLin.platform, 'linux')
-  assert.equal(mLin.user, 'xainechaeson')
-  assert.equal(mWin.platform, 'win32')
-  assert.equal(mWin.user, 'wanzhong.xue')
-
-  // D-17: project & subproject defaults populated -> independent schedule works out-of-the-box
-  assert.equal(projA.node, 'uid-lin')
-  assert.equal(projA.driver, 'agy')
-  assert.equal(projA.cwd, dirLin)
-  assert.equal(leadA1.node, 'uid-win')
-  assert.equal(leadA1.cwd, dirWin)
-  assert.ok(leadA1.driver)
-  assert.equal(projB.node, 'uid-win')
-  assert.equal(projB.cwd, dirWin)
-  assert.ok(projB.driver)
-
-  const host = new Host({ data: outDir, secret: 'p7-mig-secret-0123456789012345', nodes: {}, routes: [work.route, skills.route] })
-  closers.push(() => host.close())
-  const rule = work.saveRule(host.hub, { project: 'proj-b', mode: 'independent', title: 'Auto Check', text: 'ping', kind: 'once', runAt: Date.now() + 3600_000, enabled: false })
-  assert.equal(rule.project, 'proj-b')
-  assert.equal(rule.mode, 'independent')
-
-  // D-08: legacy-local skill visible in GET /api/skill-sources (Registry.legacySkills) & catalog(store, node)
-  const reg = skills.route({ method: 'GET', url: new URL('http://localhost/api/skill-sources'), body: {}, store: host.store, hub: host.hub } as any) as skills.Registry
-  const ha = reg.legacySkills.find((s) => s.slug === 'health-assistant')
-  assert.ok(ha)
-  assert.equal(ha.source, 'legacy-local')
-  assert.deepEqual(ha.machines, ['uid-lin'])
-  assert.deepEqual(ha.projects, ['proj-a'])
-  assert.equal(ha.enabled, true)
-
-  const nodeCatalog = skills.catalog(host.store, 'uid-lin')
-  assert.ok(nodeCatalog.some((s) => s.slug === 'health-assistant' && s.source === 'legacy-local'))
-})
 
 test('D-02: paired-node-user normalization accepts legacy platform/Windows domain while rejecting real user/platform mismatch', async (t) => {
   // Pure matcher assertions

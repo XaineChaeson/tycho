@@ -123,7 +123,6 @@ test(
     const delProj = host.hub.project({ name: 'DeleteMe', node: 'node-a', driver: 'codex', cwd: wsA })
     const archTopic = host.hub.topic({ project: mainProj.id, name: 'ArchiveThenDelete', node: 'node-a', driver: 'codex', cwd: wsA })
     host.hub.topic({ project: delProj.id, name: 'TempTopic', node: 'node-a', driver: 'codex', cwd: wsA })
-    host.store.putMeta('im-external-queue', 'ext-q-1', { id: 'ext-q-1', source: 'src-1', project: mainProj.id, topic: archTopic.id, queue: 'ops-alerts', state: 'queued', at: Date.now() }, mainProj.id)
     host.store.putSkillSource({
       id: randomUUID(), name: 'TeamSkills', remote: 'https://example.com/team-skills.git', branch: 'main', subpath: '', commit: 'abcdef123456', updated: Date.now(),
       skills: [{ slug: 'review-code', name: 'review-code', description: 'Code review helper', bytes: 4096, files: 3, revision: 'abcdef123456' }],
@@ -294,8 +293,8 @@ test(
 
     // 5. Webhooks, Skills, Files & Maintenance destinations
     await click('Webhooks')
-    await page.getByRole('tab', { name: '外部队列', exact: true }).click()
-    await page.getByText('ops-alerts').waitFor()
+    await page.getByRole('tab', { name: /投递日志/ }).waitFor()
+    assert.equal(await page.getByRole('tab', { name: '外部队列', exact: true }).count(), 0)
 
     await click('个人技能')
     await click('管理技能')

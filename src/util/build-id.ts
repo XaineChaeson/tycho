@@ -9,7 +9,6 @@ export const RUNTIME_SRC_DIRS = [
   'contracts',
   'drivers',
   'host',
-  'migration',
   'modules',
   'node',
   'store',

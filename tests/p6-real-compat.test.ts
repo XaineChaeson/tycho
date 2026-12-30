@@ -51,14 +51,13 @@ test('P0-3: registry aliases legacy "gemini" to agyAdapter without duplicating l
   assert.deepEqual(signInArgs(legacyDriver), ['acp', '--login'])
 })
 
-test('P1-1: root main.ts forwards --help, version, init, status, doctor, export-delta, and run()', async (t) => {
+test('P1-1: root main.ts forwards --help, version, init, status, doctor, and run()', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tycho-p6-main-cli-'))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }))
 
   const helpRes = await runMain(['--help'])
   assert.match(helpRes.stdout, /Usage: tycho <command>/)
-  assert.match(helpRes.stdout, /export-delta/)
-  assert.match(helpRes.stdout, /rollback-drill/)
+  assert.match(helpRes.stdout, /doctor/)
   assert.equal((await runMain(['version'])).stdout.trim(), TYCHO_VERSION)
 
   const cfgDir = join(root, 'cfg')
@@ -72,18 +71,12 @@ test('P1-1: root main.ts forwards --help, version, init, status, doctor, export-
   const store = new Store(join(nativeDir, 'host.db'))
   const proj = store.putProject({ id: 'p-cli', name: 'CLI Test' })
   const topic = store.putTopic({ id: 't-cli', project: proj.id, name: 'Topic', node: 'local', driver: 'agy', cwd: root, settings: {}, updated: Date.now() })
-  const baseSeq = store.insertEntryEvent(topic.id, { type: 'user', text: 'before', id: 'u0' }, Date.now() - 2000, 'h:0') ?? 0
-  store.putMeta('migration', 'v73', { importedAt: Date.now() - 1000, sourceSchema: 73, baselineEventSeq: baseSeq, wikiHeads: {} })
-  store.insertEntryEvent(topic.id, { type: 'user', text: 'after', id: 'u1' }, Date.now())
+  store.insertEntryEvent(topic.id, { type: 'user', text: 'hello', id: 'u1' }, Date.now())
   store.close()
 
   const docJson = JSON.parse((await runMain(['doctor', nativeDir, '--storage'])).stdout)
   assert.equal(docJson.ok, true)
   assert.ok(docJson.storage.totalBytes > 0)
-
-  const deltaDir = join(root, 'delta-out')
-  assert.equal(JSON.parse((await runMain(['export-delta', nativeDir, deltaDir])).stdout).manifest.counts.events, 1)
-  assert.equal(JSON.parse((await runMain(['export-delta', 'verify', deltaDir])).stdout).ok, true)
 
   const initDir2 = join(root, 'cfg-run')
   await run('init', initDir2)

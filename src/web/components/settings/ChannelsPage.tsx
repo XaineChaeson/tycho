@@ -239,9 +239,12 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
     [activeTopics, state.projects, tr],
   )
 
-  const topicName = (id: string) => {
-    const t = state.topics.find((x) => x.id === id)
-    return `${formatProjectNameById(t?.project, state.projects, tr('已归档项目'))} · ${t?.name ?? tr('已关闭话题')}`
+  const bindingLabel = (b: Binding) => {
+    if (b.group && !b.topic) {
+      return `${formatProjectNameById(b.project, state.projects, tr('已归档项目'))} · ${trLabel('Project group', '项目群聊')}`
+    }
+    const t = state.topics.find((x) => x.id === b.topic)
+    return `${formatProjectNameById(t?.project ?? b.project, state.projects, tr('已归档项目'))} · ${t?.name ?? tr('已关闭话题')}`
   }
 
   const channelStatusLabel = (status: string, channel: 'wecom' | 'weixin', configured: boolean): string => {
@@ -585,10 +588,10 @@ export function ChannelsPage({ tab }: { tab: 'channels' | 'notifications' }) {
                         onClick={() => navigateProject(topicObj.project, topicObj.id, 'chat')}
                         className="inline-flex items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-content hover:text-accent"
                       >
-                        {topicName(b.topic)}
+                        {bindingLabel(b)}
                       </button>
                     ) : (
-                      <span className="font-medium text-content">{topicName(b.topic)}</span>
+                      <span className="font-medium text-content">{bindingLabel(b)}</span>
                     ),
                     <div className="flex flex-col gap-1">
                       <span className="inline-flex flex-wrap items-center gap-1.5">

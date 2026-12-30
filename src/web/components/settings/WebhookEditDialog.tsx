@@ -1,4 +1,4 @@
-import { Bell, FileText, Inbox, Plus, Shield, ShieldCheck, Sparkles, Trash2, Zap } from 'lucide-react'
+import { Bell, Shield, ShieldCheck, Sparkles, Zap } from 'lucide-react'
 import { useEffect, useMemo, useRef, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import type { Project, Topic } from '../../../contracts/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
@@ -10,41 +10,38 @@ import {
 import { Callout, Field, INPUT_CLS, TEXTAREA_CLS } from './shared.tsx'
 
 export type SourceKind = 'tycho-v1' | 'standard-webhooks' | 'github'
-export type SourceMode = 'session' | 'notify' | 'record' | 'external'
+export type SourceMode = 'session' | 'notify'
 export type TopicMode = 'new' | 'fixed'
 export type AuthMode = 'hmac' | 'bearer'
-export type LeadRoute = { project: string; topic?: string; binding?: string }
-export type LeadRow = { key: string; project: string; topic: string }
 
 export type WebhookSource = {
   id: string; name: string; kind: SourceKind; project: string; topic: string; topicMode: TopicMode
   mode: SourceMode; authMode: AuthMode; enabled: boolean; needsSecret: boolean; path: string
   binding?: string; instruction?: string; reply?: boolean; repo?: string; retiresAt?: number
-  projects?: string[]; leadRoutes?: Record<string, LeadRoute>; broadcastGroups?: boolean
-  broadcastGroupIds?: string[]; pushFinal?: boolean; queue?: string; session?: string
+  broadcastGroupIds?: string[]; pushFinal?: boolean
 }
 export type ImBinding = { id: string; chat: string; actor: string; group: boolean; project: string; topic: string }
 export type SourceForm = {
   name: string; project: string; mode: SourceMode; topicMode: TopicMode; topicId: string; authMode: AuthMode
   protocol: SourceKind; repo: string; instruction: string; binding: string; pushFinal: boolean
-  broadcastGroupIds: string[]; queueName: string; readback: boolean; enabled: boolean; leadRows: LeadRow[]
+  broadcastGroupIds: string[]; readback: boolean; enabled: boolean
 }
 
 export const makeInitialForm = (defaultProject: string): SourceForm => ({
   name: '', project: defaultProject, mode: 'session', topicMode: 'new', topicId: '', authMode: 'hmac',
   protocol: 'tycho-v1', repo: '', instruction: '', binding: '', pushFinal: false, broadcastGroupIds: [],
-  queueName: '', readback: false, enabled: true, leadRows: [],
+  readback: false, enabled: true,
 })
 
 export function formFromSource(s: WebhookSource, opts?: { enablePushFinal?: boolean }): SourceForm {
+  const mode: SourceMode = s.mode === 'notify' ? 'notify' : 'session'
   return {
-    name: s.name, project: s.project, mode: s.mode, topicMode: s.topicMode ?? (s.topic ? 'fixed' : 'new'),
+    name: s.name, project: s.project, mode, topicMode: s.topicMode ?? (s.topic ? 'fixed' : 'new'),
     topicId: s.topic || '', authMode: s.authMode ?? 'hmac', protocol: s.kind, repo: s.repo ?? '',
     instruction: s.instruction ?? '', binding: s.binding ?? '',
     pushFinal: opts?.enablePushFinal ? true : Boolean(s.pushFinal),
-    broadcastGroupIds: s.broadcastGroupIds ?? [], queueName: s.queue ?? '', readback: Boolean(s.reply),
+    broadcastGroupIds: s.broadcastGroupIds ?? [], readback: Boolean(s.reply),
     enabled: s.enabled !== false,
-    leadRows: Object.entries(s.leadRoutes ?? {}).map(([key, r]) => ({ key, project: r.project, topic: r.topic ?? '' })),
   }
 }
 
@@ -52,17 +49,13 @@ export function eligibleWebhookGroupBindings(
   projectId: string,
   projects: ReadonlyArray<Project>,
   bindings: ReadonlyArray<ImBinding>,
-  extraProjectIds: ReadonlyArray<string> = [],
 ): ImBinding[] {
   const allowed = new Set<string>()
-  const addWithParent = (pid: string) => {
-    if (!pid) return
-    allowed.add(pid)
-    const proj = projects.find((p) => p.id === pid)
+  if (projectId) {
+    allowed.add(projectId)
+    const proj = projects.find((p) => p.id === projectId)
     if (proj?.parent) allowed.add(proj.parent)
   }
-  addWithParent(projectId)
-  for (const pid of extraProjectIds) addWithParent(pid)
   return bindings.filter((b) => b.group && allowed.has(b.project))
 }
 
@@ -78,7 +71,7 @@ export function validateWebhookForm(
   if (form.mode === 'session' && !form.instruction.trim()) {
     return { error: trLabel('Please enter a Trigger Prompt', '请填写「触发处理 Prompt」') }
   }
-  const eligible = eligibleWebhookGroupBindings(form.project, projects, bindings, form.leadRows.map((r) => r.project))
+  const eligible = eligibleWebhookGroupBindings(form.project, projects, bindings)
   const validSet = new Set(eligible.map((b) => b.id))
   const chosenGroups = form.broadcastGroupIds.filter((gid) => validSet.has(gid))
   if (form.mode === 'session' && form.pushFinal && chosenGroups.length === 0) {
@@ -87,33 +80,25 @@ export function validateWebhookForm(
   if (form.mode === 'notify' && chosenGroups.length === 0 && !form.binding) {
     return { error: trLabel('Select at least one target group or binding', '请至少选择一个转发群聊或绑定目标') }
   }
-  if ((form.mode === 'session' || form.mode === 'record') && form.topicMode === 'fixed' && !form.topicId) {
+  if (form.mode === 'session' && form.topicMode === 'fixed' && !form.topicId) {
     return { error: tr('此项目暂无话题，可先新建对话或改选「每次新建对话」。') }
   }
   if (form.authMode === 'hmac' && form.protocol === 'github' && !form.repo.trim()) {
     return { error: tr('请回答「{0}」', tr('GitHub 仓库')) }
   }
 
-  const leadRoutes: Record<string, LeadRoute> = {}
-  for (const row of form.leadRows) {
-    if (row.key.trim() && row.project) {
-      leadRoutes[row.key.trim()] = { project: row.project, ...(row.topic ? { topic: row.topic } : {}) }
-    }
-  }
   const isNotify = form.mode === 'notify'
-  const isExternal = form.mode === 'external'
   return {
     payload: {
       name: form.name.trim(), project: form.project, mode: form.mode,
-      topicMode: isNotify || isExternal ? 'fixed' : form.topicMode,
-      topic: isNotify ? '' : isExternal ? (form.topicId || '') : (form.topicMode === 'new' ? '' : form.topicId),
+      topicMode: isNotify ? 'fixed' : form.topicMode,
+      topic: isNotify ? '' : (form.topicMode === 'new' ? '' : form.topicId),
       authMode: form.authMode, instruction: form.instruction.trim() || '',
-      reply: (form.mode === 'session' || isExternal) && form.protocol === 'tycho-v1' && form.readback,
+      reply: form.mode === 'session' && form.protocol === 'tycho-v1' && form.readback,
       enabled: form.enabled, pushFinal: form.mode === 'session' ? form.pushFinal : false,
-      broadcastGroupIds: form.mode === 'session' || isNotify ? chosenGroups : [],
-      binding: isNotify ? (form.binding || null) : null, leadRoutes,
+      broadcastGroupIds: chosenGroups,
+      binding: isNotify ? (form.binding || null) : null,
       ...(form.protocol === 'github' ? { repo: form.repo.trim() } : {}),
-      ...(isExternal ? { queue: form.queueName.trim() || '' } : {}),
     },
   }
 }
@@ -155,45 +140,43 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
   const projectTopics = useMemo(() => activeTopics.filter((t) => t.project === form.project), [activeTopics, form.project])
   const projectBindings = useMemo(() => bindings.filter((b) => b.project === form.project), [bindings, form.project])
   const groupBindings = useMemo(
-    () => eligibleWebhookGroupBindings(form.project, projects, bindings, form.leadRows.map((r) => r.project)),
-    [form.project, projects, bindings, form.leadRows],
+    () => eligibleWebhookGroupBindings(form.project, projects, bindings),
+    [form.project, projects, bindings],
   )
   const projectOptions: SelectOption[] = useMemo(
     () => activeProjects.map((p) => ({ value: p.id, label: formatProjectLabel(p, projects) })),
     [activeProjects, projects],
   )
   const topicOptions: SelectOption[] = useMemo(() => projectTopics.map((t) => ({ value: t.id, label: t.name })), [projectTopics])
-  const externalTopicOptions: SelectOption[] = useMemo(() => [{ value: '', label: tr('暂不关联') }, ...topicOptions], [topicOptions, tr])
   const bindingOptions: SelectOption[] = useMemo(() => [
     { value: '', label: tr('暂不关联') },
     ...projectBindings.map((b) => ({
-      value: b.id, label: `${b.group ? tr('群聊') : tr('私聊')} · ${b.chat}`, description: topicOnlyName(b.topic),
+      value: b.id,
+      label: `${b.group ? tr('群聊') : tr('私聊')} · ${b.chat}`,
+      description: b.topic ? topicOnlyName(b.topic) : trLabel('Project group', '项目群聊'),
     })),
-  ], [projectBindings, tr, topicOnlyName])
+  ], [projectBindings, tr, trLabel, topicOnlyName])
 
-  const isLegacyMode = form.mode === 'record' || form.mode === 'external'
   const showDirectBindingSelect = projectBindings.some((b) => !b.group) || Boolean(form.binding)
   const selectMode = (mode: SourceMode) => setForm((p) => ({
     ...p,
     mode,
-    ...((mode === 'session' || mode === 'record') && p.topicMode === 'fixed' && !p.topicId && projectTopics[0]
+    ...(mode === 'session' && p.topicMode === 'fixed' && !p.topicId && projectTopics[0]
       ? { topicId: projectTopics[0].id }
       : {}),
   }))
 
   useEffect(() => {
     if (!open || !projectTopics.length) return
-    if ((form.mode === 'session' || form.mode === 'record') && form.topicMode === 'fixed' && !form.topicId) {
+    if (form.mode === 'session' && form.topicMode === 'fixed' && !form.topicId) {
       setForm((p) => (
-        (p.mode === 'session' || p.mode === 'record') && p.topicMode === 'fixed' && !p.topicId
+        p.mode === 'session' && p.topicMode === 'fixed' && !p.topicId
           ? { ...p, topicId: projectTopics[0]!.id }
           : p
       ))
     }
   }, [open, form.mode, form.topicMode, form.topicId, projectTopics, setForm])
-  const updateLeadRow = (idx: number, patch: Partial<LeadRow>) => setForm((p) => ({
-    ...p, leadRows: p.leadRows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
-  }))
+
   const toggleGroup = (gid: string, checked: boolean) => setForm((p) => ({
     ...p,
     broadcastGroupIds: checked ? [...new Set([...p.broadcastGroupIds, gid])] : p.broadcastGroupIds.filter((x) => x !== gid),
@@ -201,7 +184,9 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
   const groupDescription = (gb: ImBinding) => (
     gb.project !== form.project && gb.project === selectedProject?.parent
       ? `${formatProjectNameById(gb.project, projects)} · ${trLabel('Parent project group', '主项目群')}`
-      : topicFullName(gb.project, gb.topic)
+      : gb.topic
+        ? topicFullName(gb.project, gb.topic)
+        : `${formatProjectNameById(gb.project, projects)} · ${trLabel('Project group', '项目群聊')}`
   )
 
   return (
@@ -242,8 +227,8 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
           />
         </FieldBlock>
 
-        {form.project && form.mode !== 'notify' && (() => {
-          const ep = effectivePerm(form.project, form.topicId || undefined, form.mode === 'external' ? 'fixed' : form.topicMode)
+        {form.project && form.mode === 'session' && (() => {
+          const ep = effectivePerm(form.project, form.topicId || undefined, form.topicMode)
           return (
             <Callout tone={ep.risky ? 'warning' : 'info'}>
               <span data-testid="webhook-editor-permission" className="inline-flex items-center gap-1.5 text-caption">
@@ -272,21 +257,6 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
               },
             ]}
           />
-          {isLegacyMode && (
-            <Callout tone="info">
-              <span className="inline-flex items-center gap-1.5 text-caption">
-                {form.mode === 'record' ? <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <Inbox className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-                <span>
-                  {form.mode === 'record'
-                    ? trLabel('Compatibility mode: record to timeline only', '兼容模式：仅记录到时间线（不唤醒 AI）')
-                    : trLabel('Compatibility mode: external worker queue', '兼容模式：写入外部队列（供外部 Worker 轮询）')}
-                </span>
-              </span>
-              <Button size="sm" onClick={() => selectMode('session')}>
-                {trLabel('Switch to AI mode', '切回 AI 处理')}
-              </Button>
-            </Callout>
-          )}
         </fieldset>
 
         {form.mode === 'session' && (
@@ -302,7 +272,7 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
           </Field>
         )}
 
-        {(form.mode === 'session' || form.mode === 'record') && (
+        {form.mode === 'session' && (
           <div className="flex flex-col gap-2.5">
             <FieldBlock
               label={trLabel('Target conversation', '目标会话')}
@@ -330,26 +300,6 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
               ) : <Callout tone="warning"><span>{tr('此项目暂无话题，可先新建对话或改选「每次新建对话」。')}</span></Callout>
             )}
           </div>
-        )}
-
-        {form.mode === 'external' && (
-          <>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <FieldBlock label={tr('目标话题')}>
-                <Select ariaLabel={tr('目标话题')} value={form.topicId} options={externalTopicOptions} onValueChange={(topicId) => setForm((p) => ({ ...p, topicId }))} />
-              </FieldBlock>
-              <Field label={tr('外部队列名称（可选）')}>
-                <input value={form.queueName} onChange={(e) => setForm((p) => ({ ...p, queueName: e.target.value }))} className={INPUT_CLS} />
-              </Field>
-            </div>
-            <Field label={tr('固定处理指令')}>
-              <textarea
-                rows={2} value={form.instruction} className={TEXTAREA_CLS}
-                onChange={(e) => setForm((p) => ({ ...p, instruction: e.target.value }))}
-                placeholder={tr('例如：汇总告警根因、排查日志并给出修复建议')}
-              />
-            </Field>
-          </>
         )}
 
         {form.mode === 'session' && (
@@ -455,56 +405,12 @@ export function WebhookEditDialog(props: WebhookEditDialogProps) {
           )}
         </div>
 
-        <Collapsible title={tr('高级路由与回读')} defaultOpen={isLegacyMode} variant="card">
+        <Collapsible title={trLabel('Advanced options', '高级选项')} variant="card">
           <div className="flex flex-col gap-3.5">
             <Switch checked={form.enabled} onCheckedChange={(enabled) => setForm((p) => ({ ...p, enabled }))} label={tr('启用此事件来源')} />
-            {(form.mode === 'session' || form.mode === 'external') && form.protocol === 'tycho-v1' && (
+            {form.mode === 'session' && form.protocol === 'tycho-v1' && (
               <Checkbox checked={form.readback} onCheckedChange={(readback) => setForm((p) => ({ ...p, readback }))} label={tr('允许来源回读带本次编号的公开答复')} />
             )}
-
-            <div className="flex flex-col gap-1.5">
-              <span className="text-caption font-medium text-content-secondary">{trLabel('Other trigger modes', '其他兼容模式')}</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" active={form.mode === 'record'} onClick={() => selectMode('record')}>
-                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />{tr('仅记录到时间线')}
-                </Button>
-                <Button size="sm" active={form.mode === 'external'} onClick={() => setForm((p) => ({ ...p, mode: 'external' }))}>
-                  <Inbox className="h-3.5 w-3.5" aria-hidden="true" />{tr('写入外部队列')}
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-caption font-medium text-content-secondary">{tr('多项目与子项目路由')}</span>
-                <Button size="sm" onClick={() => setForm((p) => ({ ...p, leadRows: [...p.leadRows, { key: '', project: activeProjects[0]?.id ?? '', topic: '' }] }))}>
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />{tr('新建')}
-                </Button>
-              </div>
-              <p className="m-0 text-caption text-content-tertiary">
-                {trLabel('Matches header x-tycho-lead / x-tycho-route or JSON body lead / route field', '按请求头 x-tycho-lead / x-tycho-route 或 JSON 请求体中的 lead / route 字段匹配')}
-              </p>
-              {form.leadRows.map((row, idx) => {
-                const rowTopics = activeTopics.filter((t) => t.project === row.project)
-                return (
-                  <div key={idx} className="grid grid-cols-1 gap-2 rounded-control border border-border-subtle bg-subtle/40 p-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                    <input
-                      value={row.key} aria-label={trLabel('Route key', '路由键')} placeholder="x-tycho-lead / lead"
-                      className={INPUT_CLS} onChange={(e) => updateLeadRow(idx, { key: e.target.value })}
-                    />
-                    <Select size="sm" ariaLabel={tr('目标项目')} value={row.project} options={projectOptions} onValueChange={(val) => updateLeadRow(idx, { project: val, topic: '' })} />
-                    <Select
-                      size="sm" ariaLabel={tr('目标话题')} value={row.topic}
-                      options={[{ value: '', label: tr('每次新建对话') }, ...rowTopics.map((t) => ({ value: t.id, label: t.name }))]}
-                      onValueChange={(val) => updateLeadRow(idx, { topic: val })}
-                    />
-                    <Button size="icon" variant="ghost" aria-label={tr('删除')} onClick={() => setForm((p) => ({ ...p, leadRows: p.leadRows.filter((_, i) => i !== idx) }))}>
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                )
-              })}
-            </div>
           </div>
         </Collapsible>
       </div>

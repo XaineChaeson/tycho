@@ -74,14 +74,21 @@ export function wt(
   return values.length ? raw.replace(/\{(\d+)\}/g, (p, i) => String(values[Number(i)] ?? p)) : raw
 }
 
+function decodePathSafe(raw: string): string {
+  try { return decodeURIComponent(raw) } catch { return raw }
+}
+
 export function normalizePath(basePath: string, rel: string): string {
   const clean = rel.split(/[?#]/)[0]!.trim().replaceAll('\\', '/')
   if (!clean) return ''
-  const parts = clean.startsWith('/') ? [] : basePath.split('/').slice(0, -1)
-  for (const seg of clean.split('/')) {
+  const decoded = decodePathSafe(clean).replaceAll('\\', '/')
+  const parts = decoded.startsWith('/') ? [] : basePath.split('/').slice(0, -1)
+  for (const seg of decoded.split('/')) {
     if (!seg || seg === '.') continue
-    if (seg === '..') parts.pop()
-    else parts.push(seg)
+    if (seg === '..') {
+      if (parts.length === 0) return ''
+      parts.pop()
+    } else parts.push(seg)
   }
   return parts.join('/')
 }
@@ -89,27 +96,36 @@ export function normalizePath(basePath: string, rel: string): string {
 export function resolveWikiTarget(
   pages: ReadonlyArray<PageSummary>, cur: string, raw: string, kind: 'link' | 'wikilink',
 ): string | null {
-  const target = (kind === 'wikilink' ? raw.split('|')[0]! : raw).split('#')[0]!.split('?')[0]!.trim()
-  if (!target) return null
+  const stripped = (kind === 'wikilink' ? raw.split('|')[0]! : raw).split('#')[0]!.split('?')[0]!.trim()
+  if (!stripped) return null
+  const target = decodePathSafe(stripped).replaceAll('\\', '/')
   const lo = target.toLowerCase()
-  const md = lo.endsWith('.md') ? target : `${target}.md`
+  const isMd = lo.endsWith('.md')
+  const md = isMd ? target : `${target}.md`
   const mdLo = md.toLowerCase()
   if (kind === 'link') {
-    const norm = normalizePath(cur, target), nl = norm.toLowerCase()
-    const nmd = nl.endsWith('.md') ? nl : `${nl}.md`
-    const hit = pages.find((p) => p.path.toLowerCase() === nl || p.path.toLowerCase() === nmd)
-    if (hit) return hit.path
-    if (norm.endsWith('.md')) return norm
+    const norm = normalizePath(cur, stripped), nl = norm.toLowerCase()
+    if (nl) {
+      const nmd = nl.endsWith('.md') ? nl : `${nl}.md`
+      const hit = pages.find((p) => p.path.toLowerCase() === nl || p.path.toLowerCase() === nmd)
+      if (hit) return hit.path
+    }
   }
-  return (
-    pages.find((p) => p.path.toLowerCase() === lo || p.path.toLowerCase() === mdLo || p.page_id.toLowerCase() === lo)?.path ??
-    pages.find((p) => p.path.toLowerCase() === normalizePath(cur, md).toLowerCase())?.path ??
-    pages.find((p) => {
+  const direct = pages.find((p) => p.path.toLowerCase() === lo || p.path.toLowerCase() === mdLo || p.page_id.toLowerCase() === lo)
+  if (direct) return direct.path
+  const relNorm = normalizePath(cur, md).toLowerCase()
+  if (relNorm) {
+    const relHit = pages.find((p) => p.path.toLowerCase() === relNorm)
+    if (relHit) return relHit.path
+  }
+  if (!target.includes('/') && !isMd) {
+    const baseHit = pages.find((p) => {
       const base = p.path.split('/').pop()?.toLowerCase() ?? ''
       return base === lo || base === mdLo || p.title.toLowerCase() === lo
-    })?.path ??
-    null
-  )
+    })
+    if (baseHit) return baseHit.path
+  }
+  return null
 }
 
 export function stripFrontmatter(raw: string): string {

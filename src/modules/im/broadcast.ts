@@ -5,7 +5,7 @@ import type { Store } from '../../store/store.ts'
 import { available, type Binding, type BotConfig, type GroupPolicy } from './core.ts'
 import { sendAlert } from './dnd.ts'
 import { wx } from './ilink.ts'
-import { allowedGroupBindingProjects, allowedProjects, getSourceMeta, type Source } from './source-config.ts'
+import { allowedGroupBindingProjects, getSourceMeta, type Source } from './source-config.ts'
 
 export const TURN_BROADCAST_NS = 'im-turn-broadcast'
 const BROADCAST_CURSOR_NS = 'im-broadcast'
@@ -178,7 +178,7 @@ function resolveLiveBindings(hub: Hub, rec: TurnBroadcastRecord): Binding[] {
     const meta = getSourceMeta(store, source.id)
     if (meta?.enabled === false || meta?.pushFinal !== true || !meta.broadcastGroupIds?.length) return []
     liveGroupIds = meta.broadcastGroupIds
-    allowedScope = allowedGroupBindingProjects(store, [rec.projectId, ...allowedProjects(source, meta)])
+    allowedScope = allowedGroupBindingProjects(store, [rec.projectId, source.project])
   } else {
     const rule = rec.ruleId ? store.getRule<{ id: string; project: string }>(rec.ruleId) : undefined
     if (!rule) return []
@@ -258,7 +258,7 @@ function processBroadcastEntry(hub: Hub, entry: Entry): void {
     const canUseSourceProject =
       b.project === rec.projectId || (b.group && Boolean(targetParent && b.project === targetParent))
     const alertProject = canUseSourceProject ? rec.projectId : b.project
-    const alertTopic = canUseSourceProject ? rec.topicId : b.topic
+    const alertTopic = (canUseSourceProject ? rec.topicId : b.topic) ?? ''
     try {
       sendAlert(hub, alertProject, formatted, {
         id: `bcast:${rec.runId}:${b.id}`,

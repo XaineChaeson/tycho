@@ -1,737 +1,88 @@
-import { CronExpressionParser } from 'cron-parser'
-import type { Entry, Project, ScheduleProjection, Topic } from '../contracts/api.ts'
+import type { Entry } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import { canonicalDigest, type Change, type Hub } from '../host/hub.ts'
+import type { Change, Hub } from '../host/hub.ts'
 import type { Route } from '../host/server.ts'
 import type { Store } from '../store/store.ts'
-import { registerTurnBroadcast, validateScheduleBroadcastGroups } from './im/broadcast.ts'
+import { registerTurnBroadcast } from './im/broadcast.ts'
 import { mailRoute } from './mail.ts'
+import {
+  attachHandoff,
+  changeWork,
+  claimWork,
+  dismissHandoff,
+  effective,
+  forceRecover,
+  getWork,
+  handoffToTycho,
+  listIncomingHandoffs,
+  listWork,
+  releaseWork,
+  saveProgress,
+  type IncomingHandoff,
+  type Note,
+  type Work,
+  type WorkChange,
+} from './work-items.ts'
+import {
+  MAX_PROJECTIONS_PER_RULE,
+  MAX_PROJECTIONS_TOTAL,
+  MAX_PROJECTION_WINDOW_MS,
+  computeNextAfter,
+  getRule,
+  hydrateRule,
+  inferRuleKind,
+  listRules,
+  nextRuns,
+  projectUpcoming,
+  resolveTarget,
+  saveRule,
+  saveRuleRecord,
+  scheduledSettings,
+  type Fire,
+  type Rule,
+  type RuleKind,
+  type RuleSource,
+} from './work-schedules.ts'
 
 export * from './mail.ts'
-
-export type Note = {
-  id: string
-  kind: 'request' | 'revision' | 'withdraw' | 'progress' | 'report' | 'handoff'
-  text: string
-  at: number
-  ref?: string
-  by: string
+export {
+  MAX_PROJECTIONS_PER_RULE,
+  MAX_PROJECTIONS_TOTAL,
+  MAX_PROJECTION_WINDOW_MS,
+  attachHandoff,
+  changeWork,
+  claimWork,
+  dismissHandoff,
+  effective,
+  forceRecover,
+  getRule,
+  getWork,
+  handoffToTycho,
+  listIncomingHandoffs,
+  listRules,
+  listWork,
+  nextRuns,
+  projectUpcoming,
+  releaseWork,
+  saveProgress,
+  saveRule,
+  type Fire,
+  type IncomingHandoff,
+  type Note,
+  type Rule,
+  type RuleKind,
+  type RuleSource,
+  type Work,
+  type WorkChange,
 }
 
-export type Work = {
-  id: string
-  name: string
-  project: string
-  topic?: string
-  notes: Note[]
-  state: 'open' | 'active' | 'paused' | 'done' | 'cancelled'
-  version: number
-  at: number
-  holder?: string
-  claimId?: string
-  clientInstance?: string
-  scope?: string
-  acceptance?: string
-  verdict?: string
-}
-
-export type RuleKind = 'cron' | 'interval' | 'once'
-export type RuleSource = 'owner' | 'ai'
-
-export type Rule = {
-  id: string
-  project: string
-  title: string
-  text: string
-  mode: 'independent' | 'conversation' | 'work'
-  work?: string
-  topic?: string
-  binding: string
-  kind?: RuleKind
-  next: number | null
-  nextRunAt?: number | null
-  cron?: string
-  everyMs?: number
-  runAt?: number
-  expiresAt?: number
-  tz: string
-  zone?: string
-  missed: 'skip' | 'once'
-  broadcastGroups?: string[]
-  pushResult?: boolean
-  readOnly?: boolean
-  enabled: boolean
-  error?: string
-  lastError?: string
-  errorCount?: number
-  source?: RuleSource
-}
-
-export type Fire = { id: string; rule: string; project: string; at: number; topic?: string; status: string; result?: string }
-
-export type WorkChange = {
-  id?: string
-  name?: string
-  topic?: string | null
-  version?: number
-  action: string
-  text?: string
-  ref?: string
-  holder?: string
-  claimId?: string
-  clientInstance?: string
-  scope?: string
-  acceptance?: string
-  verdict?: string
-  requestId?: string
-}
-
-export type IncomingHandoff = {
-  id: string
-  project: string
-  topic?: string
-  title: string
-  summary: string
-  scope?: string
-  acceptance?: string
-  from: string
-  state: 'pending' | 'attached' | 'dismissed'
-  workId?: string
-  dismissReason?: string
-  createdAt: number
-  updatedAt: number
-}
-
-type WorkMeta = Pick<Work, 'claimId' | 'clientInstance' | 'scope' | 'acceptance' | 'verdict'>
-type RuleMeta = Pick<
-  Rule,
-  'kind' | 'everyMs' | 'runAt' | 'expiresAt' | 'broadcastGroups' | 'pushResult' | 'readOnly' | 'lastError' | 'errorCount' | 'source'
->
-type WorkReqReceipt = { workId: string; digest: string }
-
-const MIN_INTERVAL_MS = 1_000
-const MAX_INTERVAL_MS = 366 * 24 * 60 * 60 * 1_000
-export const MAX_PROJECTION_WINDOW_MS = 14 * 24 * 60 * 60 * 1_000
-export const MAX_PROJECTIONS_PER_RULE = 48
-export const MAX_PROJECTIONS_TOTAL = 480
 const TRANSIENT_CODES = new Set(['MAINTENANCE_PAUSED', 'NODE_OFFLINE', 'NODE_TIMEOUT', 'SQLITE_BUSY', 'DATABASE_BUSY'])
 
-const resolveStore = (hubOrStore: Hub | Store): Store => ('store' in hubOrStore ? hubOrStore.store : hubOrStore)
-
-function assertProjectActive(store: Store, projectId: string): Project {
-  const project = store.needProject(projectId)
-  const parent = project.parent ? store.getProject(project.parent) : undefined
-  ensure(!project.archived && (!project.parent || (parent && !parent.archived)), '项目已归档', 409, 'PROJECT_ARCHIVED')
-  return project
-}
-
-function compact<T extends Record<string, unknown>>(obj: T): T {
-  for (const k of Object.keys(obj)) if (obj[k] === undefined) delete obj[k]
-  return obj
-}
-
-function optionalText(value: unknown, name: string, limit = 10_000): string | undefined {
-  return value === undefined || value === null || value === '' ? undefined : required(value, name, limit)
-}
-
-function hydrateWork(store: Store, raw: Work): Work {
-  const meta = store.getMeta<WorkMeta>('work-meta', raw.id)
-  return meta ? compact({ ...raw, ...meta }) : raw
-}
-
-function saveWorkMeta(store: Store, w: Work): void {
-  const meta: WorkMeta = compact({
-    claimId: w.claimId, clientInstance: w.clientInstance, scope: w.scope, acceptance: w.acceptance, verdict: w.verdict,
-  })
-  if (Object.keys(meta).length) store.putMeta('work-meta', w.id, meta, w.project)
-  else store.removeMeta('work-meta', w.id)
-}
-
-export function getWork(hubOrStore: Hub | Store, id: string): Work | undefined {
-  const store = resolveStore(hubOrStore)
-  const row = store.getWork<Work>(id)
-  return row ? hydrateWork(store, row) : undefined
-}
-
-export function listWork(hubOrStore: Hub | Store, projectId?: string): Work[] {
-  const store = resolveStore(hubOrStore)
-  return store.listWork<Work>(projectId).map((row) => hydrateWork(store, row))
-}
-
-function applyWorkFields(work: Work, body: WorkChange): void {
-  const scope = optionalText(body.scope, '工作范围')
-  const acceptance = optionalText(body.acceptance, '验收标准')
-  const verdict = optionalText(body.verdict, '验收结论', 2_000)
-  if (scope !== undefined) work.scope = scope
-  if (acceptance !== undefined) work.acceptance = acceptance
-  if (verdict !== undefined) work.verdict = verdict
-}
-
-function verifyWorkFence(work: Work, body: WorkChange, by: string, action: string): void {
-  if (action === 'forceRecover') return
-  const claimId = optionalText(body.claimId, '接手编号', 160)
-  const instance = optionalText(body.clientInstance, '客户端实例', 160)
-
-  if (by === 'owner') {
-    if (claimId !== undefined) {
-      ensure(work.holder && work.claimId === claimId, '接手租约已变化，请刷新后再试', 409, 'CLAIM_FENCE_MISMATCH')
-    }
-    return
-  }
-  if (action === 'claim') {
-    if (work.holder) {
-      ensure(work.holder === by, '工作已由其他客户端接手', 409, 'CLAIM_FENCE_MISMATCH')
-      if (work.clientInstance) ensure(instance === work.clientInstance, '工作已由其他客户端实例接手', 409, 'CLAIM_FENCE_MISMATCH')
-      if (claimId && work.claimId) ensure(claimId === work.claimId, '接手租约已变化，请重新接手', 409, 'CLAIM_FENCE_MISMATCH')
-    }
-    return
-  }
-  if (work.holder) {
-    ensure(work.holder === by, '工作已由其他客户端接手', 409, 'CLAIM_FENCE_MISMATCH')
-    if (work.clientInstance) ensure(instance === work.clientInstance, '客户端实例不匹配，禁止覆盖活跃接手', 409, 'CLAIM_FENCE_MISMATCH')
-    if (claimId !== undefined) ensure(work.claimId === claimId, '接手租约已失效，请重新接手', 409, 'CLAIM_FENCE_MISMATCH')
-    else if (action === 'saveProgress' && work.claimId) throw new Fault('保存进度需要匹配的接手编号', 409, 'CLAIM_FENCE_MISMATCH')
-  } else if (claimId !== undefined || action === 'saveProgress') {
-    throw new Fault('工作未被接手或租约已释放', 409, 'CLAIM_FENCE_MISMATCH')
-  }
-}
-
-export function changeWork(hub: Hub, projectId: string, body: WorkChange, by: string): Work {
-  const { store } = hub
-  return store.write(() => {
-    assertProjectActive(store, projectId)
-    const action = required(body.action, '工作操作')
-    const requestId = optionalText(body.requestId, '请求编号', 160)
-    const reqKey = requestId ? `${projectId}:${requestId}` : undefined
-    const reqDigest = requestId
-      ? canonicalDigest([
-          action, body.id ?? '', body.name ?? '', body.topic ?? '', body.text ?? '', body.ref ?? '',
-          body.claimId ?? '', body.clientInstance ?? '', body.scope ?? '', body.acceptance ?? '', body.verdict ?? '',
-        ])
-      : undefined
-
-    if (reqKey && reqDigest) {
-      const prior = store.getMeta<WorkReqReceipt>('work-req', reqKey)
-      if (prior) {
-        ensure(prior.digest === reqDigest, '同一请求编号的内容不一致', 409, 'IDEMPOTENCY_CONFLICT')
-        const existing = getWork(store, prior.workId)
-        ensure(existing, '原工作记录不存在', 404, 'NOT_FOUND')
-        return existing
-      }
-    }
-
-    const now = Date.now()
-    const work: Work = body.id
-      ? hydrateWork(store, store.needWork<Work>(body.id))
-      : { id: uid(), name: required(body.name, '工作名称', 200), project: projectId, version: 0, notes: [], state: 'open', at: now }
-    ensure(work.project === projectId, '工作不属于此项目', 403)
-    ensure(body.version === undefined || body.version === work.version, '记录有更新，请刷新后再试', 409)
-    ensure(Boolean(body.id) !== (action === 'create'), '工作编号错误')
-    verifyWorkFence(work, body, by, action)
-
-    const addNote = (kind: Note['kind'], text: string, ref?: string) => {
-      work.notes.push({ id: uid(), kind, text, ref, by, at: now })
-    }
-    const bindTopic = (topicId: string) => {
-      const topic = store.needTopic(topicId)
-      ensure(topic.project === projectId && !topic.archived, '话题不属于此项目')
-      work.topic = topicId
-    }
-
-    switch (action) {
-      case 'create':
-        if (body.topic) bindTopic(required(body.topic, '话题'))
-        applyWorkFields(work, body)
-        addNote('request', required(body.text || body.name, '原始要求', 50_000))
-        break
-      case 'bind':
-        if (body.topic === null || body.topic === '') {
-          work.topic = undefined
-        } else {
-          bindTopic(required(body.topic, '话题'))
-        }
-        break
-      case 'unbind':
-        work.topic = undefined
-        break
-      case 'claim':
-        ensure(work.state === 'open' || work.holder === by, '当前无法接手', 409)
-        work.holder = by
-        work.state = 'active'
-        work.claimId = optionalText(body.claimId, '接手编号', 160) ?? work.claimId ?? uid()
-        work.clientInstance = optionalText(body.clientInstance, '客户端实例', 160) ?? work.clientInstance
-        applyWorkFields(work, body)
-        addNote('handoff', body.text || '已接手')
-        break
-      case 'release':
-        ensure(work.holder, '工作未被接手', 409)
-        applyWorkFields(work, body)
-        work.holder = work.claimId = work.clientInstance = undefined
-        work.state = 'open'
-        addNote('handoff', body.text || '已交还')
-        break
-      case 'forceRecover':
-        ensure(by === 'owner', '强制回收仅限控制台本人操作', 403, 'OWNER_ONLY')
-        work.holder = work.claimId = work.clientInstance = undefined
-        if (work.state === 'active') work.state = 'open'
-        addNote('handoff', body.text || '已强制回收接手权')
-        break
-      case 'pause':
-      case 'resume':
-      case 'complete':
-      case 'cancel': {
-        const nextState = ({ pause: 'paused', resume: 'open', complete: 'done', cancel: 'cancelled' } as const)[action]
-        const label = ({ pause: '已暂停', resume: '已恢复', complete: '已完成', cancel: '已取消' } as const)[action]
-        applyWorkFields(work, body)
-        work.state = nextState
-        work.holder = work.claimId = work.clientInstance = undefined
-        addNote('handoff', body.text || label)
-        break
-      }
-      case 'rename':
-        work.name = required(body.name, '工作名称', 200)
-        break
-      case 'revision':
-      case 'withdraw':
-        ensure(
-          work.notes.some((n) => n.id === body.ref && ['request', 'revision'].includes(n.kind)) &&
-            !work.notes.some((n) => n.ref === body.ref),
-          '只能更正或撤回仍然有效的要求',
-          409,
-        )
-        addNote(action, action === 'revision' ? required(body.text, '要求', 50_000) : '已撤回', body.ref)
-        break
-      case 'saveProgress':
-      case 'request':
-      case 'report':
-      case 'progress':
-        applyWorkFields(work, body)
-        addNote(action === 'saveProgress' ? 'progress' : action, required(body.text, '记录', 50_000))
-        break
-      default:
-        throw new Fault('未知的工作操作')
-    }
-
-    work.at = now
-    work.version++
-    store.putWork(work)
-    saveWorkMeta(store, work)
-    if (reqKey && reqDigest) store.putMeta<WorkReqReceipt>('work-req', reqKey, { workId: work.id, digest: reqDigest }, projectId)
-    hub.changed()
-    return work
-  })
-}
-
-export const claimWork = (hub: Hub, projectId: string, input: Omit<WorkChange, 'action'> & { id: string }, by: string): Work =>
-  changeWork(hub, projectId, { ...input, action: 'claim' }, by)
-export const saveProgress = (hub: Hub, projectId: string, input: Omit<WorkChange, 'action'> & { id: string; text: string }, by: string): Work =>
-  changeWork(hub, projectId, { ...input, action: 'saveProgress' }, by)
-export const releaseWork = (hub: Hub, projectId: string, input: Omit<WorkChange, 'action'> & { id: string }, by: string): Work =>
-  changeWork(hub, projectId, { ...input, action: 'release' }, by)
-export const forceRecover = (hub: Hub, projectId: string, input: Omit<WorkChange, 'action'> & { id: string }, by = 'owner'): Work =>
-  changeWork(hub, projectId, { ...input, action: 'forceRecover' }, by)
-
-export function effective(work: Work): Note[] {
-  const replaced = new Set(work.notes.map((n) => n.ref))
-  return work.notes.filter((n) => ['request', 'revision'].includes(n.kind) && !replaced.has(n.id))
-}
-
-// --- Incoming handoff_to_tycho inbox queue ---
-
-export function handoffToTycho(
-  hub: Hub,
-  projectId: string,
-  input: { title?: string; summary?: string; text?: string; topic?: string; scope?: string; acceptance?: string; from?: string },
-  by = 'external',
-): IncomingHandoff {
-  const { store } = hub
-  return store.write(() => {
-    assertProjectActive(store, projectId)
-    if (input.topic) {
-      const topic = store.needTopic(input.topic)
-      ensure(topic.project === projectId && !topic.archived, '话题不属于此项目', 403)
-    }
-    const summary = required(input.summary ?? input.text, '交接摘要', 50_000)
-    const title = required(input.title?.trim() || summary.trim().split('\n')[0]!.slice(0, 80), '交接标题', 200)
-    const now = Date.now()
-    const item: IncomingHandoff = compact({
-      id: uid(),
-      project: projectId,
-      topic: input.topic || undefined,
-      title,
-      summary,
-      scope: optionalText(input.scope, '工作范围'),
-      acceptance: optionalText(input.acceptance, '验收标准'),
-      from: optionalText(input.from, '交接来源', 200) ?? by,
-      state: 'pending',
-      createdAt: now,
-      updatedAt: now,
-    })
-    store.putMeta('handoff-inbox', item.id, item, projectId)
-    hub.changed()
-    return item
-  })
-}
-
-export function listIncomingHandoffs(hubOrStore: Hub | Store, projectId?: string, opts: { includeResolved?: boolean } = {}): IncomingHandoff[] {
-  const store = resolveStore(hubOrStore)
-  const rows = (
-    projectId === undefined
-      ? store.stmt('SELECT value_json FROM meta_kv WHERE namespace = ? ORDER BY rowid DESC').all('handoff-inbox')
-      : store.stmt('SELECT value_json FROM meta_kv WHERE namespace = ? AND scope = ? ORDER BY rowid DESC').all('handoff-inbox', projectId)
-  ) as Array<{ value_json: string }>
-  const items = rows.map((row) => JSON.parse(row.value_json) as IncomingHandoff)
-  return opts.includeResolved ? items : items.filter((item) => item.state === 'pending')
-}
-
-export function attachHandoff(
-  hub: Hub,
-  handoffId: string,
-  target: { workId?: string; name?: string; topic?: string } = {},
-  by = 'owner',
-): { handoff: IncomingHandoff; work: Work } {
-  const { store } = hub
-  return store.write(() => {
-    const item = store.getMeta<IncomingHandoff>('handoff-inbox', required(handoffId, '交接编号'))
-    ensure(item, '交接记录不存在', 404, 'NOT_FOUND')
-    ensure(item.state === 'pending', '该交接记录已处理', 409, 'HANDOFF_ALREADY_RESOLVED')
-
-    const work = target.workId
-      ? changeWork(hub, item.project, { action: 'request', id: target.workId, text: `[交接 · ${item.title}] ${item.summary}`, scope: item.scope, acceptance: item.acceptance }, by)
-      : changeWork(hub, item.project, { action: 'create', name: target.name?.trim() || item.title, text: item.summary, topic: target.topic ?? item.topic, scope: item.scope, acceptance: item.acceptance }, by)
-
-    const updated: IncomingHandoff = { ...item, state: 'attached', workId: work.id, updatedAt: Date.now() }
-    store.putMeta('handoff-inbox', updated.id, updated, updated.project)
-    hub.changed()
-    return { handoff: updated, work }
-  })
-}
-
-export function dismissHandoff(hub: Hub, handoffId: string, reason?: string): IncomingHandoff {
-  const { store } = hub
-  return store.write(() => {
-    const item = store.getMeta<IncomingHandoff>('handoff-inbox', required(handoffId, '交接编号'))
-    ensure(item, '交接记录不存在', 404, 'NOT_FOUND')
-    ensure(item.state === 'pending', '该交接记录已处理', 409, 'HANDOFF_ALREADY_RESOLVED')
-    const updated: IncomingHandoff = compact({
-      ...item, state: 'dismissed', dismissReason: optionalText(reason, '忽略原因', 1_000), updatedAt: Date.now(),
-    })
-    store.putMeta('handoff-inbox', updated.id, updated, updated.project)
-    hub.changed()
-    return updated
-  })
-}
-
-// --- Schedules: cron / interval / once + nextRuns + transient fault tolerance ---
-
-function inferRuleKind(rule: Partial<Rule>): RuleKind {
-  if (rule.kind === 'cron' || rule.kind === 'interval' || rule.kind === 'once') return rule.kind
-  if (rule.cron?.trim()) return 'cron'
-  return rule.everyMs !== undefined ? 'interval' : 'once'
-}
-
-function hydrateRule(store: Store, raw: Rule): Rule {
-  const meta = store.getMeta<RuleMeta>('rule-meta', raw.id)
-  const kind = inferRuleKind({ ...raw, ...meta })
-  return compact({
-    ...raw,
-    kind,
-    nextRunAt: raw.next,
-    everyMs: meta?.everyMs,
-    runAt: meta?.runAt ?? (kind === 'once' ? (raw.next ?? undefined) : undefined),
-    expiresAt: meta?.expiresAt,
-    broadcastGroups: meta?.broadcastGroups,
-    pushResult: meta?.pushResult !== undefined ? meta.pushResult : meta?.broadcastGroups?.length ? true : undefined,
-    readOnly: meta?.readOnly,
-    lastError: meta?.lastError ?? raw.error,
-    errorCount: meta?.errorCount,
-    source: meta?.source,
-  })
-}
-
-function saveRuleRecord(store: Store, rule: Rule): Rule {
-  rule.nextRunAt = rule.next
-  store.putRule(rule)
-  const meta: RuleMeta = compact({
-    kind: rule.kind, everyMs: rule.everyMs, runAt: rule.runAt, expiresAt: rule.expiresAt,
-    broadcastGroups: rule.broadcastGroups, pushResult: rule.pushResult, readOnly: rule.readOnly,
-    lastError: rule.lastError, errorCount: rule.errorCount, source: rule.source,
-  })
-  store.putMeta('rule-meta', rule.id, meta, rule.project)
-  return rule
-}
-
-function validateZone(tz: string): string {
-  const cleaned = required(tz, '时区', 100).trim()
-  try {
-    Intl.DateTimeFormat(undefined, { timeZone: cleaned })
-  } catch {
-    throw new Fault('时区无效，请使用 IANA 时区名称', 400, 'INVALID_TIMEZONE')
-  }
-  return cleaned
-}
-
-function nextCronTime(cron: string, tz: string, after: number): number {
-  try {
-    return CronExpressionParser.parse(cron, { tz, currentDate: new Date(after) }).next().getTime()
-  } catch {
-    throw new Fault('无法计算执行时间，请检查时区和 Cron 表达式')
-  }
-}
-
-function nextIntervalTime(everyMs: number, anchor: number | null | undefined, after: number): number {
-  ensure(
-    typeof everyMs === 'number' && Number.isSafeInteger(everyMs) && everyMs >= MIN_INTERVAL_MS && everyMs <= MAX_INTERVAL_MS,
-    '定时间隔无效，需至少 1 秒',
-    400,
-    'INVALID_INTERVAL',
-  )
-  if (typeof anchor === 'number' && Number.isSafeInteger(anchor) && anchor > 0) {
-    return anchor > after ? anchor : anchor + (Math.floor((after - anchor) / everyMs) + 1) * everyMs
-  }
-  return after + everyMs
-}
-
-export function nextRuns(rule: Partial<Rule>, count = 3, after = Date.now()): number[] {
-  const limit = Math.max(0, Math.min(Math.floor(Number(count) || 0), 50))
-  if (limit === 0) return []
-  const kind = inferRuleKind(rule)
-  const rawExpires = rule.expiresAt as unknown
-  const expiresAt = rawExpires !== undefined && rawExpires !== null && rawExpires !== '' ? Number(rawExpires) : undefined
-  if (expiresAt !== undefined) ensure(Number.isSafeInteger(expiresAt) && expiresAt > 0, '过期时间无效')
-
-  const runs: number[] = []
-  if (kind === 'cron') {
-    const tz = validateZone(rule.tz ?? rule.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
-    const cron = required(rule.cron?.trim(), 'Cron 表达式', 200)
-    let iter: ReturnType<typeof CronExpressionParser.parse>
-    try {
-      iter = CronExpressionParser.parse(cron, { tz, currentDate: new Date(after) })
-    } catch {
-      throw new Fault('无法计算执行时间，请检查时区和 Cron 表达式')
-    }
-    for (let i = 0; i < limit; i++) {
-      const ts = iter.next().getTime()
-      if (expiresAt !== undefined && ts > expiresAt) break
-      runs.push(ts)
-    }
-    return runs
-  }
-  if (kind === 'interval') {
-    const everyMs = Number(rule.everyMs)
-    let cursor = nextIntervalTime(everyMs, rule.next ?? rule.nextRunAt ?? rule.runAt, after)
-    for (let i = 0; i < limit; i++) {
-      if (expiresAt !== undefined && cursor > expiresAt) break
-      runs.push(cursor)
-      cursor += everyMs
-    }
-    return runs
-  }
-  const target = rule.runAt ?? rule.nextRunAt ?? rule.next
-  if (typeof target === 'number' && Number.isSafeInteger(target) && target > after && (expiresAt === undefined || target <= expiresAt)) {
-    runs.push(target)
-  }
-  return runs
-}
-
-export function projectUpcoming(
-  rules: Rule[],
-  untilMs: number,
-  now = Date.now(),
-): { projections: ScheduleProjection[]; truncatedRules: string[] } {
-  const clampedUntil = Math.max(now, Math.min(Math.floor(untilMs), now + MAX_PROJECTION_WINDOW_MS))
-  const truncated = new Set<string>()
-  const all: ScheduleProjection[] = []
-  for (const rule of rules) {
-    if (!rule.enabled || rule.next === null || rule.next === undefined || rule.next > clampedUntil) continue
-    const times: number[] = []
-    if (rule.next >= now && (rule.expiresAt === undefined || rule.next <= rule.expiresAt)) times.push(rule.next)
-    try {
-      const more = nextRuns(
-        rule,
-        rule.next >= now ? MAX_PROJECTIONS_PER_RULE : MAX_PROJECTIONS_PER_RULE + 1,
-        rule.next >= now ? rule.next : now - 1,
-      )
-      for (const ts of more) {
-        if (ts >= now && ts <= clampedUntil && ts !== rule.next) times.push(ts)
-      }
-    } catch {
-      // Keep already-persisted next timestamp if legacy cron/tz metadata fails
-    }
-    if (times.length > MAX_PROJECTIONS_PER_RULE) {
-      truncated.add(rule.id)
-      times.length = MAX_PROJECTIONS_PER_RULE
-    }
-    for (const at of times) all.push({ ruleId: rule.id, projectId: rule.project, title: rule.title, at })
-  }
-  all.sort((a, b) => a.at - b.at || a.ruleId.localeCompare(b.ruleId))
-  if (all.length > MAX_PROJECTIONS_TOTAL) {
-    for (let i = MAX_PROJECTIONS_TOTAL; i < all.length; i++) truncated.add(all[i]!.ruleId)
-    all.length = MAX_PROJECTIONS_TOTAL
-  }
-  return { projections: all, truncatedRules: [...truncated] }
-}
-
-function computeNextAfter(rule: Rule, after: number): number | null {
-  const kind = inferRuleKind(rule)
-  const next =
-    kind === 'cron'
-      ? nextCronTime(required(rule.cron, 'Cron 表达式'), rule.tz, after)
-      : kind === 'interval'
-        ? nextIntervalTime(rule.everyMs!, rule.next, after)
-        : null
-  return next !== null && rule.expiresAt !== undefined && next > rule.expiresAt ? null : next
-}
-
-function scheduledSettings(base: Record<string, string> | undefined, explicitReadOnly: boolean): Record<string, string> {
-  const next: Record<string, string> = { ...(base ?? {}), schedule: 'true' }
-  if (explicitReadOnly) next.readOnly = 'true'
-  return next
-}
-
-function resolveTarget(hub: Hub, rule: Pick<Rule, 'project' | 'work' | 'topic' | 'mode'>) {
-  const { store } = hub
-  const project = assertProjectActive(store, rule.project)
-  const parent = project.parent ? store.getProject(project.parent) : undefined
-  const work = rule.work ? hydrateWork(store, store.needWork<Work>(rule.work)) : undefined
-  if (rule.mode === 'work' || (rule.mode === 'conversation' && rule.work)) {
-    ensure(work && work.project === project.id && !['done', 'paused', 'cancelled'].includes(work.state), '工作不可用')
-  }
-  const topicId = rule.mode === 'conversation' ? (work?.topic ?? rule.topic) : work?.topic
-  const topic: Topic | undefined = topicId ? store.needTopic(topicId) : undefined
-  if (topic) ensure(topic.project === project.id && !topic.archived, '关联的话题不可用')
-  if (rule.mode === 'conversation') ensure(topic, rule.work ? '请先将工作绑定到原话题' : '请选择目标话题')
-  const node = topic?.node ?? project.node ?? parent?.node
-  const driver = topic?.driver ?? project.driver ?? parent?.driver
-  const cwd = topic?.cwd ?? project.cwd ?? parent?.cwd
-  ensure(node && driver && cwd, '请先在项目设置中指定机器、工具和目录')
-  return { project, topic, work, node, driver, cwd, binding: JSON.stringify([project.id, work?.id, topic?.id, node, driver, cwd]) }
-}
-
-const PARTIAL_RULE_BROADCAST_KEYS = new Set(['id', 'action', 'pushResult', 'broadcastGroups'])
-
-function resolvePushResult(rawPush: boolean | undefined, groups: string[] | undefined, prevPush: boolean | undefined) {
-  return rawPush !== undefined ? Boolean(rawPush) : groups?.length ? (prevPush ?? true) : undefined
-}
-
-export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSource }): Rule {
-  const { store } = hub
-  const id = body.id ?? uid()
-  const before = body.id ? hydrateRule(store, store.needRule<Rule>(body.id)) : undefined
-  if (before) {
-    const keys = Object.keys(body).filter((k) => (body as Record<string, unknown>)[k] !== undefined)
-    if (keys.some((k) => k === 'pushResult' || k === 'broadcastGroups') && keys.every((k) => PARTIAL_RULE_BROADCAST_KEYS.has(k))) {
-      const broadcastGroups =
-        body.broadcastGroups !== undefined
-          ? validateScheduleBroadcastGroups(hub, before.project, body.broadcastGroups)
-          : before.broadcastGroups
-      const updated = compact({ ...before, broadcastGroups, pushResult: resolvePushResult(body.pushResult, broadcastGroups, before.pushResult) })
-      saveRuleRecord(store, updated)
-      hub.changed()
-      return updated
-    }
-  }
-  const project = required(before?.project ?? body.project)
-  const mode = body.mode ?? before?.mode
-  ensure(mode === 'independent' || mode === 'conversation' || mode === 'work', '请选择执行方式')
-
-  const source: RuleSource = (opts?.source ?? body.source ?? before?.source ?? 'owner') === 'owner' ? 'owner' : 'ai'
-  if (mode === 'conversation') {
-    ensure(source === 'owner', '接续原线程定时仅允许在控制台由本人创建', 403, 'CONVERSATION_SCHEDULE_OWNER_ONLY')
-  }
-
-  let work: string | undefined
-  let directTopic: string | undefined
-  if (mode === 'work') {
-    work = required(body.work ?? before?.work, '工作')
-  } else if (mode === 'conversation') {
-    const expTopic = body.topic ? required(body.topic, '目标话题') : undefined
-    const expWork = body.work ? required(body.work, '工作') : undefined
-    work = body.work !== undefined ? expWork : expTopic && expTopic !== before?.topic ? undefined : before?.work
-    directTopic = body.topic !== undefined ? expTopic : body.work !== undefined ? undefined : before?.topic
-  }
-  const dest = resolveTarget(hub, { project, mode, work, topic: directTopic })
-  const tz = validateZone(body.tz ?? body.zone ?? before?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
-  let kind: RuleKind
-  if (body.kind !== undefined) {
-    ensure(body.kind === 'cron' || body.kind === 'interval' || body.kind === 'once', '定时频率类型无效')
-    kind = body.kind
-  } else {
-    const hasScheduleInput =
-      body.cron !== undefined ||
-      body.everyMs !== undefined ||
-      body.runAt !== undefined ||
-      body.nextRunAt !== undefined ||
-      (body.next !== undefined && body.next !== before?.next)
-    kind = inferRuleKind(
-      hasScheduleInput
-        ? { cron: body.cron ?? undefined, everyMs: body.everyMs ?? undefined }
-        : { kind: before?.kind, cron: before?.cron, everyMs: before?.everyMs },
-    )
-  }
-
-  const rawExpires = body.expiresAt as unknown
-  const expiresAt =
-    rawExpires !== undefined
-      ? rawExpires === null || rawExpires === ''
-        ? undefined
-        : Number(rawExpires)
-      : before?.expiresAt
-  if (expiresAt !== undefined) ensure(Number.isSafeInteger(expiresAt) && expiresAt > 0, '过期时间无效')
-
-  const now = Date.now()
-  let cron: string | undefined
-  let everyMs: number | undefined
-  let runAt: number | undefined
-  let next: number | null = null
-
-  if (kind === 'cron') {
-    const rawCron = body.cron !== undefined ? (body.cron ?? '') : before?.cron
-    cron = required(rawCron?.trim(), 'Cron 表达式', 200)
-    next = nextCronTime(cron, tz, now)
-  } else if (kind === 'interval') {
-    everyMs = Number(body.everyMs !== undefined && body.everyMs !== null ? body.everyMs : before?.everyMs)
-    next = nextIntervalTime(everyMs, body.runAt ?? body.nextRunAt ?? body.next ?? before?.next, now)
-  } else {
-    const requested = Number(body.runAt ?? body.nextRunAt ?? body.next ?? before?.runAt ?? before?.next)
-    ensure(requested && Number.isSafeInteger(requested) && requested > 0, '请设置时间')
-    runAt = next = requested
-  }
-  if (expiresAt !== undefined && next !== null) ensure(next <= expiresAt, '执行时间已超过过期时间', 400, 'RULE_EXPIRED')
-
-  const broadcastGroups =
-    body.broadcastGroups !== undefined
-      ? validateScheduleBroadcastGroups(hub, project, body.broadcastGroups)
-      : before?.broadcastGroups
-  const pushResult = resolvePushResult(body.pushResult, broadcastGroups, before?.pushResult)
-
-  const rule: Rule = compact({
-    id, project, work, mode, kind, topic: dest.topic?.id, binding: dest.binding, next, nextRunAt: next,
-    cron, everyMs, runAt, expiresAt, tz, enabled: body.enabled !== false, missed: body.missed === 'skip' ? 'skip' : 'once',
-    broadcastGroups, pushResult,
-    readOnly: body.readOnly !== undefined ? (body.readOnly === true ? true : undefined) : before?.readOnly,
-    text: required(body.text ?? before?.text, '定时内容', 50_000),
-    title: required(body.title ?? before?.title, '定时名称', 140),
-    source,
-  })
-  saveRuleRecord(store, rule)
-  hub.changed()
-  return rule
-}
-
-export function getRule(hubOrStore: Hub | Store, id: string): Rule | undefined {
-  const store = resolveStore(hubOrStore)
-  const raw = store.getRule<Rule>(id)
-  return raw ? hydrateRule(store, raw) : undefined
-}
-
-export function listRules(hubOrStore: Hub | Store, projectId?: string): Rule[] {
-  const store = resolveStore(hubOrStore)
-  return store.listRules<Rule>(projectId).map((raw) => hydrateRule(store, raw))
-}
-
 function isTransientFault(err: unknown): boolean {
-  if (err instanceof Fault && (err.status === 503 || err.status === 504 || err.status === 429 || (err.code && TRANSIENT_CODES.has(err.code)))) {
+  if (
+    err instanceof Fault &&
+    (err.status === 503 || err.status === 504 || err.status === 429 || (err.code && TRANSIENT_CODES.has(err.code)))
+  ) {
     return true
   }
   if (err instanceof Error) {

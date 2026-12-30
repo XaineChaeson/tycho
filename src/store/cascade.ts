@@ -84,7 +84,7 @@ export function faultWithDetail(message: string, status: number, code: string, d
 const PROJECT_META_NAMESPACES = [
   'project-pinned', 'project-meta', 'lead-meta', 'project-logins', 'projectNativeMachines',
   'projectIdentity', 'router-model', 'legacy-entry-grant', 'legacy-node-grant', 'im-dnd',
-  'im-digest', 'im-external-queue', 'im-turn-broadcast', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
+  'im-digest', 'im-turn-broadcast', 'work-meta', 'work-req', 'handoff-inbox', 'rule-meta',
   'schedule-cursor', 'proposal-meta', 'action-card', 'review-queue', 'mail-meta', 'mail-wake',
   'mail-wake-rate', 'transfer-meta', 'checkpoint', 'handoff-copy', 'legacy-usage', 'legacy-front-desk',
   'legacy-unassigned-message', 'legacy-run', 'legacy-approval', 'taskSource', 'nativeWorkspace', 'nativeWork',
@@ -169,9 +169,11 @@ function collectImRefs(store: Store, projectIds: readonly string[], topicIds: re
       ...queryAllByIds<{ id: string }>(store, 'SELECT id FROM im_bindings WHERE project_id IN', projectIds).map((r) =>
         String(r.id),
       ),
-      ...queryAllByIds<{ id: string }>(store, 'SELECT id FROM im_bindings WHERE topic_id IN', topicIds).map((r) =>
-        String(r.id),
-      ),
+      ...queryAllByIds<{ id: string }>(
+        store,
+        'SELECT id FROM im_bindings WHERE is_group = 0 AND topic_id IN',
+        topicIds,
+      ).map((r) => String(r.id)),
     ]),
   ]
   const sourceMap = new Map<string, string>()
@@ -292,8 +294,6 @@ function scrubImDesks(store: Store, projectSet: Set<string>, topicSet: Set<strin
 function scrubSurvivingImSourceMeta(
   store: Store,
   deletedSources: Set<string>,
-  projectSet: Set<string>,
-  topicSet: Set<string>,
   bindingSet: Set<string>,
 ): void {
   const rows = store
@@ -306,51 +306,13 @@ function scrubSurvivingImSourceMeta(
       continue
     }
     const meta = parseJsonSafe<Record<string, any>>(row.value_json)
-    if (!meta) continue
-    let dirty = false
-    const pruneArray = (field: 'projects' | 'broadcastGroupIds', dead: Set<string>) => {
-      if (!Array.isArray(meta[field])) return
-      const next = meta[field].filter((id: unknown) => typeof id !== 'string' || !dead.has(id))
-      if (next.length === meta[field].length) return
-      if (next.length) meta[field] = next
-      else delete meta[field]
-      dirty = true
-    }
-    pruneArray('projects', projectSet)
-    pruneArray('broadcastGroupIds', bindingSet)
-    if (meta.leadRoutes && typeof meta.leadRoutes === 'object' && !Array.isArray(meta.leadRoutes)) {
-      const nextRoutes: Record<string, any> = {}
-      let routeChanged = false
-      for (const [k, v] of Object.entries(meta.leadRoutes as Record<string, any>)) {
-        if (v && typeof v === 'object') {
-          if (typeof v.project === 'string' && projectSet.has(v.project)) {
-            routeChanged = true
-            continue
-          }
-          const copy = { ...v }
-          if (typeof copy.topic === 'string' && topicSet.has(copy.topic)) {
-            delete copy.topic
-            routeChanged = true
-          }
-          if (typeof copy.binding === 'string' && bindingSet.has(copy.binding)) {
-            delete copy.binding
-            routeChanged = true
-          }
-          nextRoutes[k] = copy
-        } else {
-          nextRoutes[k] = v
-        }
-      }
-      if (routeChanged) {
-        if (Object.keys(nextRoutes).length) meta.leadRoutes = nextRoutes
-        else delete meta.leadRoutes
-        dirty = true
-      }
-    }
-    if (dirty) {
-      if (Object.keys(meta).length) store.putMeta('im-source-meta', key, meta, String(row.scope ?? ''))
-      else store.removeMeta('im-source-meta', key)
-    }
+    if (!meta || !Array.isArray(meta.broadcastGroupIds)) continue
+    const next = meta.broadcastGroupIds.filter((id: unknown) => typeof id !== 'string' || !bindingSet.has(id))
+    if (next.length === meta.broadcastGroupIds.length) continue
+    if (next.length) meta.broadcastGroupIds = next
+    else delete meta.broadcastGroupIds
+    if (Object.keys(meta).length) store.putMeta('im-source-meta', key, meta, String(row.scope ?? ''))
+    else store.removeMeta('im-source-meta', key)
   }
 }
 
@@ -388,19 +350,6 @@ function scrubTopicScopedMeta(
     'im-turn-broadcast',
     (_, rec) => Boolean((rec?.topicId && topicSet.has(rec.topicId)) || (rec?.sourceId && sourceSet.has(rec.sourceId))),
   )
-  const extRows = store
-    .stmt("SELECT key, scope, value_json FROM meta_kv WHERE namespace = 'im-external-queue'")
-    .all() as Array<{ key: string; scope: string; value_json: string }>
-  for (const row of extRows) {
-    const item = parseJsonSafe<{ source?: string; topic?: string }>(row.value_json)
-    if (!item) continue
-    if (item.source && sourceSet.has(item.source)) {
-      store.removeMeta('im-external-queue', String(row.key))
-    } else if (item.topic && topicSet.has(item.topic)) {
-      const { topic: _drop, ...rest } = item
-      store.putMeta('im-external-queue', String(row.key), rest, String(row.scope ?? ''))
-    }
-  }
 }
 
 function deleteImGraph(
@@ -583,10 +532,11 @@ export function deleteProjectCascade(
   }
 
   const imSecrets = deleteImGraph(store, projectIds, topicIds, bindings, sources, sourceFiles)
+  execByIds(store, "UPDATE im_bindings SET topic_id = '' WHERE is_group != 0 AND topic_id IN", topicIds)
   const bindingSet = new Set(bindings)
   const sourceSet = new Set(sources)
   scrubImDesks(store, projectSet, topicSet, bindingSet)
-  scrubSurvivingImSourceMeta(store, sourceSet, projectSet, topicSet, bindingSet)
+  scrubSurvivingImSourceMeta(store, sourceSet, bindingSet)
 
   const nsClause = placeholders(PROJECT_META_NAMESPACES.length)
   for (const chunk of chunksOf(projectIds)) {
@@ -712,12 +662,13 @@ export function deleteTopicCascade(
   }
 
   const imSecrets = deleteImGraph(store, [], [tid], bindings, sources, sourceFiles)
+  store.stmt("UPDATE im_bindings SET topic_id = '' WHERE topic_id = ? AND is_group != 0").run(tid)
   const emptyProjects = new Set<string>()
   const topicSet = new Set([tid])
   const bindingSet = new Set(bindings)
   const sourceSet = new Set(sources)
   scrubImDesks(store, emptyProjects, topicSet, bindingSet)
-  scrubSurvivingImSourceMeta(store, sourceSet, emptyProjects, topicSet, bindingSet)
+  scrubSurvivingImSourceMeta(store, sourceSet, bindingSet)
 
   for (const ns of TOPIC_META_KEY_NAMESPACES) store.removeMeta(ns, tid)
   for (const ns of TOPIC_META_SCOPE_NAMESPACES) {

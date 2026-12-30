@@ -115,7 +115,7 @@ export function sendAlert(hub: Hub, projectId: string, text: string, opts: SendA
   const id = opts.id ? required(opts.id, '报警编号', 256) : uid()
   const now = opts.now ?? Date.now(), urgent = opts.urgent === true
   const binding = resolveAlertBinding(hub, project, opts)
-  const alertTopic = opts.topic !== undefined ? opts.topic : binding.project === project ? binding.topic : ''
+  const alertTopic = (opts.topic !== undefined ? opts.topic : binding.project === project ? binding.topic : '') ?? ''
   const channel: ImChannel = binding.channel ?? 'wecom'
   if (!getChannelToggles(store, channel).notify) return { id, delivered: false, suppressed: true, reason: 'notify_disabled' }
 
@@ -159,7 +159,7 @@ export function flushDigests(hub: Hub, now = Date.now(), projectId?: string, for
         if (hub.paused) return
         const binding = store.getImBinding<Binding>(bucket.binding)
         if (!binding || !available(hub, binding) || !projectAvailable(hub, bucket.project)) { store.removeMeta('im-digest', bucket.key); return }
-        alert(hub, { id: `digest:${bucket.key}:${bucket.firstAt}:${bucket.items.length}`, project: bucket.project, topic: bucket.topic, binding: bucket.binding, text: summary })
+        alert(hub, { id: `digest:${bucket.key}:${bucket.firstAt}:${bucket.items.length}`, project: bucket.project, topic: bucket.topic || binding.topic || '', binding: binding.id, text: summary })
         store.removeMeta('im-digest', bucket.key)
         flushed++
       })

@@ -30,9 +30,33 @@ import { extractContextUsage, pathBasename } from './timeline-model.ts'
 
 type StoredDraft = { text: string; files: FileRef[]; clientCreateId?: string }
 type EntriesEnvelope = { entries: Entry[]; hasMore?: boolean; oldestSeq?: number | null }
+type CachedTopicEntries = { entries: Entry[]; hasMore: boolean; oldestSeq: number | null }
 
 const TURNS_PAGE_SIZE = 25
 const LEGACY_PAGE_LIMIT = 200
+const TOPIC_CACHE_MAX = 24
+const topicEntriesCache = new Map<string, CachedTopicEntries>()
+
+export function clearTopicEntriesCache(): void {
+  topicEntriesCache.clear()
+}
+sessionStore.onDisconnect(clearTopicEntriesCache)
+
+function readTopicCache(topicId?: string): CachedTopicEntries | undefined {
+  const hit = topicId ? topicEntriesCache.get(topicId) : undefined
+  if (!hit || !topicId) return undefined
+  topicEntriesCache.delete(topicId); topicEntriesCache.set(topicId, hit)
+  return hit
+}
+
+function writeTopicCache(topicId: string, snap: CachedTopicEntries): void {
+  topicEntriesCache.delete(topicId); topicEntriesCache.set(topicId, snap)
+  while (topicEntriesCache.size > TOPIC_CACHE_MAX) {
+    const oldest = topicEntriesCache.keys().next().value
+    if (oldest === undefined) break
+    topicEntriesCache.delete(oldest)
+  }
+}
 const MIME_EXT: Record<string, string> = {
   'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
   'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json',
@@ -71,15 +95,7 @@ function cloneSettings(settings?: Record<string, string>): Record<string, string
 
 export { foldLiveControls, mergeLiveControls } from '../../lib/capabilities.ts'
 
-export function ChatView({
-  project,
-  topic,
-  onOpenFile,
-}: {
-  project: Project
-  topic?: Topic
-  onOpenFile?: (target: RemoteFileTarget) => void
-}) {
+export function ChatView({ project, topic, onOpenFile }: { project: Project; topic?: Topic; onOpenFile?: (target: RemoteFileTarget) => void }) {
   const { tr } = useLocale()
   const { state, streamOnline } = useSession()
   const qc = useQueryClient()
@@ -93,12 +109,14 @@ export function ChatView({
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [busyTurn, setBusyTurn] = useState(false)
-  const [entries, setEntries] = useState<Entry[]>([])
-  const [hasMore, setHasMore] = useState(false)
+  const initCached = readTopicCache(topic?.id)
+  const [loadedTopicId, setLoadedTopicId] = useState<string | undefined>(() => topic?.id)
+  const [entries, setEntries] = useState<Entry[]>(() => initCached?.entries ?? [])
+  const [hasMore, setHasMore] = useState(() => initCached?.hasMore ?? false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
   const [prependToken, setPrependToken] = useState(0)
-  const [initialLoaded, setInitialLoaded] = useState(() => !topic)
+  const [initialLoaded, setInitialLoaded] = useState(() => !topic || Boolean(initCached))
   const [liveControls, setLiveControls] = useState<Control[]>([])
   const [liveCommands, setLiveCommands] = useState<NativeCommand[]>([])
   const [probedMap, setProbedMap] = useState<Record<string, Control[]>>({})
@@ -211,24 +229,42 @@ export function ChatView({
 
   useEffect(() => {
     const d = readDraft(draftKey)
+    const cached = readTopicCache(topic?.id)
+    const cachedEntries = cached?.entries ?? []
     historyGenRef.current += 1
     loadingEarlierRef.current = false
+    setLoadedTopicId(topic?.id)
     setText(d.text); setFiles(d.files); createIdRef.current = d.clientCreateId || randomId(); createdRef.current = undefined
-    setEntries([]); setHasMore(false); setLoadingEarlier(false); setLoadEarlierError(null)
-    setPrependToken(0); setInitialLoaded(!topic); setLiveControls([]); setLiveCommands([])
+    setEntries(cachedEntries); setHasMore(cached?.hasMore ?? false); setLoadingEarlier(false); setLoadEarlierError(null)
+    setPrependToken(0); setInitialLoaded(!topic || Boolean(cached))
+    const initControls = cachedEntries.length ? (foldLiveControls(cachedEntries, []) ?? []) : []
+    const initCmd = [...cachedEntries].reverse().find((e) => e.type === 'commands')?.commands ?? []
+    setLiveControls(initControls); setLiveCommands(initCmd)
     setConflictMsg(null); setHelpError(null); setPrior(undefined); setAttachedSkills([]); setSelectedCommand(null)
     setDismissedTrigger(null); setQuote(null); setCursor(d.text.length)
-    lastSeqRef.current = firstSeqRef.current = 0; ackRevRef.current = topic?.revision ?? 0
+    const minSeq = cachedEntries[0]?.seq ?? 0
+    firstSeqRef.current = cached?.oldestSeq && (!minSeq || cached.oldestSeq < minSeq) ? cached.oldestSeq : minSeq
+    lastSeqRef.current = cachedEntries.length ? cachedEntries[cachedEntries.length - 1]!.seq : 0
+    ackRevRef.current = topic?.revision ?? 0
     draftTouchedRef.current = false
     setChoices(topic ? cloneSettings(topic.settings) : cloneSettings(project.settings))
     if (!topic) setDraftEnv(undefined)
   }, [draftKey])
 
+  useEffect(() => {
+    if (topic && loadedTopicId === topic.id && initialLoaded) {
+      writeTopicCache(topic.id, { entries, hasMore, oldestSeq: firstSeqRef.current || null })
+    }
+  }, [topic?.id, loadedTopicId, entries, hasMore, initialLoaded])
+
+  useEffect(() => {
+    const liveIds = new Set(state.topics.map((t) => t.id))
+    for (const id of topicEntriesCache.keys()) if (!liveIds.has(id)) topicEntriesCache.delete(id)
+  }, [state.topics])
+
   const projectSettingsSig = JSON.stringify(project.settings ?? {})
   useEffect(() => {
-    if (!topic && !createdRef.current && !draftTouchedRef.current) {
-      setChoices(cloneSettings(project.settings))
-    }
+    if (!topic && !createdRef.current && !draftTouchedRef.current) setChoices(cloneSettings(project.settings))
   }, [topic?.id, projectSettingsSig])
 
   const liveTopic = topic ?? (createdRef.current ? (state.topics.find((t) => t.id === createdRef.current!.id) ?? createdRef.current) : undefined)
@@ -273,39 +309,20 @@ export function ChatView({
 
   useEffect(() => {
     const onChatQuote = (ev: Event) => {
-      const detail = (ev as CustomEvent<{
-        projectId?: string
-        mode?: 'quote' | 'sideq'
-        quote?: SideQuestionQuote
-      }>).detail
+      const detail = (ev as CustomEvent<{ projectId?: string; mode?: 'quote' | 'sideq'; quote?: SideQuestionQuote }>).detail
       if (!detail?.quote || detail.projectId !== project.id || isArchived) return
-      if (detail.mode === 'sideq') {
-        sideQ.openWith({ quote: detail.quote })
-      } else {
-        setQuote(detail.quote)
-        requestAnimationFrame(() => editorRef.current?.focus())
-      }
+      if (detail.mode === 'sideq') sideQ.openWith({ quote: detail.quote })
+      else { setQuote(detail.quote); requestAnimationFrame(() => editorRef.current?.focus()) }
     }
     window.addEventListener('tycho:chat-quote', onChatQuote)
     return () => window.removeEventListener('tycho:chat-quote', onChatQuote)
   }, [project.id, isArchived, sideQ.openWith])
 
   const handleOpenPath = useCallback((rawHref: string) => {
-    if (!onOpenFile) return
-    const parsed = parseFileHref(rawHref)
-    if (!parsed) return
-    if (!env.node) {
-      toast({ title: tr('请先选择执行机器'), tone: 'warning' })
-      return
-    }
-    onOpenFile({
-      nodeId: env.node.id,
-      nodeName: env.node.name,
-      cwd: env.cwd,
-      path: parsed.path,
-      lineStart: parsed.lineStart,
-      lineEnd: parsed.lineEnd,
-    })
+    const parsed = onOpenFile ? parseFileHref(rawHref) : null
+    if (!parsed || !onOpenFile) return
+    if (!env.node) { toast({ title: tr('请先选择执行机器'), tone: 'warning' }); return }
+    onOpenFile({ nodeId: env.node.id, nodeName: env.node.name, cwd: env.cwd, path: parsed.path, lineStart: parsed.lineStart, lineEnd: parsed.lineEnd })
   }, [onOpenFile, env.node?.id, env.node?.name, env.cwd, tr])
 
   useEffect(() => {
@@ -372,7 +389,8 @@ export function ChatView({
       const parsed = useInitial
         ? parseEntriesResponse(raw, false)
         : { entries: Array.isArray(raw) ? raw : (raw?.entries ?? []), hasMore: false, oldestSeq: null }
-      if (parsed.entries.length || useInitial) mergeEntries(parsed.entries, { updateMeta: true, oldestSeq: parsed.oldestSeq })
+      if (parsed.entries.length) mergeEntries(parsed.entries, { updateMeta: true, oldestSeq: parsed.oldestSeq })
+      else if (useInitial && !parsed.hasMore) setEntries([])
       if (useInitial) { setHasMore(parsed.hasMore); setInitialLoaded(true) }
     } catch (err) {
       if (gen !== historyGenRef.current) return
@@ -405,7 +423,11 @@ export function ChatView({
     return () => { unsubE(); unsubR() }
   }, [topic?.id])
 
-  const timelineEntries = useMemo(() => entries.filter((e) => e.type !== 'commands'), [entries])
+  const pendingCache = loadedTopicId === topic?.id ? undefined : (topic ? topicEntriesCache.get(topic.id) : undefined)
+  const displayEntries = loadedTopicId === topic?.id ? entries : (pendingCache?.entries ?? [])
+  const displayHasMore = loadedTopicId === topic?.id ? hasMore : (pendingCache?.hasMore ?? false)
+  const displayInitialLoaded = loadedTopicId === topic?.id ? initialLoaded : (!topic || Boolean(pendingCache))
+  const timelineEntries = useMemo(() => displayEntries.filter((e) => e.type !== 'commands'), [displayEntries])
   const contextUsage = useMemo(() => extractContextUsage(timelineEntries), [timelineEntries])
 
   const loadEarlier = useCallback(async () => {
@@ -529,6 +551,12 @@ export function ChatView({
     setText((prev) => prev.replace(re, '$1').replace(/^\s+/, ''))
   }
 
+  const handleSendError = useCallback(async (err: unknown) => {
+    if ((err as ApiError)?.status === 409) {
+      setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
+    } else setHelpError((err as Error).message)
+  }, [])
+
   const sendMessage = async (explicitTarget?: Topic) => {
     if (sending || savingSettings || isArchived || conflictMsg || uploading > 0 || !(text.trim() || files.length || quote)) return
     const btwMatch = !files.length ? /^\/btw(?:\s+([\s\S]*))?$/i.exec(text.trim()) : null
@@ -561,34 +589,24 @@ export function ChatView({
       sessionStorage.removeItem(draftKey)
       if (!topic) { await sessionStore.refresh(); navigateProject(project.id, target.id, 'chat') }
       else editorRef.current?.focus()
-    } catch (err) {
-      if ((err as ApiError)?.status === 409) {
-        setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
-      } else setHelpError((err as Error).message)
-    } finally { setSending(false) }
+    } catch (err) { await handleSendError(err) } finally { setSending(false) }
   }
 
   const retryFailedMessage = useCallback(async (entry: Entry) => {
     const target = liveTopic
-    if (!target || sending || savingSettings || isArchived || conflictMsg) return
     const retryText = entry.text || ''
-    const retryFiles = ((entry.detail as { files?: FileRef[] } | undefined)?.files ?? [])
-    if (!retryText.trim() && retryFiles.length === 0) return
+    const retryFiles = (entry.detail as { files?: FileRef[] } | undefined)?.files ?? []
+    if (!target || sending || savingSettings || isArchived || conflictMsg || (!retryText.trim() && retryFiles.length === 0)) return
     setSending(true); setHelpError(null)
     try {
-      const topicSettings = cloneSettings(choices)
       const passthrough = buildPassthroughMeta(retryText, commands, [], null)
       await api('/api/send', {
         topic: target.id, id: randomId(), revision: target.revision ?? ackRevRef.current,
-        text: retryText, files: retryFiles, settings: topicSettings, ...passthrough,
+        text: retryText, files: retryFiles, settings: cloneSettings(choices), ...passthrough,
       })
       editorRef.current?.focus()
-    } catch (err) {
-      if ((err as ApiError)?.status === 409) {
-        setConflictMsg((err as Error).message); await sessionStore.refresh().catch(() => {})
-      } else setHelpError((err as Error).message)
-    } finally { setSending(false) }
-  }, [liveTopic, sending, savingSettings, isArchived, conflictMsg, choices, commands])
+    } catch (err) { await handleSendError(err) } finally { setSending(false) }
+  }, [liveTopic, sending, savingSettings, isArchived, conflictMsg, choices, commands, handleSendError])
 
   const captionLabel = (c: Control | undefined): string | null => {
     if (!c) return null
@@ -662,9 +680,9 @@ export function ChatView({
         <Timeline
           scrollKey={`tycho.position.${project.id}.${topic?.id || 'new'}`}
           project={project} projectName={project.name} envLabel={emptyEnvLabel} skillTrigger={skillTrigger}
-          entries={timelineEntries} openRequestIds={openRequestIds} hasMore={hasMore}
+          entries={timelineEntries} openRequestIds={openRequestIds} hasMore={displayHasMore}
           loadingEarlier={loadingEarlier} loadEarlierError={loadEarlierError}
-          prependToken={prependToken} initialLoaded={initialLoaded}
+          prependToken={prependToken} initialLoaded={displayInitialLoaded}
           onLoadEarlier={() => void loadEarlier()}
           onQuote={(q) => { setQuote(q); editorRef.current?.focus() }}
           onSideQuestion={!isArchived ? (q) => sideQ.openWith({ quote: q }) : undefined}

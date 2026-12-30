@@ -18,7 +18,7 @@ test('GitHub and standard signatures scope inbound data. Only matching, opted-in
     {deliver:p=>{if(p.type==='job')jobs.push(p.job)},close(){}})
   const project=hub.project({name:'通知',node:'n',driver:'mock',cwd:data}).id
   const topic=hub.topic({project,settings:{mode:'turbo'}}).id
-  const make=(kind:string,mode='record')=>route({hub,store,data,url:new URL(url+'/api/im/source'),method:'POST',
+  const make=(kind:string,mode='session')=>route({hub,store,data,url:new URL(url+'/api/im/source'),method:'POST',
     body:{kind,mode,name:'test',repo:'org/repo',topic,project,reply:true,instruction:'Summarize only'}} as Request) as {secret:string,path:string}
   const github=make('github'),standard=make('standard-webhooks'),tycho=make('tycho-v1','session')
   const body=(name:string)=>JSON.stringify({repository:{full_name:name}})
@@ -34,7 +34,7 @@ test('GitHub and standard signatures scope inbound data. Only matching, opted-in
   const standardReply=await fetch(url+standard.path,{method:'POST',body:text,
     headers:{'webhook-id':'evt','webhook-timestamp':stamp,'webhook-signature':'v1,invalid v1,'+signature}})
   assert.equal(standardReply.status,200)
-  assert.equal(jobs.length,0)
+  assert.equal(jobs.length,2)
   for(const [event,answer] of ['public','wrong-id','long'].entries()){
     const hmac=(s:string)=>createHmac('sha256',tycho.secret).update(s).digest('hex')
     const result=await fetch(url+tycho.path,{method:'POST',body:text,headers:{

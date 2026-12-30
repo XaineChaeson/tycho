@@ -14,7 +14,6 @@ import { Hub, stripControlSessionState } from '../host/hub.ts'
 import { beginDrain, checkDrainComplete, route as maintenance } from '../host/maintenance.ts'
 import { route as admin } from '../host/routes/inspect.ts'
 import { Host, type Config } from '../host/server.ts'
-import { applyDeltaToStagedLegacy, exportPostCutoverDelta, verifyDeltaBundle } from '../migration/delta.ts'
 import { cancelActionCard, completeActionCard, startActionCard, type ActionCard } from '../modules/action-cards.ts'
 import { backupRoute, createBackup, restoreBackup, runDoctor, verifyBackup } from '../modules/backup.ts'
 import { route as continuity } from '../modules/continuity.ts'
@@ -55,7 +54,7 @@ export type StartedHost = { host: Host; url: string; lockDir: string; close: () 
 export type StartedNode = { node: AgentNode; lockDir: string; close: () => Promise<void> }
 
 const ALL_HARNESSES: McpHarness[] = ['codex', 'claude', 'agy', 'dsh', 'dsh-headless']
-const BOOL_FLAGS = new Set(['json', 'dry-run', 'storage', 'help', 'wiki', 'no-open', 'all', 'node', 'remember', 'force', 'allow-restore-pending', 'h', 'v'])
+const BOOL_FLAGS = new Set(['json', 'dry-run', 'storage', 'help', 'wiki', 'no-open', 'all', 'node', 'remember', 'force', 'h', 'v'])
 const HELP_TEXT = `Tycho CLI v${TYCHO_VERSION}
 Usage: tycho <command> [options]
 
@@ -72,10 +71,6 @@ Usage: tycho <command> [options]
   doctor <dataDir> [--storage]                    Run integrity, vault & storage diagnostics
   service <install|uninstall|start|stop|status> [--dry-run]
   update --from <path> [--app-root <dir>] | rollback [--app-root <dir>]
-  import44 <src> <dest> [--files-root <dir>]      Import 2.9.44 v73 database & files
-  bind-legacy-secrets <legacyDir> <nativeDir>     Bind 2.9.44 0o600 secrets into 3.0 (zero-echo)
-  export-delta <nativeDataDir> <destDir> [--since-seq <n>]  Export post-cutover delta bundle
-  rollback-drill <legacyDir> <nativeDataDir> <outDir>       Run staged rollback drill (read-only)
   version | --help                                Print version or help`
 
 export function createHost(config: Config): Host {
@@ -672,35 +667,6 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<unknown> {
     return emit(await installRelease(from, appRoot, { version: strFlag(flags, 'version'), force: Boolean(flags.force) }))
   }
   if (cmd === 'rollback') return emit(await rollbackRelease(resolve(strFlag(flags, 'app-root') ?? pos[0] ?? join(resolveBaseDir(strFlag(flags, 'dir')), 'app'))))
-  if (cmd === 'import44') {
-    const { import44 } = await import('../migration/legacy.ts'), filesRoot = strFlag(flags, 'files-root')
-    return emit(await import44(resolve(required(pos[0], '旧账本路径')), required(pos[1], '请提供新的目标目录'), {
-      ...(filesRoot ? { filesRoot: resolve(filesRoot) } : {}),
-      ...(flags['allow-restore-pending'] ? { allowRestorePending: true } : {}),
-    }))
-  }
-  if (cmd === 'bind-legacy-secrets') {
-    const { bindLegacySecrets } = await import('./cutover-secrets.ts')
-    return emit(await bindLegacySecrets(resolve(required(pos[0] ?? strFlag(flags, 'legacy'), '旧版数据目录')), resolve(required(pos[1] ?? strFlag(flags, 'native'), '新版数据目录'))))
-  }
-  if (cmd === 'export-delta') {
-    if (pos[0] === 'verify') return emit(await verifyDeltaBundle(resolve(required(pos[1] ?? strFlag(flags, 'from'), '增量包目录'))))
-    const nativeData = resolve(required(pos[0] ?? strFlag(flags, 'data'), '新版数据目录'))
-    const dest = resolve(required(pos[1] ?? strFlag(flags, 'to'), '增量导出目标目录'))
-    return emit(await exportPostCutoverDelta(nativeData, dest, { sinceSeq: numFlag(flags, 'since-seq'), sinceAt: numFlag(flags, 'since-at') }))
-  }
-  if (cmd === 'rollback-drill') {
-    const legacyDir = resolve(required(pos[0] ?? strFlag(flags, 'legacy'), '旧版数据目录'))
-    const nativeData = resolve(required(pos[1] ?? strFlag(flags, 'native'), '新版数据目录'))
-    const outDir = resolve(required(pos[2] ?? strFlag(flags, 'out'), '演练输出目录'))
-    const deltaDir = join(outDir, 'delta')
-    const stagedDir = join(outDir, 'staged-legacy')
-    await mkdir(outDir, { recursive: true })
-    const exported = await exportPostCutoverDelta(nativeData, deltaDir, { sinceSeq: numFlag(flags, 'since-seq'), sinceAt: numFlag(flags, 'since-at') })
-    const verified = await verifyDeltaBundle(deltaDir)
-    const applied = await applyDeltaToStagedLegacy(legacyDir, deltaDir, stagedDir)
-    return emit({ ok: true, exported, verified, applied })
-  }
   void multi
   throw new Fault(`未知命令: ${cmd} (运行 tycho --help 查看用法)`, 400, 'UNKNOWN_COMMAND')
 }

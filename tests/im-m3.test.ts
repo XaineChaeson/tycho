@@ -13,7 +13,7 @@ import type { Job } from '../src/contracts/protocol.ts'
 import { Hub } from '../src/host/hub.ts'
 import type { Request } from '../src/host/server.ts'
 import {
-  attach, flushDigests, isQuietTime, listExternalQueue, pruneImRetention, publicRoute,
+  attach, flushDigests, isQuietTime, pruneImRetention, publicRoute,
   readGroupContext, redeemImLoginToken, route, sendAlert, setImHooks,
 } from '../src/modules/im/index.ts'
 import type { Frame } from '../src/modules/im/wecom.ts'
@@ -78,7 +78,7 @@ test('atomic unbind with missing secret file, DB rollback, bounded /api/im/statu
   const secretDir = join(data, 'im-secrets'), beforeFiles = new Set(readdirSync(secretDir))
   const origPut = store.putImSource.bind(store)
   store.putImSource = () => { throw new Error('simulated db failure') }
-  const failRes = await api('im/source', { name: 'fail-src', project: proj.id, topic: topic.id, mode: 'record' })
+  const failRes = await api('im/source', { name: 'fail-src', project: proj.id, topic: topic.id, mode: 'session', instruction: 'check' })
   store.putImSource = origPut
   assert.equal(failRes.status, 500)
   assert.deepEqual(new Set(readdirSync(secretDir)), beforeFiles)
@@ -248,21 +248,18 @@ test('Weixin pending cap (10), switch/pin/unpin, 登录 hook, media download & h
   await waitFor(() => jobs.length === 12)
 })
 
-test('dual-key HMAC rotation grace window, Chat-off external routing, multi-project leadRoutes/fan-out, and cross-midnight DND + digest', async (t) => {
+test('dual-key HMAC rotation grace window, Chat-off guard, legacy mode rejection, and cross-midnight DND + digest', async (t) => {
   const { data, hub, store, url, frames, api } = await setupWecomHost(t)
   const mainProj = hub.project({ name: 'Main', node: 'n1', driver: 'native', cwd: data })
-  const leadProj = hub.project({ name: 'BackendLead', parent: mainProj.id, node: 'n1', driver: 'native', cwd: data })
   const chatOffProj = hub.project({ name: 'CoreOnly', node: 'n1', driver: 'native', cwd: data })
   const chatOffTopic = hub.topic({ project: chatOffProj.id, name: 'BeforePause' })
   hub.project({ id: chatOffProj.id, chat: false })
   const mainTopic = hub.topic({ project: mainProj.id, name: 'MainT' })
-  const leadTopic = hub.topic({ project: leadProj.id, name: 'LeadT' })
   const binding = (await api('im/bind', { project: mainProj.id, topic: mainTopic.id, actor: 'u1', group: false })).body
 
-  // 1. Dual-key HMAC rotation grace window + multi-project fan-out + leadRoutes
+  // 1. Dual-key HMAC rotation grace window
   const src = (await api('im/source', {
-    name: 'multi', kind: 'tycho-v1', mode: 'record', project: mainProj.id, topic: mainTopic.id,
-    projects: [mainProj.id, leadProj.id], leadRoutes: { backend: { project: leadProj.id, topic: leadTopic.id } },
+    name: 'multi', kind: 'tycho-v1', mode: 'session', project: mainProj.id, topic: mainTopic.id, instruction: 'triage',
   })).body
   const rotated = (await api('im/rotate-source', { id: src.id, graceMs: 60_000 })).body
   const signPost = (path: string, secret: string, event: string, proj: string, payload: object) => {
@@ -272,26 +269,16 @@ test('dual-key HMAC rotation grace window, Chat-off external routing, multi-proj
   }
   assert.equal((await signPost(src.path, src.secret, 'e-old', mainProj.id, { v: 1 })).status, 200)
   assert.equal((await signPost(src.path, rotated.secret, 'e-new', mainProj.id, { v: 2 })).status, 200)
-  assert.equal((await (await signPost(src.path, rotated.secret, 'e-lead', '', { lead: 'backend' })).json()).receipts[0].project_id, leadProj.id)
-  assert.equal((await (await signPost(src.path, rotated.secret, 'e-fan', '', { projects: [mainProj.id, leadProj.id] })).json()).receipts.length, 2)
   const meta = store.getMeta<any>('im-source-meta', src.id)!
   store.putMeta('im-source-meta', src.id, { ...meta, retiring: { ...meta.retiring, retiresAt: Date.now() - 1000 } }, mainProj.id)
   assert.equal((await signPost(src.path, src.secret, 'e-exp', mainProj.id, { v: 4 })).status, 401)
   assert.equal((await signPost(src.path, rotated.secret, 'e-ok', mainProj.id, { v: 5 })).status, 200)
 
-  // 2. Chat-off: mode='session' rejected (409), mode='external' accepted & readable via /result/:fireId!
+  // 2. Chat-off: mode='session' rejected (409); pruned modes ('record'/'external') rejected (400)
   const sessSrc = (await api('im/source', { name: 'sess-off', mode: 'session', project: chatOffProj.id, topic: chatOffTopic.id, instruction: 'run' })).body
   assert.equal((await signPost(sessSrc.path, sessSrc.secret, 's-1', chatOffProj.id, { x: 1 })).status, 409)
-  const extSrc = (await api('im/source', { name: 'ext-off', mode: 'external', project: chatOffProj.id, queue: 'codex-native', reply: true })).body
-  const extResp = await signPost(extSrc.path, extSrc.secret, 'ext-1', chatOffProj.id, { task: 'triage' })
-  assert.equal(extResp.status, 200)
-  const fireId = (await extResp.json()).receipts[0].fire_id as string
-  assert.equal(listExternalQueue(store, { project: chatOffProj.id })[0]!.queue, 'codex-native')
-  await api('im/external-queue/complete', { id: fireId, state: 'completed', reply: 'external-done' })
-  const stamp = String(Math.floor(Date.now() / 1000)), resPath = `${extSrc.path}/result/${fireId}`
-  const resSig = createHmac('sha256', extSrc.secret).update(['tycho-result-v1', 'GET', resPath, stamp, ''].join('\n')).digest('hex')
-  const readBack = await (await fetch(`${url}${resPath}`, { headers: { 'x-tycho-timestamp': stamp, 'x-tycho-signature': resSig } })).json()
-  assert.equal(readBack.status, 'completed'); assert.equal(readBack.reply, 'external-done')
+  assert.equal((await api('im/source', { name: 'rec-off', mode: 'record', project: chatOffProj.id, topic: chatOffTopic.id })).status, 400)
+  assert.equal((await api('im/source', { name: 'ext-off', mode: 'external', project: chatOffProj.id })).status, 400)
 
   // 3. Cross-midnight DND (22:00-08:00 UTC+8) + urgent bypass + digest batching window
   await api('im/dnd', { project: mainProj.id, enabled: true, start: '22:00', end: '08:00', utcOffsetMinutes: 480, digestWindowMs: 60_000 })

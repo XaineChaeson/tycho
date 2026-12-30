@@ -300,7 +300,7 @@ test('atomic apply and owner revert (/api/proposal/revert) restore exact prior s
   )
   await applyAndRevert(
     'inbound.create',
-    { topic: topic.id, name: 'GH', kind: 'github', repo: 'acme/app', mode: 'record' },
+    { topic: topic.id, name: 'GH', kind: 'github', repo: 'acme/app', mode: 'session', instruction: 'Summarize PR' },
     () => assert.equal(r.host.store.listImSources().length, 1),
     () => assert.equal(r.host.store.listImSources().length, 0),
   )
@@ -454,7 +454,7 @@ test('remaining core domains (wiki/skills/identity/im/machine/settings/lead/topi
   await roundtrip('identity.login.allow', { node: 'local', adapter: 'codex' })
   await apply('im.binding.set', { topic: topic.id, bot: 'bot-1', actor: 'u-1', channel: 'wecom' })
   const binding = r.host.store.listImBindings<any>(topic.id)[0]
-  await apply('inbound.create', { topic: topic.id, name: 'Hook1', kind: 'tycho-v1', mode: 'record' })
+  await apply('inbound.create', { topic: topic.id, name: 'Hook1', kind: 'tycho-v1', mode: 'session', instruction: 'Handle hook' })
   const hook = r.host.store.listImSources<any>()[0]
   await roundtrip('inbound.update', { id: hook.id, name: 'Hook2' })
   await roundtrip('inbound.toggle', { id: hook.id, enabled: false })

@@ -3,7 +3,7 @@ import {
   ArrowUpRight, BookOpen, Check, ChevronDown, Clock, Ellipsis, FolderTree as FolderTreeIcon,
   Home, Network, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, Sparkles, X,
 } from 'lucide-react'
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project } from '../../../contracts/api.ts'
 import { api, isImeEvent } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
@@ -31,6 +31,7 @@ const FolderTree = lazy(() => import('../ui/FolderTree.tsx'))
 const WikiGraph = lazy(() => import('../project/WikiGraph.tsx'))
 
 const ICO = 'h-3.5 w-3.5'
+const EMPTY_PAGES: PageSummary[] = []
 const NEW_FOLDER_VAL = '__tycho_new_folder__'
 const CLEAR_BTN_CLS =
   'absolute right-1.5 [@media(pointer:coarse)]:right-0 inline-flex min-h-[24px] min-w-[24px] ' +
@@ -84,6 +85,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
   const [editorDirty, setEditorDirty] = useState(false)
   const [editTarget, setEditTarget] = useState<{ path: string; title?: string; page?: FullPage } | null>(null)
   const [pathDlg, setPathDlg] = useState<PathDialogState | null>(null)
+  const [graphFocus, setGraphFocus] = useState<{ path?: string; scope: 'global' | 'local' }>({ scope: 'global' })
 
   const prevScopeRef = useRef({ projectId: project?.id, initialVaultId, initialPath })
   useEffect(() => { if (defaultManageOpen) setManageOpen(true) }, [defaultManageOpen])
@@ -138,7 +140,11 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
     },
     enabled: Boolean(vaultId),
   })
-  const pages = pagesQ.data?.pages ?? pagesQ.data?.items ?? []
+  const pages = pagesQ.data?.pages ?? pagesQ.data?.items ?? EMPTY_PAGES
+  const resolveGraphTarget = useCallback(
+    (cur: string, raw: string) => resolveWikiTarget(pages, cur, raw, 'wikilink'),
+    [pages],
+  )
 
   const pageQ = useQuery({
     queryKey: ['wiki-page', project?.id ?? 'global', vaultId, activePath],
@@ -163,7 +169,25 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
 
   const openPage = (path: string) => guardUnsaved(() => { setEditTarget(null); setActivePath(path); setMode('read'); setPickerOpen(false) })
   const openHome = () => guardUnsaved(() => { setEditTarget(null); setMode('home'); setPickerOpen(false) })
-  const openGraph = () => guardUnsaved(() => { setEditTarget(null); setMode('graph'); setPickerOpen(false) })
+  const openGraph = (focusPath?: string) => guardUnsaved(() => {
+    setEditTarget(null)
+    setGraphFocus(focusPath ? { path: focusPath, scope: 'local' } : { scope: 'global' })
+    setMode('graph')
+    setPickerOpen(false)
+  })
+  const editPageFromGraph = async (path: string) => {
+    if (!vault || readOnly) return
+    try {
+      const full = await qc.fetchQuery({
+        queryKey: ['wiki-page', project?.id ?? 'global', vault.id, path],
+        queryFn: () => api<FullPage>(`/api/wiki/page?${buildWikiPageParams({ vaultId: vault.id, path, projectId: project?.id })}`),
+      })
+      setActivePath(full.path)
+      setEditTarget({ path: full.path, title: full.title, page: full })
+      setEditorDirty(false)
+      setMode('edit')
+    } catch (err) { toast(err as Error) }
+  }
 
   const openCreateDialog = (prefill?: string) => guardUnsaved(() => {
     const initial = prefill !== undefined ? prefill : defaultFolder
@@ -349,7 +373,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
             )}
       </div>
       <div className="flex items-center justify-between gap-1 border-t border-border-subtle pt-2">
-        <Button size="sm" variant="ghost" active={mode === 'graph'} onClick={openGraph}><Network className={ICO} aria-hidden="true" /><span>{t('知识图谱', 'Graph')}</span></Button>
+        <Button size="sm" variant="ghost" active={mode === 'graph'} onClick={() => openGraph()}><Network className={ICO} aria-hidden="true" /><span>{t('知识图谱', 'Graph')}</span></Button>
         <Menu align="end" side="top" trigger={<Button size="icon" variant="ghost" aria-label={t('目录选项', 'Tree options')}><Ellipsis className={ICO} aria-hidden="true" /></Button>}>
           <MenuItem icon={inclDep ? <Check className={ICO} /> : undefined} onSelect={() => setInclDep((prev) => !prev)}>{t('包含历史废弃页', 'Include deprecated pages')}</MenuItem>
           <MenuSeparator />
@@ -427,7 +451,20 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
                   {mode === 'graph' ? (
                     <div className="rounded-card border border-border bg-card p-4 sm:p-5">
                       <Suspense fallback={<LoadingState />}>
-                        <WikiGraph pages={pages} activePath={activePath} onSelectPage={openPage} resolveTarget={(cur, raw) => resolveWikiTarget(pages, cur, raw, 'wikilink')} />
+                        <WikiGraph
+                          pages={pages}
+                          activePath={activePath}
+                          onSelectPage={openPage}
+                          onEditPage={readOnly ? undefined : (p) => void editPageFromGraph(p)}
+                          resolveTarget={resolveGraphTarget}
+                          vault={vault}
+                          projects={state.projects}
+                          currentProject={project}
+                          folderLabels={folderLabels}
+                          readOnly={readOnly}
+                          initialFocusPath={graphFocus.path}
+                          initialScope={graphFocus.scope}
+                        />
                       </Suspense>
                     </div>
                   ) : mode === 'edit' && editTarget && !readOnly ? (
@@ -452,7 +489,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
                       syncBusy={syncBusy} lintBusy={lintBusy} lintResult={lintResult}
                       onSelectPage={openPage} onCreatePage={(f) => openCreateDialog(f)}
                       onSync={() => void syncVault()} onRunLint={() => void runLint()}
-                      onOpenManage={() => setManageOpen(true)} onOpenGraph={openGraph}
+                      onOpenManage={() => setManageOpen(true)} onOpenGraph={() => openGraph()}
                     />
                   ) : pageQ.isLoading ? (
                     <div className="rounded-card border border-border bg-card p-6"><LoadingState label={tr('正在读取页面…')} /></div>
@@ -465,7 +502,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
                         project={project} projects={state.projects} readOnly={readOnly} compact={compact}
                         onSelectPath={openPage} onGoHome={openHome}
                         onEdit={(p) => { if (!readOnly) { setEditTarget({ path: p.path, title: p.title, page: p }); setEditorDirty(false); setMode('edit') } }}
-                        onMove={openMoveDialog} onDelete={confirmDeletePage} onOpenGraph={openGraph}
+                        onMove={openMoveDialog} onDelete={confirmDeletePage} onOpenGraph={(p) => openGraph(p)}
                         onReverted={async () => { await invalidateWiki() }}
                       />
                     </div>

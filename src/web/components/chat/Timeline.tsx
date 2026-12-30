@@ -8,7 +8,7 @@ import { useStickToBottom } from 'use-stick-to-bottom'
 import type { Entry, FileRef, Project, SideQuestionQuote } from '../../../contracts/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { copyText } from '../../lib/ui-helpers.ts'
-import { Button, Lozenge, cn } from '../ui/primitives.tsx'
+import { AlertDialog, Button, Lozenge, Skeleton, Tooltip, cn } from '../ui/index.ts'
 import { AttachmentLightbox } from './AttachmentLightbox.tsx'
 import { ChatEmptyState } from './ChatEmptyState.tsx'
 import { MarkdownContent } from './MarkdownContent.tsx'
@@ -123,41 +123,43 @@ function CalloutBanner({ callout, interrupted, timelineKey, className }: {
 function TurnFilesStrip({ files, onOpenFile }: { files: TurnFileRef[]; onOpenFile: (href: string) => void }) {
   const { tr, trLabel } = useLocale()
   return (
-    <div role="group" aria-label={trLabel(undefined, '本回合关联文件')} className="flex flex-wrap items-center gap-1.5 pt-1">
+    <div role="group" aria-label={trLabel('Files in this turn', '本回合关联文件')} className="flex flex-wrap items-center gap-1.5 pt-1">
       {files.map((file) => {
         const FileIcon = file.action === 'created' ? FilePlus2 : file.action === 'modified' ? FilePenLine : FileText
         const lineBadge = !file.lineStart ? null : file.lineEnd && file.lineEnd !== file.lineStart ? `:L${file.lineStart}-L${file.lineEnd}` : `:L${file.lineStart}`
         const href = !file.lineStart ? file.path : file.lineEnd && file.lineEnd !== file.lineStart ? `${file.path}#L${file.lineStart}-L${file.lineEnd}` : `${file.path}#L${file.lineStart}`
         const actionBadge = file.action === 'created' ? tr('新建') : file.action === 'modified' ? tr('修改') : null
         return (
-          <button
-            key={`${file.path}:${file.lineStart ?? ''}`} type="button" title={file.path} onClick={() => onOpenFile(href)}
-            className="inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] max-w-[260px] items-center gap-1.5 rounded-control border border-border-subtle bg-card px-2 py-0.5 text-caption text-content hover:border-accent-stroke hover:bg-hover transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+          <Tooltip
+            key={`${file.path}:${file.lineStart ?? ''}`}
+            className="max-w-[min(460px,90vw)]"
+            content={<span translate="no" className="block break-all font-code text-caption">{file.path}{lineBadge ?? ''}</span>}
           >
-            <FileIcon className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
-            <span translate="no" className="truncate font-code text-caption text-content">{file.name}</span>
-            {lineBadge && <span translate="no" className="shrink-0 font-code text-micro text-content-tertiary tabular">{lineBadge}</span>}
-            {actionBadge && (
-              <span className={cn(
-                'shrink-0 rounded-lozenge border px-1 py-px text-micro font-medium',
-                file.action === 'created'
+            <button
+              type="button" onClick={() => onOpenFile(href)}
+              className="inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] max-w-[260px] items-center gap-1.5 rounded-control border border-border-subtle bg-card px-2 py-0.5 text-caption text-content hover:border-accent-stroke hover:bg-hover transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+            >
+              <FileIcon className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+              <span translate="no" className="truncate font-code text-caption text-content">{file.name}</span>
+              {lineBadge && <span translate="no" className="shrink-0 font-code text-micro text-content-tertiary tabular">{lineBadge}</span>}
+              {actionBadge && (
+                <span className={cn('shrink-0 rounded-lozenge border px-1 py-px text-micro font-medium', file.action === 'created'
                   ? 'border-status-success-stroke bg-status-success-bg text-status-success-fg'
-                  : 'border-status-info-stroke bg-status-info-bg text-status-info-fg',
-              )}>
-                {actionBadge}
-              </span>
-            )}
-          </button>
+                  : 'border-status-info-stroke bg-status-info-bg text-status-info-fg')}>{actionBadge}</span>
+              )}
+            </button>
+          </Tooltip>
         )
       })}
     </div>
   )
 }
 
-function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpenLightbox, onRetryFailed }: {
+function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpenLightbox, onRetryFailed, onResendUnconfirmed }: {
   item: UserTimelineItem; deferCls?: string; clock: Intl.DateTimeFormat
   onQuote: (q: SideQuestionQuote) => void; onSideQuestion?: (q: SideQuestionQuote) => void
-  onOpenLightbox: (files: FileRef[], index: number) => void; onRetryFailed?: (entry: Entry) => void
+  onOpenLightbox: (files: FileRef[], index: number) => void
+  onRetryFailed?: (entry: Entry) => void; onResendUnconfirmed?: (entry: Entry) => void
 }) {
   const { tr, trLabel } = useLocale()
   const r = item.receipt
@@ -228,8 +230,13 @@ function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpe
           {isFailed && onRetryFailed && (
             <Button size="sm" variant="ghost" data-testid="retry-failed-btn" onClick={() => onRetryFailed(item.entry)}
               className="[@media(pointer:fine)]:min-h-[24px] px-1.5 py-0 text-caption font-medium text-status-danger-fg hover:bg-status-danger-bg">
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              <span>{tr('重试')}</span>
+              <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>{tr('重试')}</span>
+            </Button>
+          )}
+          {isUnconfirmed && onResendUnconfirmed && (
+            <Button size="sm" variant="ghost" data-testid="resend-unconfirmed-btn" onClick={() => onResendUnconfirmed(item.entry)}
+              className="[@media(pointer:fine)]:min-h-[24px] px-1.5 py-0 text-caption font-medium text-status-warning-fg hover:bg-status-warning-bg">
+              <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>{trLabel('Resend', '重新发送')}</span>
             </Button>
           )}
           <span className={cn('inline-flex items-center gap-0.5', REVEAL_CLS)}>
@@ -289,6 +296,7 @@ export function Timeline({
   const readyToPrefetchRef = useRef(false)
   const sentinelIntersectingRef = useRef(false)
   const pendingRestoreRef = useRef<{ scrollKey: string; savedTop: number | null } | null>(null)
+  const lastScrollPosRef = useRef<{ scrollKey: string; scrollTop: number; nearBottom: boolean } | null>(null)
   const pendingAnchorRef = useRef<ScrollAnchor | null>(null)
   const prevLoadingEarlierRef = useRef(loadingEarlier)
   const maxSeenSeqRef = useRef(0)
@@ -303,6 +311,8 @@ export function Timeline({
   const [spliceAnchorKey, setSpliceAnchorKey] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<{ files: FileRef[]; index: number } | null>(null)
   const [selMenu, setSelMenu] = useState<SelectionMenu | null>(null)
+  const [resendTarget, setResendTarget] = useState<Entry | null>(null)
+  const [showSkeleton, setShowSkeleton] = useState(false)
 
   const setScrollEl = useCallback((el: HTMLDivElement | null) => { scrollerRef.current = el; stickScrollRef(el); setScrollerNode(el) }, [stickScrollRef])
   const setContentEl = useCallback((el: HTMLDivElement | null) => { logRef.current = el; stickContentRef(el) }, [stickContentRef])
@@ -413,8 +423,8 @@ export function Timeline({
 
   useEffect(() => { onBusyChange(activeBusy) }, [activeBusy, onBusyChange])
 
-  useEffect(() => {
-    setSelMenu(null); setUnreadCount(0); setSpliceAnchorKey(null)
+  useLayoutEffect(() => {
+    setSelMenu(null); setUnreadCount(0); setSpliceAnchorKey(null); setResendTarget(null)
     readyToPrefetchRef.current = false; sentinelIntersectingRef.current = false
     pendingAnchorRef.current = null; maxSeenSeqRef.current = 0
     knownTailKeysRef.current = new Set(); warmKeysRef.current = new Set()
@@ -426,10 +436,14 @@ export function Timeline({
       stickState.escapedFromLock = false; stickState.isAtBottom = true
     }
     return () => {
+      if (pendingRestoreRef.current?.scrollKey === scrollKey) return
+      const pos = lastScrollPosRef.current
+      if (pos && pos.scrollKey === scrollKey) {
+        sessionStorage.setItem(scrollKey, String(pos.nearBottom ? 0 : Math.round(pos.scrollTop) + 1)); return
+      }
       const s = scrollerRef.current
       if (!s) return
-      const atBot = stickState.isAtBottom || stickState.isNearBottom
-      sessionStorage.setItem(scrollKey, String(atBot ? 0 : Math.round(s.scrollTop) + 1))
+      sessionStorage.setItem(scrollKey, String((stickState.isAtBottom || stickState.isNearBottom) ? 0 : Math.round(s.scrollTop) + 1))
     }
   }, [scrollKey, stopScroll, stickState])
 
@@ -446,9 +460,11 @@ export function Timeline({
       stickState.scrollTop = Math.min(restore.savedTop, Math.max(0, s.scrollHeight - s.clientHeight))
       stickState.lastScrollTop = s.scrollTop
       stickState.escapedFromLock = true; stickState.isAtBottom = false
+      lastScrollPosRef.current = { scrollKey, scrollTop: s.scrollTop, nearBottom: false }
     } else {
       stickState.escapedFromLock = false; stickState.isAtBottom = true
       stickState.scrollTop = s.scrollHeight; stickState.lastScrollTop = s.scrollTop
+      lastScrollPosRef.current = { scrollKey, scrollTop: s.scrollTop, nearBottom: true }
       void scrollToBottom({ animation: 'instant' })
     }
     setCanScroll(s.scrollHeight > s.clientHeight + 24)
@@ -486,6 +502,7 @@ export function Timeline({
       }
       stickState.animation = undefined; stickState.escapedFromLock = true; stickState.isAtBottom = false
       stickState.scrollTop = nextTop; stickState.lastScrollTop = s.scrollTop
+      lastScrollPosRef.current = { scrollKey: latestRef.current.scrollKey, scrollTop: s.scrollTop, nearBottom: false }
     }
     userScrolledPrependRef.current = false
     alignToAnchor(true)
@@ -535,6 +552,12 @@ export function Timeline({
     return () => ro.disconnect()
   }, [scrollerNode])
 
+  useEffect(() => {
+    if (hasItems || initialLoaded) { setShowSkeleton(false); return }
+    const timer = window.setTimeout(() => setShowSkeleton(true), 120)
+    return () => window.clearTimeout(timer)
+  }, [hasItems, initialLoaded, scrollKey])
+
   useEffect(() => { if (isAtBottom || isNearBottom) setUnreadCount(0) }, [isAtBottom, isNearBottom])
 
   useEffect(() => {
@@ -567,6 +590,7 @@ export function Timeline({
 
   const scrollToLatest = useCallback(() => {
     setUnreadCount(0)
+    lastScrollPosRef.current = { scrollKey: latestRef.current.scrollKey, scrollTop: scrollerRef.current?.scrollTop ?? 0, nearBottom: true }
     void scrollToBottom({ animation: prefersReducedMotion ? 'instant' : 'smooth', ignoreEscapes: false })
   }, [prefersReducedMotion, scrollToBottom])
 
@@ -599,17 +623,18 @@ export function Timeline({
         }}
         onScroll={(e) => {
           setSelMenu(null)
-          const s = e.currentTarget
+          const s = e.currentTarget, nearBottom = s.scrollHeight - s.scrollTop - s.clientHeight <= 70
+          if (pendingRestoreRef.current?.scrollKey !== latestRef.current.scrollKey) lastScrollPosRef.current = { scrollKey: latestRef.current.scrollKey, scrollTop: s.scrollTop, nearBottom }
           setCanScroll(s.scrollHeight > s.clientHeight + 24)
           if (latestRef.current.loadingEarlier && pendingAnchorRef.current) pendingAnchorRef.current = captureScrollAnchor()
-          if (s.scrollHeight - s.scrollTop - s.clientHeight <= 70) setUnreadCount(0)
+          if (nearBottom) setUnreadCount(0)
           if (s.scrollTop <= 500) maybePrefetch(false)
         }}
         className="timeline-scroller flex min-w-0 flex-1 flex-col overflow-y-auto px-5 pt-3 pb-6 sm:px-8"
       >
         <div ref={setContentEl} role="log" aria-label={tr('对话记录')} className={cn(
           'timeline mx-auto flex w-full min-w-0 max-w-[var(--content-max-chat)] flex-col gap-7 pb-4',
-          !hasItems && 'my-auto flex-1 justify-center',
+          !hasItems && initialLoaded && 'my-auto flex-1 justify-center',
         )}>
           {hasItems && (
             <div className="timeline-top-slot flex flex-col">
@@ -642,11 +667,21 @@ export function Timeline({
             </div>
           )}
 
-          {!hasItems && (
+          {!hasItems && initialLoaded && (
             <ChatEmptyState
               project={project} projectName={projectName} envLabel={envLabel} skillTrigger={skillTrigger}
               onOpenLocation={onOpenLocation} onInsertTrigger={onInsertTrigger} onOpenSideQuestion={onOpenSideQuestion}
             />
+          )}
+          {!hasItems && !initialLoaded && showSkeleton && (
+            <div role="status" aria-busy="true" aria-label={tr('正在读取…')} data-testid="timeline-loading-skeleton"
+              className="mx-auto flex w-full max-w-[var(--content-max-chat)] flex-col gap-5 py-6">
+              <div className="ml-auto flex w-[48%] flex-col items-end gap-2"><Skeleton className="h-9 w-full rounded-2xl" /></div>
+              <div className="flex w-[76%] flex-col gap-2">
+                <Skeleton className="h-4 w-5/6" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-2/3" />
+              </div>
+              <div className="ml-auto flex w-[36%] flex-col items-end gap-2"><Skeleton className="h-9 w-full rounded-2xl" /></div>
+            </div>
           )}
 
           {items.map((item, itemIdx) => {
@@ -670,34 +705,27 @@ export function Timeline({
               )
             }
             if (item.kind === 'callout') {
-              return <CalloutBanner key={item.key} timelineKey={item.key} className={deferCls} callout={{ tone: item.tone, title: item.title, detail: item.detail }} />
+              return <CalloutBanner key={item.key} timelineKey={item.key} className={deferCls}
+                callout={{ tone: item.tone, title: item.title, detail: item.detail }} />
             }
             if (item.kind === 'note') {
-              return (
-                <div key={item.key} data-timeline-key={item.key} className={cn('text-caption', item.tone === 'danger' ? 'text-status-danger-fg' : item.tone === 'warning' ? 'text-status-warning-fg' : 'text-content-tertiary', deferCls)}>
-                  {item.text}
-                </div>
-              )
+              const toneCls = item.tone === 'danger' ? 'text-status-danger-fg'
+                : item.tone === 'warning' ? 'text-status-warning-fg' : 'text-content-tertiary'
+              return <div key={item.key} data-timeline-key={item.key} className={cn('text-caption', toneCls, deferCls)}>{item.text}</div>
             }
             if (item.kind === 'request') return <div key={item.key} data-timeline-key={item.key}><QuestionCard entry={item.entry} /></div>
             if (item.kind === 'user') {
               return (
-                <UserMessageItem
-                  key={item.key} item={item} deferCls={deferCls} clock={clock}
-                  onQuote={onQuote} onSideQuestion={onSideQuestion}
-                  onOpenLightbox={(files, index) => setLightbox({ files, index })}
-                  onRetryFailed={onRetryFailed}
-                />
+                <UserMessageItem key={item.key} item={item} deferCls={deferCls} clock={clock} onQuote={onQuote}
+                  onSideQuestion={onSideQuestion} onOpenLightbox={(files, index) => setLightbox({ files, index })}
+                  onRetryFailed={onRetryFailed} onResendUnconfirmed={onRetryFailed ? setResendTarget : undefined} />
               )
             }
 
             if (!item.busy && !item.text.trim() && item.steps.length === 0 && !item.callout && !item.badge) return null
-
             const showActivity = item.steps.length > 0 || (item.busy && !item.text.trim())
             const isLatestAssistant = item.key === latestCompletedTurnKey
-            const assistantQuote: SideQuestionQuote | null = item.text.trim()
-              ? { text: item.text, role: 'assistant', entryId: item.key }
-              : null
+            const assistantQuote: SideQuestionQuote | null = item.text.trim() ? { text: item.text, role: 'assistant', entryId: item.key } : null
             const turnFiles = onOpenFile ? extractTurnFiles(item.steps, item.text) : []
 
             return (
@@ -709,17 +737,12 @@ export function Timeline({
                   </div>
                 )}
                 {turnFiles.length > 0 && onOpenFile && <TurnFilesStrip files={turnFiles} onOpenFile={onOpenFile} />}
-                {item.callout && (
-                  <CalloutBanner callout={item.callout} interrupted={item.callout.title === tr('本回合已中断')} />
-                )}
+                {item.callout && <CalloutBanner callout={item.callout} interrupted={item.callout.title === tr('本回合已中断')} />}
                 {!item.busy && (
                   <div className={cn('flex min-h-[28px] items-center gap-1 text-caption text-content-tertiary', isLatestAssistant ? 'opacity-100' : REVEAL_CLS)}>
                     <time className="mr-1 tabular">{clock.format(item.endTime)}</time>
                     {assistantQuote && (
-                      <>
-                        <CopyBtn text={item.text} />
-                        <QuoteActions quote={assistantQuote} onQuote={onQuote} onSideQuestion={onSideQuestion} />
-                      </>
+                      <><CopyBtn text={item.text} /><QuoteActions quote={assistantQuote} onQuote={onQuote} onSideQuestion={onSideQuestion} /></>
                     )}
                   </div>
                 )}
@@ -761,6 +784,13 @@ export function Timeline({
       </button>
 
       <AttachmentLightbox files={lightbox?.files ?? []} initialIndex={lightbox?.index ?? 0} open={Boolean(lightbox)} onOpenChange={(v) => { if (!v) setLightbox(null) }} />
+      <AlertDialog
+        open={Boolean(resendTarget)} onOpenChange={(v) => { if (!v) setResendTarget(null) }}
+        title={trLabel('Resend unconfirmed message', '重新发送未确认消息')}
+        description={trLabel('Delivery was not confirmed — resending may execute it twice — confirm resend?', '该消息尚未确认送达，直接重发可能重复执行。确认重新发送吗？')}
+        confirmLabel={trLabel('Confirm resend', '确认重新发送')}
+        onConfirm={() => { const t = resendTarget; setResendTarget(null); if (t) onRetryFailed?.(t) }}
+      />
     </div>
   )
 }

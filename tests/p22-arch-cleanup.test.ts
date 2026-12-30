@@ -565,7 +565,7 @@ test('Pillar 4 (Audit Cleanups): usage filters, read_skill pin, webhook DND+Lead
   assert.ok(existsSync(join(wikiLocation(host.hub, regVault.id), '.git')), 'wiki.vault.register must initialize git repo')
 
   const tHook = host.hub.topic({ project: parentProj.id, name: 'Hooks' })
-  await applyProp('inbound.create', { topic: tHook.id, name: 'CI', kind: 'tycho-v1', mode: 'record' })
+  await applyProp('inbound.create', { topic: tHook.id, name: 'CI', kind: 'tycho-v1', mode: 'session', instruction: 'Handle CI event' })
   const createdSrc = host.store.listImSources<any>().find((s) => s.name === 'CI')!
   assert.equal(host.store.getMeta<any>('im-source-meta', createdSrc.id)?.enabled, true)
   await applyProp('inbound.toggle', { id: createdSrc.id, enabled: false })

@@ -11,7 +11,6 @@
     "src/contracts/**/*.ts",
     "src/drivers/**/*.ts",
     "src/host/**/*.ts",
-    "src/migration/**/*.ts",
     "src/modules/**/*.ts",
     "src/node/**/*.ts",
     "src/store/**/*.ts",

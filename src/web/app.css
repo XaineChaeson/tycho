@@ -1,7 +1,8 @@
 /* Tycho 3.0 Tailwind CSS v4 Entry — Preflight Disabled, 100% Bound to tokens.css */
-@layer theme, tokens, base, components, utilities;
+@layer theme, tokens, xyflow, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "./tokens.css" layer(tokens);
+@import "@xyflow/react/dist/base.css";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./**/*.{ts,tsx,html}";
 
@@ -520,4 +521,114 @@
 
   /* Legacy installed Tauri shell z-index safety net (below drawer 20/30, popover 40, modal 50, toast 60) */
   #tycho-desktop-update-bar { z-index: var(--z-update, 15) !important; }
+}
+
+@layer components {
+  /* Tycho Wiki Knowledge Graph (@xyflow/react) — bound 100% to tokens.css */
+  .tycho-wiki-flow .react-flow {
+    --xy-background-color: var(--surface-ground);
+    --xy-background-pattern-dots-color: color-mix(in oklab, var(--stroke-strong) 42%, transparent);
+    --xy-background-pattern-lines-color: var(--stroke-subtle);
+    --xy-edge-stroke: var(--stroke-strong);
+    --xy-edge-stroke-width: 1.4;
+    --xy-edge-stroke-selected: var(--accent);
+    --xy-node-color: var(--ink-primary);
+    --xy-node-border: 1px solid var(--stroke-default);
+    --xy-node-border-selected: 1px solid var(--accent);
+    --xy-handle-background-color: transparent;
+    --xy-selection-background-color: color-mix(in oklab, var(--accent) 10%, transparent);
+    --xy-selection-border: 1px solid var(--accent-stroke);
+    --xy-minimap-background-color: var(--surface-overlay);
+    --xy-minimap-mask-background-color: color-mix(in oklab, var(--surface-rail) 72%, transparent);
+    --xy-minimap-mask-stroke-color: var(--accent-stroke);
+    --xy-minimap-mask-stroke-width: 1.25;
+    --xy-minimap-node-background-color: var(--surface-subtle);
+    --xy-minimap-node-stroke-color: var(--stroke-default);
+    --xy-minimap-node-stroke-width: 1;
+    font-family: var(--font-sans);
+  }
+  .tycho-wiki-flow .react-flow__controls {
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--stroke-default);
+    background-color: var(--surface-overlay);
+    box-shadow: var(--shadow-md);
+  }
+  .tycho-wiki-flow .react-flow__controls-button {
+    width: var(--control-md);
+    height: var(--control-md);
+    border: 0;
+    border-bottom: 1px solid var(--stroke-subtle);
+    background-color: var(--surface-overlay);
+    color: var(--ink-secondary);
+    cursor: pointer;
+    transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+  }
+  .tycho-wiki-flow .react-flow__controls-button:last-child {
+    border-bottom: 0;
+  }
+  .tycho-wiki-flow .react-flow__controls-button:hover {
+    background-color: var(--surface-hover);
+    color: var(--ink-primary);
+  }
+  .tycho-wiki-flow .react-flow__controls-button:focus-visible {
+    outline: 2px solid var(--stroke-focus);
+    outline-offset: -2px;
+  }
+  @media (pointer: coarse) {
+    .tycho-wiki-flow .react-flow__controls-button {
+      width: var(--control-touch);
+      height: var(--control-touch);
+    }
+  }
+  .tycho-wiki-flow .react-flow__minimap {
+    overflow: hidden;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--stroke-default);
+    box-shadow: var(--shadow-md);
+  }
+  .tycho-wiki-flow .react-flow__node {
+    transition: opacity var(--duration-fast) var(--ease-standard);
+  }
+  .tycho-wiki-flow .react-flow__node.tycho-flow-dimmed,
+  .tycho-wiki-flow .tycho-flow-dimmed {
+    opacity: 0.45;
+  }
+  .tycho-wiki-flow .tycho-flow-deprecated {
+    opacity: 0.62;
+  }
+  .tycho-wiki-flow .react-flow__handle {
+    width: 6px;
+    height: 6px;
+    min-width: 6px;
+    min-height: 6px;
+    border: 0;
+    background-color: transparent;
+    pointer-events: none;
+  }
+  .tycho-wiki-flow .react-flow__edge {
+    pointer-events: none;
+  }
+  .tycho-wiki-flow .react-flow__edge-path {
+    transition: stroke var(--duration-fast) var(--ease-standard), opacity var(--duration-fast) var(--ease-standard), stroke-width var(--duration-fast) var(--ease-standard);
+  }
+  .tycho-wiki-flow .react-flow__edge.tycho-edge-dimmed .react-flow__edge-path {
+    opacity: 0.16;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tycho-wiki-flow .react-flow__edge.animated path {
+      animation: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .tycho-wiki-flow .react-flow__controls,
+    .tycho-wiki-flow .react-flow__minimap {
+      border-color: CanvasText;
+      box-shadow: none;
+    }
+    .tycho-wiki-flow .react-flow__node.tycho-flow-dimmed,
+    .tycho-wiki-flow .tycho-flow-dimmed {
+      opacity: 1;
+    }
+  }
 }

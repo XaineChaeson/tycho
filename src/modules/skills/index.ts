@@ -20,15 +20,10 @@ export type Grant = {
   source: string; slug: string; revision: string; machines: string[]
   pendingRevision?: string; removedUpstream?: boolean; pendingDiff?: SkillDiffSummary; previousRevision?: string
 }
-export type LegacySkill = {
-  slug: string; source: string; machines: string[]; projects: string[]; enabled: boolean
-  quarantined?: boolean; loading?: string; revision: string
-}
 export type NodeSkillSyncState = { syncedAt: number; revisions: Record<string, string> }
 export type Registry = {
   sources: Source[]
   grants: Grant[]
-  legacySkills: LegacySkill[]
   nodeSync: Record<string, NodeSkillSyncState>
 }
 export type SkillDetail = {
@@ -219,51 +214,6 @@ export function listNodeSync(store: Store): Record<string, NodeSkillSyncState> {
   return out
 }
 
-export function listLegacySkills(store: Store): LegacySkill[] {
-  const sourceIds = new Set(store.listSkillSources<Source>().map((s) => s.id))
-  const grants = store.listSkillGrants<Grant>()
-  const grantByKey = new Map(grants.map((g) => [skillKey(g.source, g.slug), g]))
-  const out = new Map<string, LegacySkill>()
-  const rows = store
-    .stmt('SELECT key, value_json FROM meta_kv WHERE namespace = ? ORDER BY rowid')
-    .all('legacy-skill-registry') as Array<{ key: string; value_json: string }>
-  for (const row of rows) {
-    const entry = JSON.parse(row.value_json) as Record<string, any>
-    const slug = typeof entry.slug === 'string' && entry.slug ? entry.slug : String(row.key)
-    const source = typeof entry.source === 'string' && entry.source ? entry.source : 'legacy-local'
-    if (sourceIds.has(source)) continue
-    const key = skillKey(source, slug)
-    const grant = grantByKey.get(key)
-    const machines = grant?.machines ?? (Array.isArray(entry.machines) ? entry.machines.map(String) : [])
-    const rawProjects = Array.isArray(entry.projectIds) ? entry.projectIds : Array.isArray(entry.projects) ? entry.projects : []
-    const quarantined = Boolean(entry.quarantined)
-    out.set(key, {
-      slug,
-      source,
-      machines,
-      projects: rawProjects.map(String),
-      enabled: entry.enabled !== false && !quarantined,
-      ...(quarantined ? { quarantined: true } : {}),
-      ...(typeof entry.loading === 'string' && entry.loading ? { loading: entry.loading } : {}),
-      revision: grant?.revision ?? (typeof entry.revision === 'string' && entry.revision ? entry.revision : 'legacy'),
-    })
-  }
-  for (const grant of grants) {
-    if (sourceIds.has(grant.source)) continue
-    const key = skillKey(grant.source, grant.slug)
-    if (out.has(key)) continue
-    out.set(key, {
-      slug: grant.slug,
-      source: grant.source,
-      machines: grant.machines,
-      projects: [],
-      enabled: true,
-      revision: grant.revision,
-    })
-  }
-  return [...out.values()]
-}
-
 // Only an explicit registration or refresh can advance the published Git revision.
 export async function update(store: Store, body: Partial<Source> & { action: string }) {
   const creating = body.action === 'register', id = creating ? uid() : required(body.id), dir = cacheDir(store, id)
@@ -419,17 +369,7 @@ export function catalog(store: Store, node: string) {
   return store.listSkillGrants<Grant>().flatMap((item) => {
     if (!item.machines.includes(node)) return []
     const src = store.getSkillSource<Source>(item.source)
-    if (!src) {
-      const legacy = store.getMeta<Record<string, any>>('legacy-skill-registry', item.slug)
-      const rawProjects = Array.isArray(legacy?.projectIds) ? legacy.projectIds : Array.isArray(legacy?.projects) ? legacy.projects : []
-      return [{
-        slug: item.slug, name: item.slug, description: '',
-        bytes: 0, files: 0, revision: item.revision,
-        source: item.source, legacy: true as const,
-        enabled: legacy ? legacy.enabled !== false && !legacy.quarantined : true,
-        projects: rawProjects.map(String),
-      }]
-    }
+    if (!src) return []
     const exact = src.skills.find((s) => s.slug === item.slug && s.revision === item.revision)
     if (exact) return [{ ...exact, source: item.source }]
     const pending = store.getMeta<PendingSkillUpdate>(PENDING_NS, skillKey(item.source, item.slug))
@@ -670,7 +610,6 @@ export const route: Route = ({ method, url, body, store }) => {
     return {
       sources: store.listSkillSources<Source>(),
       grants: listGrants(store),
-      legacySkills: listLegacySkills(store),
       nodeSync: listNodeSync(store),
     } satisfies Registry
   }

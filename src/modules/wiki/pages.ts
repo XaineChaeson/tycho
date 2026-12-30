@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isMap, parseDocument } from 'yaml'
 import { ensure, required } from '../../contracts/errors.ts'
@@ -135,6 +136,191 @@ export const canWritePath = (v: Vault, policy: AccessPolicy, path: string, manua
 export const parseReviewAfter = (v: unknown) =>
   v instanceof Date ? v.getTime() : typeof v === 'string' && v.trim() ? Date.parse(v.trim()) : NaN
 
+const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+
+function countPrecedingBackslashes(text: string, idx: number): number {
+  let n = 0
+  for (let i = idx - 1; i >= 0 && text[i] === '\\'; i--) n++
+  return n
+}
+
+function stripMarkdownCode(body: string): string {
+  const lines = body.split(/\r?\n/)
+  let fenceChar = ''
+  let fenceLen = 0
+  const outsideFence: string[] = []
+  for (const line of lines) {
+    const m = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)
+    if (!fenceChar) {
+      if (m) {
+        fenceChar = m[1]![0]!
+        fenceLen = m[1]!.length
+        outsideFence.push('')
+        continue
+      }
+      outsideFence.push(line)
+    } else {
+      const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`)
+      if (closeRe.test(line)) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      outsideFence.push('')
+    }
+  }
+  const joined = outsideFence.join('\n')
+  let out = ''
+  for (let i = 0; i < joined.length; ) {
+    if (joined[i] !== '`') {
+      out += joined[i++]!
+      continue
+    }
+    let ticks = 0
+    while (i + ticks < joined.length && joined[i + ticks] === '`') ticks++
+    let j = i + ticks
+    let found = -1
+    while (j < joined.length) {
+      if (joined[j] !== '`') { j++; continue }
+      let closeTicks = 0
+      while (j + closeTicks < joined.length && joined[j + closeTicks] === '`') closeTicks++
+      if (closeTicks === ticks) { found = j + closeTicks; break }
+      j += closeTicks
+    }
+    if (found !== -1) {
+      out += ' '.repeat(found - i)
+      i = found
+    } else {
+      out += joined.slice(i, i + ticks)
+      i += ticks
+    }
+  }
+  return out
+}
+
+function normalizeRelativeMdLink(rawDest: string, pagePath: string): string | null {
+  const trimmed = rawDest.trim()
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || SCHEME_RE.test(trimmed)) return null
+  const bare = trimmed.split('#')[0]!.split('?')[0]!.trim().replaceAll('\\', '/')
+  if (!bare) return null
+  let decoded = bare
+  try { decoded = decodeURIComponent(bare) } catch {}
+  if (!/\.md$/i.test(decoded)) return null
+  const normPage = pagePath.replaceAll('\\', '/').replace(/^\/+/, '')
+  const dir = posix.dirname(normPage)
+  const joined = decoded.startsWith('/') ? decoded.replace(/^\/+/, '') : dir === '.' ? decoded : `${dir}/${decoded}`
+  const resolved = posix.normalize(joined).replace(/^\.\//, '')
+  if (!resolved || resolved === '.' || resolved === '..' || resolved.startsWith('../')) return null
+  if (resolved.toLowerCase() === normPage.toLowerCase()) return null
+  return resolved
+}
+
+export function extractLinks(body: string, pagePath: string): string[] {
+  const clean = stripMarkdownCode(body)
+  const out = new Set<string>()
+  for (const m of clean.matchAll(/\[\[([^#|\]]+)(?:[|#][^\]]*)?\]\]/g)) {
+    const target = m[1]!.trim()
+    if (target) out.add(target)
+  }
+  const n = clean.length
+  for (let i = 0; i < n; i++) {
+    if (clean[i] !== '[') continue
+    if (clean[i + 1] === '[' || (i > 0 && clean[i - 1] === '[')) continue
+    if (countPrecedingBackslashes(clean, i) % 2 === 1) continue
+    if (i > 0 && clean[i - 1] === '!' && countPrecedingBackslashes(clean, i - 1) % 2 === 0) continue
+
+    let j = i + 1
+    let bracketDepth = 1
+    while (j < n && bracketDepth > 0) {
+      if (clean[j] === '\\') { j += 2; continue }
+      if (clean[j] === '\n' && clean[j + 1] === '\n') break
+      if (clean[j] === '[') bracketDepth++
+      else if (clean[j] === ']') bracketDepth--
+      j++
+    }
+    if (bracketDepth !== 0 || clean[j] !== '(') continue
+
+    let k = j + 1
+    while (k < n && (clean[k] === ' ' || clean[k] === '\t')) k++
+    let dest = ''
+    let closed = false
+    if (clean[k] === '<') {
+      k++
+      const start = k
+      while (k < n && clean[k] !== '>' && clean[k] !== '\n') {
+        if (clean[k] === '\\') { k += 2; continue }
+        k++
+      }
+      if (clean[k] !== '>') continue
+      dest = clean.slice(start, k)
+      k++
+    } else {
+      const start = k
+      let parenDepth = 0
+      while (k < n) {
+        const ch = clean[k]!
+        if (ch === '\\') { k += 2; continue }
+        if (ch === '\n' || ch === ' ' || ch === '\t') break
+        if (ch === '(') parenDepth++
+        else if (ch === ')') {
+          if (parenDepth === 0) { closed = true; break }
+          parenDepth--
+        }
+        k++
+      }
+      dest = clean.slice(start, k)
+    }
+    if (!closed) {
+      while (k < n && clean[k] !== ')') {
+        if (clean[k] === '\\') { k += 2; continue }
+        if (clean[k] === '\n' && clean[k + 1] === '\n') break
+        k++
+      }
+      closed = clean[k] === ')'
+    }
+    if (!closed) continue
+    const normalized = normalizeRelativeMdLink(dest, pagePath)
+    if (normalized) out.add(normalized)
+    i = k
+  }
+  return [...out]
+}
+
+export function resolveWikiTarget(
+  allPages: ReadonlyArray<Pick<Page, 'path' | 'page_id' | 'title'>>,
+  curPath: string,
+  rawLink: string,
+): string | null {
+  const target = rawLink.split('|')[0]!.split('#')[0]!.split('?')[0]!.trim().replaceAll('\\', '/')
+  if (!target) return null
+  const lo = target.toLowerCase()
+  const isMd = lo.endsWith('.md')
+  const md = isMd ? target : `${target}.md`
+  const mdLo = md.toLowerCase()
+
+  const direct = allPages.find(
+    (p) => p.path.toLowerCase() === lo || p.path.toLowerCase() === mdLo || p.page_id.toLowerCase() === lo,
+  )
+  if (direct) return direct.path
+
+  const dir = posix.dirname(curPath.replaceAll('\\', '/').replace(/^\/+/, ''))
+  const relRaw = target.startsWith('/') ? target.replace(/^\/+/, '') : dir === '.' ? md : `${dir}/${md}`
+  const relNorm = posix.normalize(relRaw).replace(/^\.\//, '')
+  if (relNorm && !relNorm.startsWith('../')) {
+    const relLo = relNorm.toLowerCase()
+    const relHit = allPages.find((p) => p.path.toLowerCase() === relLo)
+    if (relHit) return relHit.path
+  }
+
+  if (!target.includes('/') && !isMd) {
+    const baseHit = allPages.find((p) => {
+      const base = p.path.split('/').pop()?.toLowerCase() ?? ''
+      return base === lo || base === mdLo || p.title.toLowerCase() === lo
+    })
+    if (baseHit) return baseHit.path
+  }
+  return null
+}
+
 export function describe(file: Blob, commit: string, v: Vault) {
   const { meta, header, body } = parse(file.content), { path, blob } = file
   const page_id = field(meta.page_id, field(meta.id)) || path.replace(/\.md$/i, '')
@@ -151,7 +337,7 @@ export function describe(file: Blob, commit: string, v: Vault) {
     ...(tags ? { tags } : {}),
     owner: meta.owner, scope: meta.scope, projects: meta.projects, machines: meta.machines, review_after: meta.review_after,
     search_phrases: meta.search_phrases, sources: meta.sources, superseded_by: meta.superseded_by,
-    links: [...new Set(Array.from(body.matchAll(/\[\[([^#|\]]+)(?:[|#][^\]]*)?\]\]/g), (m) => m[1].trim()))],
+    links: extractLinks(body, path),
     body, raw_frontmatter: header, locked_sections: locked(body), content_sha256,
     base_content_sha256: content_sha256, base_blob: blob, base_commit: commit,
     mutation_version: parseInt(content_sha256.slice(0, 12), 16),
@@ -181,15 +367,14 @@ export function summary(p: Page) {
 }
 
 export function lintPages(targetPages: Page[], allPages: Page[], rawByPath: Map<string, string>, now = Date.now()): LintIssue[] {
-  const targets = new Set<string>()
-  for (const p of allPages) { targets.add(p.path); targets.add(p.path.replace(/\.md$/i, '')); targets.add(p.page_id); targets.add(p.title) }
   const issues: LintIssue[] = []
   for (const p of targetPages) {
     if (CONFLICT_RE.test(rawByPath.get(p.path) ?? p.body)) issues.push({ kind: 'conflict_marker', path: p.path, message: '发现未解决的 Git 冲突标记' })
     if (p.status === 'deprecated') continue
     for (const link of p.links) {
-      if (!targets.has(link) && !targets.has(link.replace(/\.md$/i, ''))) {
-        issues.push({ kind: 'broken_link', path: p.path, target: link, message: `断链目标 [[${link}]] 不存在` })
+      if (!resolveWikiTarget(allPages, p.path, link)) {
+        const label = /\.md$/i.test(link) ? link : `[[${link}]]`
+        issues.push({ kind: 'broken_link', path: p.path, target: link, message: `断链目标 ${label} 不存在` })
       }
     }
     const due = parseReviewAfter(p.review_after)

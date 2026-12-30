@@ -2,10 +2,12 @@ import { ensure, required, uid } from '../../contracts/errors.ts'
 import type { Hub } from '../../host/hub.ts'
 import type { Request, Route } from '../../host/server.ts'
 import type { Store } from '../../store/store.ts'
+import { replayTurnBroadcastEvents, TURN_BROADCAST_NS, type TurnBroadcastRecord } from './broadcast.ts'
 import {
   alert,
   attach as coreAttach,
   getChannelToggles,
+  projectAvailable,
   pruneImRetention,
   readGroupContext,
   reconnect,
@@ -35,21 +37,17 @@ import {
   listRejections,
   makeSecret,
   MAX_GRACE_MS,
-  normalizeLeadRoutes,
   patchSourceMeta,
   progress,
   projectSource,
   publicRoute,
   saveKey,
-  scrubInboundText,
   testSource,
-  type ExternalDelivery,
   type Fire,
   type InboundDeliveryLog,
   type Source,
   type SourceMeta,
 } from './sources.ts'
-import { replayTurnBroadcastEvents, TURN_BROADCAST_NS, type TurnBroadcastRecord } from './broadcast.ts'
 import { service } from './wecom.ts'
 
 export {
@@ -58,7 +56,6 @@ export {
   getChannelToggles,
   getDndConfig,
   isQuietTime,
-  normalizeLeadRoutes,
   pruneImRetention,
   publicRoute,
   readGroupContext,
@@ -73,7 +70,6 @@ export {
   setDndConfig,
   setImHooks,
   TURN_BROADCAST_NS,
-  type ExternalDelivery,
   type ImTestResult,
   type InboundDeliveryLog,
   type TurnBroadcastRecord,
@@ -93,24 +89,6 @@ export function attach(hub: Hub, transport?: typeof fetch): () => void {
     clearInterval(digestTimer)
     stopCore()
   }
-}
-
-export function listExternalQueue(
-  store: Store,
-  opts: { project?: string; state?: string; limit?: number } = {},
-): ExternalDelivery[] {
-  const limit = Math.min(200, Math.max(1, opts.limit ?? 50))
-  const rows = (
-    opts.project
-      ? store
-          .stmt("SELECT value_json FROM meta_kv WHERE namespace = 'im-external-queue' AND scope = ? ORDER BY rowid DESC LIMIT ?")
-          .all(opts.project, limit)
-      : store
-          .stmt("SELECT value_json FROM meta_kv WHERE namespace = 'im-external-queue' ORDER BY rowid DESC LIMIT ?")
-          .all(limit)
-  ) as Array<{ value_json: string }>
-  const items = rows.map((r) => JSON.parse(r.value_json) as ExternalDelivery)
-  return opts.state ? items.filter((item) => item.state === opts.state) : items
 }
 
 function listRecentOutbox(store: Store, limit: number) {
@@ -185,8 +163,7 @@ export const route: Route = (req) => {
     const recentFires = store.listRecentImFires<Fire>(limit)
     const events = recentFires.map((f) => {
       const state = progress(req, f)
-      const preview =
-        previews.get(f.id) ?? scrubInboundText(store.getMeta<ExternalDelivery>('im-external-queue', f.id)?.text)
+      const preview = previews.get(f.id)
       return {
         id: f.id,
         fireId: f.id,
@@ -239,15 +216,6 @@ export const route: Route = (req) => {
     const project = url.searchParams.get('project') || undefined
     const config = getDndConfig(store, project)
     return { config, quiet: isQuietTime(config), pending: listDigestBuckets(store, project) }
-  }
-  if (method === 'GET' && action === 'external-queue') {
-    return {
-      items: listExternalQueue(store, {
-        project: url.searchParams.get('project') || undefined,
-        state: url.searchParams.get('state') || undefined,
-        limit: Number(url.searchParams.get('limit') || 50) || 50,
-      }),
-    }
   }
   if (method !== 'POST') return
 
@@ -302,18 +270,48 @@ export const route: Route = (req) => {
   }
   if (action === 'bind') {
     const bot = store.needImChannel<BotConfig>('bot').id
-    const topic = store.needTopic(required(body.topic))
-    ensure(!topic.archived && topic.project === body.project, '话题不属于此项目')
-    const actor = required(body.actor, '成员编号', 256)
     const group = body.group === true
+    const rawTopic = typeof body.topic === 'string' ? body.topic.trim() : ''
+    let projectId: string
+    let topicId = ''
+    if (group && !rawTopic) {
+      projectId = store.needProject(required(body.project, '项目编号')).id
+      ensure(projectAvailable(hub, projectId), '目标项目已失效', 409)
+    } else {
+      const topic = store.needTopic(required(rawTopic, '话题编号'))
+      ensure(!topic.archived && topic.project === body.project, '话题不属于此项目')
+      projectId = topic.project
+      topicId = topic.id
+    }
+    const actor = group
+      ? (body.actor ? required(body.actor, '成员编号', 256) : '')
+      : required(body.actor, '成员编号', 256)
     const chat = group ? required(body.chat, '群编号', 256) : actor
     const prior = store
-      .listImBindings<Binding>(topic.id)
-      .find((row) => row.bot === bot && row.chat === chat && row.actor === actor && row.group === group)
+      .listImBindings<Binding>(topicId)
+      .find(
+        (row) =>
+          row.bot === bot &&
+          row.project === projectId &&
+          row.chat === chat &&
+          row.actor === actor &&
+          row.group === group,
+      )
     if (prior) return prior
     return store.write(() =>
-      store.putImBinding<Binding>({ id: uid(), bot, chat, actor, group, project: topic.project, topic: topic.id }),
+      store.putImBinding<Binding>({ id: uid(), bot, chat, actor, group, project: projectId, topic: topicId }),
     )
+  }
+  if (action === 'binding/unbind-topic') {
+    const id = required(body.id, '绑定编号')
+    return store.write(() => {
+      const binding = store.needImBinding<Binding>(id)
+      ensure(binding.group === true, '仅支持解除群聊绑定的关联话题', 400, 'GROUP_BINDING_REQUIRED')
+      if (!binding.topic) return binding
+      const updated: Binding = { ...binding, topic: '' }
+      store.putImBinding(updated)
+      return updated
+    })
   }
   if (action === 'unbind') {
     const id = required(body.id)
@@ -423,7 +421,7 @@ export const route: Route = (req) => {
         const nextMeta: SourceMeta = { ...prevMeta }
         if (nextMeta.needsSecret) {
           delete nextMeta.needsSecret
-          if (nextMeta.enabled === false && nextMeta.legacyEnabled !== false) nextMeta.enabled = true
+          if (nextMeta.enabled === false) nextMeta.enabled = true
         }
         if (graceMs > 0 && source.file) {
           nextMeta.retiring = { file: source.file, retiresAt }
@@ -458,29 +456,5 @@ export const route: Route = (req) => {
       })
     })
     return { ok: true }
-  }
-  if (action === 'external-queue/complete') {
-    const id = required(body.id, '投递编号', 256)
-    const nextState = body.state ?? 'completed'
-    ensure(['claimed', 'completed', 'failed'].includes(nextState), '不支持的队列状态')
-    const answer = body.reply !== undefined ? required(body.reply, '公开答复', 2000) : undefined
-    return store.write(() => {
-      const item = store.getMeta<ExternalDelivery>('im-external-queue', id)
-      ensure(item, '外部队列投递不存在', 404, 'NOT_FOUND')
-      const updated: ExternalDelivery = {
-        ...item,
-        state: nextState,
-        ...(answer !== undefined ? { answer } : {}),
-        updatedAt: Date.now(),
-      }
-      store.putMeta('im-external-queue', id, updated, item.project)
-      const fire = store.getImFire<Fire>(id)
-      if (fire?.run && fire.topic) {
-        const rcpt = store.getReceipt(fire.run)
-        if (rcpt) store.putReceipt({ ...rcpt, state: nextState })
-      }
-      hub.changed()
-      return updated
-    })
   }
 }

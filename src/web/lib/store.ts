@@ -40,6 +40,7 @@ export class SessionStore {
   private listeners = new Set<() => void>()
   private entryListeners = new Map<string, Set<EntryListener>>()
   private reconnectListeners = new Set<() => void>()
+  private disconnectListeners = new Set<() => void>()
   private stream?: EventSource
   private streamCursor = 0
   private refreshInFlight?: Promise<void>
@@ -63,6 +64,7 @@ export class SessionStore {
     return () => { set.delete(fn); if (!set.size) this.entryListeners.delete(topicId) }
   }
   subscribeReconnect(fn: () => void): () => void { this.reconnectListeners.add(fn); return () => this.reconnectListeners.delete(fn) }
+  onDisconnect(fn: () => void): () => void { this.disconnectListeners.add(fn); return () => this.disconnectListeners.delete(fn) }
 
   private bindWindow() {
     if (this.bound || typeof window === 'undefined') return
@@ -97,6 +99,7 @@ export class SessionStore {
 
   disconnect(reason = ''): void {
     bumpSessionGen(); clearQueryCache()
+    for (const fn of this.disconnectListeners) fn()
     this.refreshInFlight = undefined; this.refreshQueued = false; this.unread = 0; this.backoff = 1000; this.streamCursor = 0; this.connectingSince = 0
     desktopBridge.setBadge(0)
     clearTimeout(this.reloadTimer); clearTimeout(this.reconnectTimer); clearInterval(this.watchdogTimer)

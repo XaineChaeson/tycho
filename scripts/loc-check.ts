@@ -14,11 +14,7 @@ export const LOC_GATES = {
 
 // Shrinking ratchet allowlist for existing oversized src/ code modules (> 800 LOC).
 // Entries may only move down as files are decomposed; growing above the cap fails --strict.
-export const OVERSIZED_SRC_RATCHET: Record<string, number> = {
-  'src/modules/handoff.ts': 1114,
-  'src/modules/work.ts': 1041,
-  'src/migration/delta.ts': 829,
-}
+export const OVERSIZED_SRC_RATCHET: Record<string, number> = {}
 
 // Flat translation data tables are reported as warnings (> 800 LOC) rather than blocking new i18n keys.
 const DATA_TABLE_WARN_ONLY = new Set(['src/web/i18n.ts'])

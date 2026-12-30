@@ -404,7 +404,7 @@ rl.on('line', (line) => {
   assert.equal(isBeforeDispatchError(Error('y')), false)
 })
 
-test('5. extractTurnFiles disambiguates duplicate basenames by shortest unique parent path segment', () => {
+test('5. extractTurnFiles keeps crisp basenames, retains full paths, and strictly deduplicates quote/slash/casing/line variants', () => {
   const mkRead = (key: string, path: string): NormalizedStep => ({
     key,
     kind: 'read',
@@ -415,65 +415,51 @@ test('5. extractTurnFiles disambiguates duplicate basenames by shortest unique p
     startedAt: 1,
   })
 
-  // Case A: 4x SKILL.md under distinct skill folders + 1 unique sibling
+  // Case A: Duplicate basenames stay clean basenames while full paths are preserved for hover tooltip
   const skills = extractTurnFiles(
     [
       mkRead('s1', 'C:\\Users\\alice\\.agents\\skills\\ego-browser\\SKILL.md'),
       mkRead('s2', 'C:\\Users\\alice\\.agents\\skills\\impeccable\\SKILL.md'),
-      mkRead('s3', 'C:\\Users\\alice\\.agents\\skills\\ui-visual-gate\\SKILL.md'),
-      mkRead('s4', 'C:\\Users\\alice\\.agents\\skills\\docs-architect\\SKILL.md'),
-      mkRead('s5', 'C:\\Users\\alice\\repo\\README.md'),
+      mkRead('s3', 'C:\\Users\\alice\\repo\\README.md'),
     ],
     '',
   )
   assert.deepEqual(
-    skills.map((f) => f.name),
+    skills.map((f) => ({ name: f.name, path: f.path })),
     [
-      'ego-browser/SKILL.md',
-      'impeccable/SKILL.md',
-      'ui-visual-gate/SKILL.md',
-      'docs-architect/SKILL.md',
-      'README.md',
+      { name: 'SKILL.md', path: 'C:/Users/alice/.agents/skills/ego-browser/SKILL.md' },
+      { name: 'SKILL.md', path: 'C:/Users/alice/.agents/skills/impeccable/SKILL.md' },
+      { name: 'README.md', path: 'C:/Users/alice/repo/README.md' },
     ],
   )
 
-  // Case B: 2x read_wiki.json sharing immediate parent directory + 1 with distinct immediate parent
-  const nested = extractTurnFiles(
+  // Case B: Quoted, backslash, duplicate-slash, drive-case & :L1-L160 / #L1-L160 variants collapse to 1 single chip!
+  const deduped = extractTurnFiles(
     [],
     [
-      'See [a](D:/work/alpha/config/read_wiki.json)',
-      'and [b](D:/work/beta/config/read_wiki.json)',
-      'and [c](D:/work/gamma/fixtures/read_wiki.json)',
+      'Check [a]("D:/code/cluster/src/apptainer_runner.py")',
+      "and [b]('D:\\code\\cluster\\\\src\\apptainer_runner.py')",
+      'and [c](d:/code//cluster///src/apptainer_runner.py:L1-L160)',
+      'and [d](file:///D:/code/cluster/src/apptainer_runner.py#L1-L160)',
+      'and [e](./src//app.ts)',
+      'and [f](src/app.ts:10-20)',
     ].join(' '),
   )
-  assert.deepEqual(
-    nested.map((f) => f.name),
-    [
-      'alpha/config/read_wiki.json',
-      'beta/config/read_wiki.json',
-      'fixtures/read_wiki.json',
-    ],
-  )
-
-  // Case C: Case-insensitive basename collision (Readme.md vs README.md)
-  const mixedCase = extractTurnFiles(
-    [],
-    'Compare [one](packages/core/Readme.md) and [two](packages/cli/README.md).',
-  )
-  assert.deepEqual(
-    mixedCase.map((f) => f.name),
-    ['core/Readme.md', 'cli/README.md'],
-  )
-
-  // Case D: No duplicates -> bare basenames preserved untouched
-  const unique = extractTurnFiles(
-    [],
-    'Edited [a](src/web/ChatView.tsx) and [b](src/web/Timeline.tsx).',
-  )
-  assert.deepEqual(
-    unique.map((f) => f.name),
-    ['ChatView.tsx', 'Timeline.tsx'],
-  )
+  assert.equal(deduped.length, 2)
+  assert.deepEqual(deduped[0], {
+    path: 'D:/code/cluster/src/apptainer_runner.py',
+    name: 'apptainer_runner.py',
+    action: 'referenced',
+    lineStart: 1,
+    lineEnd: 160,
+  })
+  assert.deepEqual(deduped[1], {
+    path: 'src/app.ts',
+    name: 'app.ts',
+    action: 'referenced',
+    lineStart: 10,
+    lineEnd: 20,
+  })
 })
 
 test('6. mergeLiveControls / foldLiveControls honor explicit empty controls: [] reset on driver switch while keeping same-driver partial merges', () => {

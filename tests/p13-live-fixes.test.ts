@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { Job } from '../src/contracts/protocol.ts'
 import { bindingAllowsActor } from '../src/modules/im/core.ts'
-import { attach, normalizeLeadRoutes, publicRoute, route, setImHooks } from '../src/modules/im/index.ts'
+import { attach, publicRoute, route, setImHooks } from '../src/modules/im/index.ts'
 import type { Frame } from '../src/modules/im/wecom.ts'
 import { bundle, selectSkills, update, type Source } from '../src/modules/skills/index.ts'
 import { command, githubAuthEnv, isGitHubHttpsUrl, readGitHubToken, resolveGitAuthEnv, scrubGitSecrets } from '../src/modules/wiki/git.ts'
@@ -80,7 +80,7 @@ test('Fix 2: Skills ULID skill_sources IDs, lazy skill-index/ creation & travers
   for (const bad of ['../escape', '01M8RDKBD380B66B9VSG3QGR8/..', 'a\\b', 'short']) await assert.rejects(update(store, { id: bad, action: 'refresh', commit: '' }), /技能源编号无效/)
 })
 
-test('Fix 3, 4 & 5: broadcastGroupIds push, group actor="" + im-group-policy @mention/cards, leadRoutes string & object', async (t) => {
+test('Fix 3 & 4: broadcastGroupIds push, group actor="" + im-group-policy @mention/cards', async (t) => {
   const gateway = new WebSocketServer({ port: 0, host: '127.0.0.1' })
   await once(gateway, 'listening')
   const { data, hub, store, url, req: api, close } = await startTestHost(undefined, { prefix: 'tycho-p13-im-', routes: [route], publicRoute })
@@ -92,8 +92,8 @@ test('Fix 3, 4 & 5: broadcastGroupIds push, group actor="" + im-group-policy @me
   await waitFor(() => frames.some((f) => f.cmd === 'aibot_subscribe'))
   hub.connect({ id: 'n1', name: 'win', online: true, folders: [data], platform: 'test', drivers: [{ id: 'native', label: 'native' }] }, { deliver: (p) => { if (p.type === 'job') jobs.push(p.job) }, close() {} })
 
-  const rootProj = hub.project({ name: 'TY-cluster', node: 'n1', driver: 'native', cwd: data }), leadProj = hub.project({ name: '线上数据服务', parent: rootProj.id, node: 'n1', driver: 'native', cwd: data })
-  const anchorTopic = hub.topic({ project: rootProj.id, name: '外部入站通道' }), leadTopic = hub.topic({ project: leadProj.id, name: '数据任务' })
+  const rootProj = hub.project({ name: 'TY-cluster', node: 'n1', driver: 'native', cwd: data })
+  const anchorTopic = hub.topic({ project: rootProj.id, name: '外部入站通道' })
   const [grpAllId, grpListId, grpDisId, grpNoneId] = ['01M83Y2AXXZYD8XKTGBX1DTEY7', '01M83Y2AXXZYD8XKTGBX1DTEY8', '01M83Y2AXXZYD8XKTGBX1DTEY9', '01M83Y2AXXZYD8XKTGBX1DTEYA']
   for (const [id, chat] of [[grpAllId, 'wr-all'], [grpListId, 'wr-list'], [grpDisId, 'wr-dis'], [grpNoneId, 'wr-none']] as const) {
     store.putImBinding({ id, bot: 'bot', chat, actor: '', group: true, project: rootProj.id, topic: anchorTopic.id, channel: 'wecom' })
@@ -108,13 +108,11 @@ test('Fix 3, 4 & 5: broadcastGroupIds push, group actor="" + im-group-policy @me
   mkdirSync(join(data, 'im-secrets'), { recursive: true }); writeFileSync(secFile, whSecret)
   store.putImSource({ id: srcId, name: 'DM-生产播报', kind: 'standard-webhooks', mode: 'notify', project: rootProj.id, topic: anchorTopic.id, file: secFile })
   store.putMeta('im-source-meta', srcId, {
-    enabled: true, broadcastGroups: true, broadcastGroupIds: [grpAllId, grpAllId, grpListId, grpDisId],
-    leadRoutes: { [rootProj.id]: leadProj.id, objRoute: { project: leadProj.id, topic: leadTopic.id } },
+    enabled: true, broadcastGroupIds: [grpAllId, grpAllId, grpListId, grpDisId],
   }, rootProj.id)
 
-  assert.deepEqual(normalizeLeadRoutes({ a: 'p1', b: { project: 'p2', topic: 't2' } }), { a: { project: 'p1' }, b: { project: 'p2', topic: 't2' } })
   const stSrc = (await api('im/status')).body.sources.find((s: any) => s.id === srcId)
-  assert.deepEqual(stSrc.leadRoutes, { [rootProj.id]: { project: leadProj.id }, objRoute: { project: leadProj.id, topic: leadTopic.id } })
+  assert.deepEqual(stSrc.broadcastGroupIds, [grpAllId, grpListId, grpDisId])
   const postWh = (eventId: string, payload: object) => {
     const stamp = String(Math.floor(Date.now() / 1000)), body = JSON.stringify(payload)
     const sig = createHmac('sha256', Buffer.from(whSecret.slice(6), 'base64')).update(`${eventId}.${stamp}.${body}`).digest('base64')
@@ -125,8 +123,6 @@ test('Fix 3, 4 & 5: broadcastGroupIds push, group actor="" + im-group-policy @me
   await waitFor(() => frames.filter((f) => f.cmd === 'aibot_send_msg' && f.body?.markdown?.content.includes('盘后结算完成')).length === 2)
   assert.deepEqual(frames.filter((f) => f.cmd === 'aibot_send_msg' && f.body?.markdown?.content.includes('盘后结算完成')).map((f) => f.body.chatid).sort(), ['wr-all', 'wr-list'])
   assert.ok(store.listRecentImFires<any>(10)[0]?.code)
-  assert.equal((await (await postWh('evt-lead-str', { lead: rootProj.id })).json()).receipts[0].project_id, leadProj.id)
-  assert.equal((await (await postWh('evt-lead-obj', { lead: 'objRoute' })).json()).receipts[0].project_id, leadProj.id)
 
   const cardHits: string[] = []
   setImHooks(hub, { onCardAction: (c) => { cardHits.push(`${c.chat}:${c.actor}:${c.taskId}`); return { title: '已处理' } } })

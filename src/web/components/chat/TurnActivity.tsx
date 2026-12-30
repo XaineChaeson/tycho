@@ -332,11 +332,17 @@ function ActivityStepRow({ step, onOpenFile }: { step: NormalizedStep; onOpenFil
   )
 }
 
+const RECENT_STEPS_WINDOW = 25
+
 export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?: (href: string) => void }) {
-  const { tr } = useLocale()
+  const { tr, trLabel } = useLocale()
   const userToggledRef = useRef(false)
-  const autoOpen = turn.busy ? !turn.text.trim() : turn.defaultOpen
+  const panelScrollRef = useRef<HTMLDivElement | null>(null)
+  const followTailRef = useRef(true)
+  // Stay collapsed during live runs so long multi-step thinking/tool traces never flood the chat viewport.
+  const autoOpen = turn.busy ? false : turn.defaultOpen
   const [open, setOpen] = useState(autoOpen)
+  const [showAllSteps, setShowAllSteps] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
@@ -350,6 +356,12 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
     return () => window.clearInterval(timer)
   }, [turn.busy])
 
+  useEffect(() => {
+    if (!open || !turn.busy || !followTailRef.current) return
+    const el = panelScrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [open, turn.busy, turn.steps.length])
+
   const uniqueKinds: StepKind[] = []
   for (const s of turn.steps) {
     if (!uniqueKinds.includes(s.kind)) uniqueKinds.push(s.kind)
@@ -358,6 +370,10 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
 
   const liveElapsed = formatElapsed(Math.max(0, now - turn.time))
   const hasSteps = turn.steps.length > 0
+  const hiddenStepsCount = !showAllSteps && turn.steps.length > RECENT_STEPS_WINDOW
+    ? turn.steps.length - RECENT_STEPS_WINDOW
+    : 0
+  const visibleSteps = hiddenStepsCount > 0 ? turn.steps.slice(-RECENT_STEPS_WINDOW) : turn.steps
 
   return (
     <BaseCollapsible.Root
@@ -365,6 +381,7 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
       open={open}
       onOpenChange={(next) => {
         userToggledRef.current = true
+        if (next && turn.busy) followTailRef.current = true
         setOpen(next)
       }}
       className="min-w-0 max-w-full"
@@ -412,9 +429,29 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
           hiddenUntilFound
           className="overflow-hidden transition-[height,opacity] duration-[var(--duration-normal)] ease-enter h-[var(--collapsible-panel-height)] data-[starting-style]:h-0 data-[starting-style]:opacity-0 data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[var(--duration-fast)] data-[ending-style]:ease-exit"
         >
-          <div className="mt-1.5 rounded-card border border-border-subtle bg-rail/45 px-3 py-2.5">
+          <div
+            ref={panelScrollRef}
+            data-testid="turn-activity-scroll"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              followTailRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+            }}
+            className="mt-1.5 max-h-[min(42dvh,360px)] overflow-y-auto overscroll-contain rounded-card border border-border-subtle bg-rail/45 px-3 py-2.5"
+          >
+            {hiddenStepsCount > 0 && (
+              <div className="mb-2 flex justify-center">
+                <button
+                  type="button"
+                  data-testid="turn-activity-show-earlier"
+                  onClick={() => setShowAllSteps(true)}
+                  className="inline-flex min-h-[26px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-1 rounded-pill border border-border-subtle bg-card px-2.5 py-0.5 text-micro font-medium text-content-secondary hover:border-border hover:bg-hover hover:text-content transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer tabular"
+                >
+                  {trLabel('Show {0} earlier steps', '展开更早 {0} 步').replace('{0}', String(hiddenStepsCount))}
+                </button>
+              </div>
+            )}
             <div className="relative flex flex-col gap-2.5 pl-5 before:pointer-events-none before:absolute before:top-2.5 before:bottom-2.5 before:left-[8px] before:w-px before:bg-border-subtle">
-              {turn.steps.map((step) => (
+              {visibleSteps.map((step) => (
                 <ActivityStepRow key={step.key} step={step} onOpenFile={onOpenFile} />
               ))}
             </div>

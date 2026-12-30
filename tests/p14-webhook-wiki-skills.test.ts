@@ -108,19 +108,9 @@ test('Webhooks: topicMode=new auto-creates dated/titled topics without warm-up, 
   assert.equal(store.listTopics(proj.id).length, 2)
   assert.equal(jobs.length, 2)
 
-  // 5. mode='record' with topicMode='new' creates topic without waking agent
-  const recSrc = (await req('im/source', { name: '审计留痕', project: proj.id, topicMode: 'new', mode: 'record' })).body
-  const recBody = JSON.stringify({ title: '部署完成', version: '3.0.1' })
-  const rRec = await fetch(`${url}${recSrc.path}`, {
-    method: 'POST',
-    headers: signTychoV1(recSrc.secret, 'evt-rec-1', recBody),
-    body: recBody,
-  })
-  assert.equal(rRec.status, 200)
-  const recTopicId = ((await rRec.json()) as any).receipts[0].topic_id as string
-  assert.ok(recTopicId)
-  assert.equal(store.listTopics(proj.id).length, 3)
-  assert.equal(jobs.length, 2)
+  // 5. Legacy modes ('record' / 'external') are rejected cleanly with 400
+  assert.equal((await req('im/source', { name: 'LegacyRec', project: proj.id, topicMode: 'new', mode: 'record' })).status, 400)
+  assert.equal((await req('im/source', { name: 'LegacyExt', project: proj.id, mode: 'external' })).status, 400)
 })
 
 test('Webhooks: POST /api/im/source/update preserves endpoint ID & secret and enforces enabled toggle', async (t) => {
@@ -134,10 +124,10 @@ test('Webhooks: POST /api/im/source/update preserves endpoint ID & secret and en
   const projB = hub.project({ name: 'ProjB', node: 'n1', driver: 'mock', cwd: data })
   const topicA = hub.topic({ project: projA.id, name: 'FixedA' })
 
-  const created = (await req('im/source', { name: 'Initial', project: projA.id, topic: topicA.id, mode: 'record' })).body
+  const created = (await req('im/source', { name: 'Initial', project: projA.id, topic: topicA.id, mode: 'session', instruction: 'Initial prompt' })).body
   const fileBefore = store.needImSource<{ file: string }>(created.id).file
 
-  // Update in-place: rename, switch to session + topicMode=new + ProjB + multi-project + leadRoutes
+  // Update in-place: rename, switch to topicMode=new + ProjB
   const updated = await req('im/source/update', {
     id: created.id,
     name: 'RenamedHook',
@@ -145,8 +135,6 @@ test('Webhooks: POST /api/im/source/update preserves endpoint ID & secret and en
     topicMode: 'new',
     mode: 'session',
     instruction: 'Triage incident carefully',
-    projects: [projB.id, projA.id],
-    leadRoutes: { alpha: { project: projA.id, topic: topicA.id } },
     enabled: true,
   })
   assert.equal(updated.status, 200)
@@ -209,7 +197,7 @@ test('Webhooks: opt-in authMode=bearer with constant-time auth, 24h grace rotati
   const topic = hub.topic({ project: proj.id, name: 'Main' })
 
   // 1. Default HMAC-only source MUST fail-closed (401) when called with Authorization: Bearer <REAL_SECRET>
-  const hmacSrc = (await req('im/source', { name: 'HmacOnly', project: proj.id, topic: topic.id, mode: 'record' })).body
+  const hmacSrc = (await req('im/source', { name: 'HmacOnly', project: proj.id, topic: topic.id, mode: 'session', instruction: 'Handle hmac' })).body
   assert.equal(hmacSrc.authMode, 'hmac')
   const bearerOnHmac = await fetch(`${url}${hmacSrc.path}`, {
     method: 'POST',
@@ -351,10 +339,10 @@ test('Webhooks: 1-click server-signed self-test (POST /api/im/source/test) acros
     name: 'HmacTest', project: proj.id, topicMode: 'new', mode: 'session', instruction: 'Reply OK',
   })).body
   const bearerRec = (await req('im/source', {
-    name: 'BearerTest', project: proj.id, topicMode: 'new', mode: 'record', authMode: 'bearer',
+    name: 'BearerTest', project: proj.id, topicMode: 'new', mode: 'session', authMode: 'bearer', instruction: 'Reply OK',
   })).body
   const ghRec = (await req('im/source', {
-    name: 'GhTest', kind: 'github', repo: 'acme/rocket', project: proj.id, topicMode: 'new', mode: 'record',
+    name: 'GhTest', kind: 'github', repo: 'acme/rocket', project: proj.id, topicMode: 'new', mode: 'session', instruction: 'Review push',
   })).body
 
   // Unauthenticated call must fail 401

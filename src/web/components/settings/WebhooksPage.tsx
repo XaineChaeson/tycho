@@ -15,7 +15,7 @@ import {
   IdChip, LoadingState, Lozenge, PageHeader, Select, SettingsGroup, Sheet,
   StatusDot, Switch, Tabs, toast, type CodeSnippetTab, type StatusTone,
 } from '../ui/index.ts'
-import { Callout, Field, INPUT_CLS, SimpleTable, TEXTAREA_CLS, useConfirm } from './shared.tsx'
+import { Callout, Field, INPUT_CLS, TEXTAREA_CLS, useConfirm } from './shared.tsx'
 import {
   eligibleWebhookGroupBindings, formFromSource, makeInitialForm, validateWebhookForm, WebhookEditDialog,
   type ImBinding, type SourceForm, type SourceKind, type TopicMode, type WebhookSource,
@@ -33,7 +33,6 @@ type ImStatus = {
     event?: string; state: string; status?: string; preview?: string
   }>
 }
-type QueueItem = { id: string; source?: string; topic?: string; queue?: string; event?: string; state: string; at: number; updatedAt?: number }
 type TestResult = { ok: boolean; httpStatus: number; fireId: string; status: string; projectId: string; topicId?: string; detail: string }
 
 const PROTOCOL_LABEL: Record<SourceKind, string> = { 'tycho-v1': 'Tycho v1', 'standard-webhooks': 'Standard Webhooks', github: 'GitHub' }
@@ -141,7 +140,7 @@ export function WebhooksPage() {
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
 
-  const [tab, setTab] = useState<'sources' | 'deliveries' | 'queue'>('sources')
+  const [tab, setTab] = useState<'sources' | 'deliveries'>('sources')
   const [editorOpen, setEditorOpen] = useState(false), [editingId, setEditingId] = useState<string | null>(null)
   const [focusBroadcast, setFocusBroadcast] = useState(false), [inspectId, setInspectId] = useState<string | null>(null)
   const [toggleBusyId, setToggleBusyId] = useState<string | null>(null)
@@ -157,13 +156,8 @@ export function WebhooksPage() {
   const formCtrl = useAsyncForm()
 
   const statusQ = useQuery({ queryKey: ['im-status'], queryFn: () => api<ImStatus>('/api/im/status?limit=50') })
-  const queueQ = useQuery({
-    queryKey: ['im-ext-queue'],
-    queryFn: () => api<{ items?: QueueItem[] }>('/api/im/external-queue?limit=30'),
-    enabled: tab === 'queue',
-  })
 
-  const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ['im-status'] }), qc.invalidateQueries({ queryKey: ['im-ext-queue'] })])
+  const refresh = () => qc.invalidateQueries({ queryKey: ['im-status'] })
   const baseOrigin = useMemo(
     () => (statusQ.data?.publicUrl || (typeof location !== 'undefined' ? location.origin : '')).replace(/\/+$/, ''),
     [statusQ.data?.publicUrl],
@@ -180,18 +174,15 @@ export function WebhooksPage() {
   }
   const sourceModeBadge = (s: WebhookSource): { label: string; tone: StatusTone } => {
     const n = s.broadcastGroupIds?.length ?? 0
-    if (s.mode === 'session') {
-      return s.pushFinal && n > 0
-        ? { label: trLabel(`AI · Push to ${n} ${n === 1 ? 'group' : 'groups'}`, `AI 处理 · 推送至 ${n} 个群`), tone: 'info' }
-        : { label: trLabel('AI · Chat only', 'AI 处理 · 仅会话内'), tone: 'neutral' }
-    }
     if (s.mode === 'notify') {
       return {
         label: n > 0 ? trLabel(`Forward only · ${n} ${n === 1 ? 'group' : 'groups'}`, `仅转发通知 · ${n} 个群`) : trLabel('Forward only', '仅转发通知'),
         tone: 'warning',
       }
     }
-    return { label: s.mode === 'external' ? tr('外部模式') : tr('仅记录'), tone: 'neutral' }
+    return s.pushFinal && n > 0
+      ? { label: trLabel(`AI · Push to ${n} ${n === 1 ? 'group' : 'groups'}`, `AI 处理 · 推送至 ${n} 个群`), tone: 'info' }
+      : { label: trLabel('AI · Chat only', 'AI 处理 · 仅会话内'), tone: 'neutral' }
   }
 
   const effectivePerm = (projectId: string, topicId?: string, topicMode?: TopicMode): { text: string; risky: boolean } => {
@@ -249,7 +240,7 @@ export function WebhooksPage() {
   const openInspect = (sourceId: string) => { setInspectId(sourceId); setTestErr(null); setTestResult(null); setTestInput(''); setRevealSecret(false) }
 
   const submitForm = async () => {
-    const resolvedForm = (form.mode === 'session' || form.mode === 'record') && form.topicMode === 'fixed' && !form.topicId
+    const resolvedForm = form.mode === 'session' && form.topicMode === 'fixed' && !form.topicId
       ? { ...form, topicId: activeTopics.find((t) => t.project === form.project)?.id ?? '' }
       : form
     const checked = validateWebhookForm(resolvedForm, state.projects, bindings, tr, trLabel)
@@ -268,9 +259,7 @@ export function WebhooksPage() {
   }
 
   const togglePushFinal = async (s: WebhookSource, next: boolean) => {
-    const eligible = eligibleWebhookGroupBindings(
-      s.project, state.projects, bindings, Object.values(s.leadRoutes ?? {}).map((r) => r.project),
-    )
+    const eligible = eligibleWebhookGroupBindings(s.project, state.projects, bindings)
     const validIds = new Set(eligible.map((b) => b.id))
     const currentGroups = (s.broadcastGroupIds ?? []).filter((id) => validIds.has(id))
     let nextGroups: string[] | undefined
@@ -395,7 +384,6 @@ export function WebhooksPage() {
         items={[
           { value: 'sources', label: tr('事件来源'), badge: <Lozenge tone="neutral" className="tabular">{sources.length}</Lozenge> },
           { value: 'deliveries', label: tr('投递日志'), badge: <Lozenge tone="neutral" className="tabular">{deliveries.length}</Lozenge> },
-          { value: 'queue', label: tr('外部队列') },
         ]}
       />
 
@@ -415,7 +403,6 @@ export function WebhooksPage() {
             {sources.map((s) => {
               const badge = sourceModeBadge(s), url = fullUrlOf(s)
               const perm = effectivePerm(s.project, s.topic, s.topicMode)
-              const routes = Object.keys(s.leadRoutes ?? {}).length
               const pushActive = s.mode === 'session' && Boolean(s.pushFinal && (s.broadcastGroupIds?.length ?? 0) > 0)
               const targetText = s.mode === 'notify'
                 ? projectName(s.project)
@@ -440,10 +427,9 @@ export function WebhooksPage() {
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-content-secondary">
                           <span className="truncate">{targetText}</span>
-                          {s.mode !== 'notify' && (
+                          {s.mode === 'session' && (
                             <span data-testid={`webhook-perm-${s.id}`}><Lozenge tone={perm.risky ? 'warning' : 'neutral'}>{perm.text}</Lozenge></span>
                           )}
-                          {routes > 0 && <Lozenge tone="neutral">+{routes} {tr('多项目与子项目路由')}</Lozenge>}
                         </div>
                       </div>
                       <div className="shrink-0 pt-0.5">
@@ -471,7 +457,7 @@ export function WebhooksPage() {
                         />
                       ) : (
                         <span className="text-caption text-content-tertiary">
-                          {s.mode === 'notify' ? trLabel('Direct IM forward without AI session', '直接转发至群聊，不触发 AI 会话') : badge.label}
+                          {trLabel('Direct IM forward without AI session', '直接转发至群聊，不触发 AI 会话')}
                         </span>
                       )}
                     </div>
@@ -496,7 +482,7 @@ export function WebhooksPage() {
             })}
           </div>
         )
-      ) : tab === 'deliveries' ? (
+      ) : (
         <div className="flex flex-col gap-3">
           <FilterBar
             search={logSearch} onSearchChange={setLogSearch} searchPlaceholder={tr('搜索')}
@@ -510,33 +496,16 @@ export function WebhooksPage() {
             <Select
               size="sm" className="w-36" ariaLabel={tr('状态')} value={logStatusFilter} onValueChange={setLogStatusFilter}
               options={[
-                { value: '', label: tr('全部状态') }, { value: 'completed', label: tr('已完成'), statusDot: 'online' },
-                { value: 'recorded', label: tr('已记录'), statusDot: 'online' }, { value: 'queued', label: tr('已排队'), statusDot: 'info' },
+                { value: '', label: tr('全部状态') },
+                { value: 'completed', label: tr('已完成'), statusDot: 'online' },
+                { value: 'sent', label: trLabel('Sent', '已发送'), statusDot: 'online' },
+                { value: 'queued', label: tr('已排队'), statusDot: 'info' },
                 { value: 'rejected', label: 'HTTP 401 / 403', statusDot: 'danger' },
               ]}
             />
           </FilterBar>
           <DataTable data={filteredDeliveries} columns={deliveryCols} emptyText={tr('暂无投递记录。')} />
         </div>
-      ) : queueQ.isLoading ? (
-        <LoadingState />
-      ) : queueQ.error ? (
-        <ErrorState message={(queueQ.error as Error).message} onRetry={() => void queueQ.refetch()} />
-      ) : (
-        <SimpleTable
-          label={tr('外部队列')} empty={tr('暂无外部队列消息。')}
-          headers={[{ label: tr('队列') }, { label: tr('来源') }, { label: tr('目标话题') }, { label: tr('时间') }, { label: tr('状态') }]}
-          rows={(queueQ.data?.items ?? []).map((it) => ({
-            key: it.id,
-            cells: [
-              <span className="inline-flex items-center gap-1.5"><span>{it.queue || tr('外部队列')}</span><IdChip id={it.id} /></span>,
-              sources.find((s) => s.id === it.source)?.name || it.event || '—',
-              topicFullName(undefined, it.topic),
-              <span className="text-content-secondary tabular">{fmtDate(it.updatedAt || it.at)}</span>,
-              <Lozenge tone={statusTone(it.state)}>{it.state}</Lozenge>,
-            ],
-          }))}
-        />
       )}
 
       <WebhookEditDialog
@@ -564,7 +533,7 @@ export function WebhooksPage() {
                   ? `${projectName(inspectedSource.project)} · ${trLabel('New isolated chat', '每次新建独立会话')}`
                   : topicFullName(inspectedSource.project, inspectedSource.topic)}
             </span>
-            {inspectedSource.mode !== 'notify' && (() => {
+            {inspectedSource.mode === 'session' && (() => {
               const p = effectivePerm(inspectedSource.project, inspectedSource.topic, inspectedSource.topicMode)
               return <Lozenge tone={p.risky ? 'warning' : 'neutral'}>{p.text}</Lozenge>
             })()}

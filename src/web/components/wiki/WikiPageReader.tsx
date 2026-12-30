@@ -47,7 +47,7 @@ export type WikiPageReaderProps = {
   onEdit: (page: FullPage) => void
   onMove: (page: FullPage) => void
   onDelete: (page: FullPage) => void
-  onOpenGraph: () => void
+  onOpenGraph: (focusPath?: string) => void
   onReverted: () => Promise<void>
 }
 
@@ -231,6 +231,10 @@ export function WikiPageReader(props: WikiPageReaderProps) {
             </nav>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              <Button size="sm" variant="ghost" onClick={() => onOpenGraph(page.path)}>
+                <Network className={ICO} aria-hidden="true" />
+                <span>{tr('图谱')}</span>
+              </Button>
               {!readOnly && (
                 <Button size="sm" variant="primary" onClick={() => onEdit(page)}>
                   <Pencil className={ICO} aria-hidden="true" />
@@ -253,7 +257,7 @@ export function WikiPageReader(props: WikiPageReaderProps) {
                     {t('移动 / 重命名', 'Move / Rename')}
                   </MenuItem>
                 )}
-                <MenuItem icon={<Network className={ICO} />} onSelect={onOpenGraph}>
+                <MenuItem icon={<Network className={ICO} />} onSelect={() => onOpenGraph(page.path)}>
                   {t('查看知识图谱', 'View knowledge graph')}
                 </MenuItem>
                 <MenuItem icon={<Link2 className={ICO} />} onSelect={() => void copyText(page.cite, tr('已复制页面引用'))}>
@@ -383,7 +387,7 @@ export function WikiPageReader(props: WikiPageReaderProps) {
               {brokenLinks.map((raw) => (
                 <Lozenge key={raw} tone="warning">
                   <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                  <span>{`[[${raw}]]`}</span>
+                  <span>{/\.md$/i.test(raw) ? raw : `[[${raw}]]`}</span>
                 </Lozenge>
               ))}
             </div>
