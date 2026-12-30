@@ -29,6 +29,7 @@ import {
   renameDir,
   resolveRegisteredCwd,
 } from './fs-browse.ts'
+import { listRemoteDirFiles, readRemoteFileChunk, statRemoteFile } from './fs-read.ts'
 import { toPublicDriver } from './link.ts'
 import {
   executeDriverUpdate,
@@ -450,6 +451,9 @@ export class Inspector {
     if (op === 'browse_mkdir') return browseMkdir(arg)
     if (op === 'create_dir') return createDir(cfg.folders, arg)
     if (op === 'rename_dir') return renameDir(cfg.folders, arg)
+    if (op === 'stat_file') return statRemoteFile(arg)
+    if (op === 'read_file_chunk') return readRemoteFileChunk(arg)
+    if (op === 'list_dir_files') return listRemoteDirFiles(arg)
 
     if (op === 'capture' || op === 'activity' || op === 'prepare') {
       const { cwd, files, snapshot, id } = JSON.parse(arg)
@@ -671,9 +675,11 @@ export class Inspector {
       return { ok: true, id: arg, state: login.state }
     }
 
+    ensure(op === 'login', '不支持的节点检查操作', 501, 'UNSUPPORTED_INSPECT_OP')
+
     const driver = cfg.drivers.find((item) => item.id === arg)
     const args = driver && signInArgs(driver)
-    ensure(op === 'login' && driver && args, '该工具需在执行机的原生客户端登录')
+    ensure(driver && args, '该工具需在执行机的原生客户端登录')
 
     for (const [id, item] of this.logins) {
       if (item.driver === arg && item.state === 'waiting') return { id }

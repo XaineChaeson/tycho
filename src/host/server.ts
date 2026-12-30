@@ -33,6 +33,7 @@ import {
   signOutMachineDriver,
   updateMachineNode,
 } from './routes/inspect.ts'
+import { handleRemoteFileApiRoute, handleRemotePreviewRoute, RemotePreviewTokenStore } from './routes/remote-files.ts'
 import { SseBroker } from './sse.ts'
 
 export type Request = {
@@ -126,6 +127,7 @@ export class Host {
   onClose: Array<() => void> = []
   private pulse: NodeJS.Timeout
   private staticAssets = new StaticAssetServer()
+  previewTokens = new RemotePreviewTokenStore()
 
   constructor(config: Config) {
     this.appRoot = resolve(config.appRoot ?? DEFAULT_APP_ROOT)
@@ -150,6 +152,7 @@ export class Host {
     this.hub.onNodeRemoved = (nodeId, evictedGrantTopics) => {
       this.nodeLink.evictGrants(evictedGrantTopics)
       this.auth.revokePairedNode(nodeId)
+      this.previewTokens.revokeNode(nodeId)
     }
     this.driverUpdates = new DriverUpdateManager(this.hub)
 
@@ -211,6 +214,7 @@ export class Host {
       fn()
     }
     clearInterval(this.pulse)
+    this.previewTokens.clear()
     this.driverUpdates.close()
     this.sse.closeAll()
     this.nodeLink.closeAll()
@@ -291,6 +295,11 @@ export class Host {
       }
 
       const param = (key: string) => required(url.searchParams.get(key), key)
+      const rawPathname = (req.url ?? '/').split('?')[0] ?? '/'
+      if ((method === 'GET' || method === 'HEAD') && rawPathname.startsWith('/api/machines/preview/')) {
+        await handleRemotePreviewRoute({ req, res, url, rawPathname, method, hub, previewTokens: this.previewTokens })
+        return
+      }
       if (method === 'GET' && (await this.staticAssets.tryServe(req, path, res, config.assets))) {
         return
       }
@@ -462,6 +471,7 @@ export class Host {
       if (isPost && path === '/api/logout') {
         const cookie = this.auth.destroySession(store, login, req)
         this.sse.disconnectSession(login)
+        this.previewTokens.revokeSession(login)
         res.setHeader('Set-Cookie', cookie)
         return json(res, { ok: true })
       }
@@ -471,6 +481,7 @@ export class Host {
         const id = required(body.id, '会话编号')
         const cookie = this.auth.destroySession(store, id, req)
         this.sse.disconnectSession(id)
+        this.previewTokens.revokeSession(id)
         if (id === login) res.setHeader('Set-Cookie', cookie)
         return json(res, { ok: true })
       }
@@ -572,6 +583,9 @@ export class Host {
       if (!isPost && !isPut && !isDelete && path === '/api/machines/join-info') {
         const publicUrl = this.getPublicUrl(req) || url.origin
         return json(res, buildMachineJoinInfo(publicUrl, this.auth.listAdmissions(store)))
+      }
+      if (!isPost && !isPut && !isDelete && (path === '/api/machines/file' || path === '/api/machines/files')) {
+        return json(res, await handleRemoteFileApiRoute({ url, hub, store, login, previewTokens: this.previewTokens }))
       }
       if (!isPost && !isPut && !isDelete && path === '/api/machines/remove-impact') {
         const nodeId = required(url.searchParams.get('id') ?? url.searchParams.get('node'), '机器')

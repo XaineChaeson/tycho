@@ -4,35 +4,55 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { Button } from '../ui/primitives.tsx'
 
-export type CompanionTab = 'work' | 'files' | 'wiki'
+export type CompanionTab = 'preview' | 'work' | 'files' | 'wiki'
 
 const MIN_WIDTH = 320
+const MAX_WIDTH = 820
+const DEFAULT_WIDTH = 400
+const PREVIEW_DEFAULT_WIDTH = 560
 
 function maxCompanionWidth(): number {
-  const byViewport = typeof window !== 'undefined' ? Math.max(MIN_WIDTH, window.innerWidth - 260 - 360) : 640
-  return Math.min(640, byViewport)
+  const byViewport = typeof window !== 'undefined' ? Math.max(MIN_WIDTH, window.innerWidth - 260 - 360) : MAX_WIDTH
+  return Math.min(MAX_WIDTH, byViewport)
 }
 
 function clampWidth(raw: number): number {
   return Math.max(MIN_WIDTH, Math.min(maxCompanionWidth(), Math.round(raw)))
 }
 
-export function CompanionPane({ tab, onTabChange, onClose, children }: {
-  tab: CompanionTab; onTabChange: (tab: CompanionTab) => void; onClose: () => void; children: ReactNode
+export function CompanionPane({ tab, onTabChange, onClose, hasPreview, children }: {
+  tab: CompanionTab
+  onTabChange: (tab: CompanionTab) => void
+  onClose: () => void
+  hasPreview?: boolean
+  children: ReactNode
 }) {
   const { tr } = useLocale()
-  const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem('tycho.companion.width')) || 400))
+  const [width, setWidth] = useState(() => {
+    const saved = Number(localStorage.getItem('tycho.companion.width'))
+    return clampWidth(saved || (tab === 'preview' ? PREVIEW_DEFAULT_WIDTH : DEFAULT_WIDTH))
+  })
   useEffect(() => {
     const onResize = () => setWidth((w) => clampWidth(w))
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
+  useEffect(() => {
+    if (tab === 'preview') {
+      setWidth((w) => (w < 520 ? clampWidth(PREVIEW_DEFAULT_WIDTH) : w))
+    }
+  }, [tab])
   const apply = (next: number) => {
     const c = clampWidth(next)
     setWidth(c)
     try { localStorage.setItem('tycho.companion.width', String(c)) } catch {}
   }
-  const tabs: Array<[CompanionTab, string]> = [['work', tr('工作')], ['files', tr('文件')], ['wiki', tr('项目知识')]]
+  const tabs: Array<[CompanionTab, string]> = [
+    ['preview', tr('预览')],
+    ['work', tr('工作')],
+    ['files', tr('文件')],
+    ['wiki', tr('项目知识')],
+  ]
   const maxWidth = maxCompanionWidth()
 
   return (
@@ -79,9 +99,12 @@ export function CompanionPane({ tab, onTabChange, onClose, children }: {
               <BaseTabs.Tab
                 key={id}
                 value={id}
-                className="inline-flex min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-center rounded-lozenge border border-transparent px-2.5 text-caption font-medium text-content-secondary hover:text-content data-[active]:border-accent-stroke data-[active]:bg-accent-soft data-[active]:text-accent data-[active]:font-semibold data-[active]:shadow-control transition-[background-color,color,border-color,box-shadow] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+                className="inline-flex min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-center gap-1 rounded-lozenge border border-transparent px-2.5 text-caption font-medium text-content-secondary hover:text-content data-[active]:border-accent-stroke data-[active]:bg-accent-soft data-[active]:text-accent data-[active]:font-semibold data-[active]:shadow-control transition-[background-color,color,border-color,box-shadow] duration-[var(--duration-fast)] ease-ui cursor-pointer"
               >
-                {lbl}
+                <span>{lbl}</span>
+                {id === 'preview' && hasPreview && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-pill bg-accent" />
+                )}
               </BaseTabs.Tab>
             ))}
           </BaseTabs.List>
@@ -97,7 +120,16 @@ export function CompanionPane({ tab, onTabChange, onClose, children }: {
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       </div>
-      <div style={{ containerType: 'inline-size' }} className="min-h-0 flex-1 overflow-y-auto p-3">{children}</div>
+      <div
+        style={{ containerType: 'inline-size' }}
+        className={
+          tab === 'preview'
+            ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-0'
+            : 'min-h-0 flex-1 overflow-y-auto p-3'
+        }
+      >
+        {children}
+      </div>
     </aside>
   )
 }

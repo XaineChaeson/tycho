@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowLeft, ArrowRight, BookmarkCheck, BookText, Download, FolderGit2,
-  GitBranch, Plus, RefreshCw, SearchCheck, Trash2, Upload,
+  ArrowLeft, ArrowRight, BookmarkCheck, BookText, CornerLeftUp, Download,
+  FileText, Folder, FolderGit2, GitBranch, Plus, RefreshCw, SearchCheck, Trash2, Upload,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { FileRef, Project, Topic } from '../../../contracts/api.ts'
 import { fileUrl } from '../../content.ts'
 import { api } from '../../lib/api.ts'
@@ -11,6 +11,7 @@ import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject } from '../../lib/router.ts'
 import { sessionStore, useStateSnapshot } from '../../lib/store.ts'
 import { AttachmentLightbox } from '../chat/AttachmentLightbox.tsx'
+import type { RemoteDirEntry, RemoteFileTarget } from '../chat/remote-file-helpers.ts'
 import {
   Button, Checkbox, Collapsible, Dialog, ErrorState, IdChip, LoadingState,
   Lozenge, PageHeader, Select, SettingsGroup, cn, toast,
@@ -18,32 +19,40 @@ import {
 import { CODE_BLOCK_CLS, Callout, INPUT_CLS, SimpleTable, bytes, useConfirm } from '../settings/shared.tsx'
 
 type Asset = FileRef & { size: number }
+type RemoteDirReply = { node: string; path: string; parent?: string; entries: RemoteDirEntry[]; truncated?: boolean }
 type ActivityReply = { branch: string | null; head: string; shallow: boolean; files: Array<{ path: string; index: string; work: string }> }
 type Manifest = { branch: string | null; head: string; staged: number; unstaged: number; files: string[]; bytes: number; omitted: number; index: { path: string }[]; work: { path: string }[] }
 type CheckpointReply = { exists: boolean; id?: string; sourceNode?: string; sourceCwd?: string; bytes?: number; checkpointAt?: number; manifest?: Manifest }
 type TransferRec = {
-  id: string
-  project: string
-  topic: string
-  node: string
-  cwd: string
+  id: string; project: string; topic: string; node: string; cwd: string
   state: 'unconfirmed' | 'verified' | 'failed' | 'cancelled'
-  target?: string
-  sourceNode?: string
-  sourceCwd?: string
-  targetPath?: string
-  reused?: boolean
-  error?: string
-  direction?: 'forward' | 'handback'
-  createdAt?: number
-  updatedAt?: number
+  target?: string; sourceNode?: string; sourceCwd?: string; targetPath?: string
+  reused?: boolean; error?: string; direction?: 'forward' | 'handback'
+  createdAt?: number; updatedAt?: number
 }
 type TransferDialog =
   | { kind: 'tx'; topic: Topic; id: string; manifest: Manifest; useCheckpoint?: boolean; node: string; cwd: string; driver: string }
   | { kind: 'hb'; topic: Topic; rec?: TransferRec; extras: string[]; inPlace: boolean; targetFolder: string; staging: string; driver: string; switchTopic: boolean }
 
-export function FilesTransferView({ project, compact }: { project: Project; compact?: boolean }) {
-  const { tr, fmtDate } = useLocale()
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-caption font-medium text-content-secondary">{label}</span>
+      {children}
+    </div>
+  )
+}
+
+export function FilesTransferView({
+  project,
+  compact,
+  onOpenFile,
+}: {
+  project: Project
+  compact?: boolean
+  onOpenFile?: (target: RemoteFileTarget) => void
+}) {
+  const { tr, trLabel, fmtDate } = useLocale()
   const state = useStateSnapshot()
   const qc = useQueryClient()
   const { ask, dialog: confirmDialog } = useConfirm()
@@ -64,6 +73,8 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
   const [dlg, setDlg] = useState<TransferDialog | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [wsOpen, setWsOpen] = useState(false)
+  const [wsPath, setWsPath] = useState('')
 
   const filesQ = useQuery({
     queryKey: ['project-files', project.id],
@@ -80,6 +91,20 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
   })
 
   const activeTopic = topics.find((t) => t.id === topicId)
+  const activeNode = activeTopic ? state.nodes.find((n) => n.id === activeTopic.node) : undefined
+  const wsDir = wsPath || activeTopic?.cwd || ''
+  useEffect(() => { setWsPath(activeTopic?.cwd ?? '') }, [activeTopic?.id, activeTopic?.cwd])
+  const wsFilesQ = useQuery({
+    queryKey: ['ws-files', activeTopic?.node ?? '', wsDir, activeTopic?.cwd ?? ''],
+    queryFn: () => api<RemoteDirReply>(
+      `/api/machines/files?${new URLSearchParams({ node: activeTopic!.node, path: wsDir, cwd: activeTopic!.cwd })}`,
+    ),
+    enabled: Boolean(wsOpen && activeNode?.online && activeTopic?.node && wsDir),
+  })
+  const openWorkspaceFile = (path: string, label?: string) => {
+    if (!onOpenFile || !activeTopic?.node) return
+    onOpenFile({ nodeId: activeTopic.node, nodeName: activeNode?.name, cwd: activeTopic.cwd, path, label })
+  }
   const nodeName = (id?: string) => (id ? state.nodes.find((n) => n.id === id)?.name || '?' : '?')
   const changeLabel = (v: string) => ({ M: tr('修改'), A: tr('新增'), D: tr('删除'), T: tr('类型更改'), U: tr('有冲突'), '?': tr('未跟踪') }[v] ?? v)
   const eligibleNodes = (src: Topic) => {
@@ -115,30 +140,32 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
 
   const loadActivity = async () => {
     if (!activeTopic) return
-    setActLoad(true)
-    setActErr(null)
-    setExtras([])
+    setActLoad(true); setActErr(null); setExtras([])
     try {
       setAct(await api<ActivityReply>(`/api/activity?topic=${encodeURIComponent(activeTopic.id)}`))
     } catch (e) {
-      setActErr((e as Error).message)
-      setAct(null)
+      setActErr((e as Error).message); setAct(null)
     } finally {
       setActLoad(false)
     }
+  }
+
+  const runGitAction = async (fn: () => Promise<void>) => {
+    setGitBusy(true)
+    try { await fn() } catch (e) { toast(e as Error) } finally { setGitBusy(false) }
+  }
+
+  const reconcileTransfer = async (id: string, action: 'fail' | 'cancel') => {
+    await api('/api/transfer/reconcile', { id, action })
+    await qc.invalidateQueries({ queryKey: ['transfers', project.id] })
   }
 
   const openTx = (source: Topic, id: string, manifest: Manifest, useCheckpoint = false) => {
     const n = eligibleNodes(source)[0]
     setErr(null)
     setDlg({
-      kind: 'tx',
-      topic: source,
-      id,
-      manifest,
-      useCheckpoint,
-      node: n?.id ?? '',
-      cwd: n?.folders[0] ?? '',
+      kind: 'tx', topic: source, id, manifest, useCheckpoint,
+      node: n?.id ?? '', cwd: n?.folders[0] ?? '',
       driver: n?.drivers.some((d) => d.id === source.driver) ? source.driver : (n?.drivers[0]?.id ?? ''),
     })
   }
@@ -149,30 +176,19 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
     const originCwd = rec?.sourceCwd || origin?.cwd || dest?.folders[0] || ''
     setErr(null)
     setDlg({
-      kind: 'hb',
-      topic: copyTopic,
-      rec,
-      extras: extraList,
-      inPlace: true,
-      targetFolder: originCwd,
-      staging: '',
+      kind: 'hb', topic: copyTopic, rec, extras: extraList, inPlace: true,
+      targetFolder: originCwd, staging: '', switchTopic: false,
       driver: origin?.driver || copyTopic.driver || dest?.drivers[0]?.id || '',
-      switchTopic: false,
     })
   }
 
   const submitDlg = async () => {
     if (!dlg) return
-    setBusy(true)
-    setErr(null)
+    setBusy(true); setErr(null)
     try {
       if (dlg.kind === 'tx') {
         const next = await api<Topic>('/api/prepare', {
-          topic: dlg.topic.id,
-          id: dlg.id,
-          node: dlg.node,
-          cwd: dlg.cwd,
-          driver: dlg.driver,
+          topic: dlg.topic.id, id: dlg.id, node: dlg.node, cwd: dlg.cwd, driver: dlg.driver,
           ...(dlg.useCheckpoint ? { useCheckpoint: true, reuseCopy: false } : {}),
         })
         setDlg(null)
@@ -185,14 +201,11 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
         const dest = state.nodes.find((n) => n.id === destId)
         const originCwd = dlg.rec?.sourceCwd || origin?.cwd || dest?.folders[0] || ''
         const res = await api<{ topic: Topic; inPlace: boolean }>('/api/handback', {
-          topic: dlg.topic.id,
-          node: destId || undefined,
+          topic: dlg.topic.id, node: destId || undefined,
           cwd: dlg.inPlace ? originCwd : dlg.targetFolder,
           stagingCwd: dlg.inPlace && dlg.staging ? dlg.staging : undefined,
-          driver: dlg.driver || undefined,
-          switchTopic: dlg.switchTopic,
-          inPlace: dlg.inPlace,
-          files: dlg.extras.length ? dlg.extras : undefined,
+          driver: dlg.driver || undefined, switchTopic: dlg.switchTopic,
+          inPlace: dlg.inPlace, files: dlg.extras.length ? dlg.extras : undefined,
         })
         setDlg(null)
         toast({ title: res.inPlace ? tr('已原位带回原工作区') : tr('已带回工作区副本'), tone: 'success' })
@@ -352,7 +365,7 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                               ].filter(Boolean).join(' · ')
                             return (
                               <div key={f.path} className="flex items-center justify-between gap-2 rounded-control px-1.5 py-1 text-caption hover:bg-hover">
-                                <span className="inline-flex min-w-0 items-center gap-2">
+                                <span className="inline-flex min-w-0 flex-1 items-center gap-2">
                                   {untracked && (
                                     <Checkbox
                                       checked={extras.includes(f.path)}
@@ -362,7 +375,18 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                                       ))}
                                     />
                                   )}
-                                  <code className="truncate font-code text-content">{f.path}</code>
+                                  {onOpenFile && activeTopic.node ? (
+                                    <button
+                                      type="button"
+                                      title={f.path}
+                                      onClick={() => openWorkspaceFile(f.path)}
+                                      className="min-w-0 flex-1 truncate rounded-chip text-left font-code text-content hover:text-accent hover:underline cursor-pointer [@media(pointer:coarse)]:min-h-[var(--control-touch)]"
+                                    >
+                                      {f.path}
+                                    </button>
+                                  ) : (
+                                    <code className="truncate font-code text-content">{f.path}</code>
+                                  )}
                                 </span>
                                 <Lozenge tone={untracked ? 'info' : 'neutral'}>{info}</Lozenge>
                               </div>
@@ -375,17 +399,10 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                           size="sm"
                           variant="primary"
                           disabled={act.shallow || gitBusy}
-                          onClick={async () => {
-                            setGitBusy(true)
-                            try {
-                              const snap = await api<{ id: string; manifest: Manifest }>('/api/capture', { topic: activeTopic.id, files: extras })
-                              openTx(activeTopic, snap.id, snap.manifest, false)
-                            } catch (e) {
-                              toast(e as Error)
-                            } finally {
-                              setGitBusy(false)
-                            }
-                          }}
+                          onClick={() => void runGitAction(async () => {
+                            const snap = await api<{ id: string; manifest: Manifest }>('/api/capture', { topic: activeTopic.id, files: extras })
+                            openTx(activeTopic, snap.id, snap.manifest, false)
+                          })}
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{tr('生成移交清单')}</span>
@@ -393,18 +410,11 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                         <Button
                           size="sm"
                           disabled={act.shallow || gitBusy}
-                          onClick={async () => {
-                            setGitBusy(true)
-                            try {
-                              await api('/api/checkpoint', { topic: activeTopic.id, files: extras })
-                              toast({ title: tr('已创建检查点'), tone: 'success' })
-                              await qc.invalidateQueries({ queryKey: ['checkpoint', activeTopic.id] })
-                            } catch (e) {
-                              toast(e as Error)
-                            } finally {
-                              setGitBusy(false)
-                            }
-                          }}
+                          onClick={() => void runGitAction(async () => {
+                            await api('/api/checkpoint', { topic: activeTopic.id, files: extras })
+                            toast({ title: tr('已创建检查点'), tone: 'success' })
+                            await qc.invalidateQueries({ queryKey: ['checkpoint', activeTopic.id] })
+                          })}
                         >
                           <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{tr('创建检查点')}</span>
@@ -422,6 +432,76 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
               )}
             </div>
           </SettingsGroup>
+
+          {activeTopic && activeNode?.online && activeTopic.cwd && (
+            <Collapsible
+              variant="card"
+              open={wsOpen}
+              onOpenChange={setWsOpen}
+              title={trLabel(undefined, '工作区文件浏览')}
+              description={`${activeNode.name} · ${activeTopic.cwd}`}
+            >
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    disabled={!wsFilesQ.data?.parent || wsFilesQ.isFetching}
+                    aria-label={tr('上级目录')}
+                    title={tr('上级目录')}
+                    onClick={() => { if (wsFilesQ.data?.parent) setWsPath(wsFilesQ.data.parent) }}
+                  >
+                    <CornerLeftUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                  <code translate="no" className="min-w-0 flex-1 truncate font-code text-caption text-content-secondary">
+                    {wsFilesQ.data?.path || wsDir}
+                  </code>
+                  <Button
+                    size="sm"
+                    disabled={wsFilesQ.isFetching}
+                    aria-label={tr('刷新')}
+                    title={tr('刷新')}
+                    onClick={() => void wsFilesQ.refetch()}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', wsFilesQ.isFetching && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
+                  </Button>
+                </div>
+                {wsFilesQ.isLoading ? (
+                  <LoadingState />
+                ) : wsFilesQ.error ? (
+                  <ErrorState message={(wsFilesQ.error as Error).message} onRetry={() => void wsFilesQ.refetch()} />
+                ) : (wsFilesQ.data?.entries.length ?? 0) === 0 ? (
+                  <p className="m-0 py-2 text-caption text-content-secondary">{tr('空目录')}</p>
+                ) : (
+                  <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+                    {wsFilesQ.data!.entries.map((ent) => (
+                      <button
+                        key={ent.path}
+                        type="button"
+                        title={ent.path}
+                        onClick={() => (ent.kind === 'directory' ? setWsPath(ent.path) : openWorkspaceFile(ent.path, ent.name))}
+                        className="flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center justify-between gap-2 rounded-control px-2 py-1 text-left text-caption text-content hover:bg-hover transition-[background-color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+                      >
+                        <span className="inline-flex min-w-0 flex-1 items-center gap-2">
+                          {ent.kind === 'directory' ? (
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+                          )}
+                          <span translate="no" className="truncate font-code">{ent.name}</span>
+                        </span>
+                        {ent.kind === 'file' && (
+                          <span className="shrink-0 text-micro text-content-tertiary tabular">{bytes(ent.size)}</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {wsFilesQ.data?.truncated && (
+                  <p className="m-0 text-micro text-content-tertiary">{trLabel(undefined, '目录项过多，仅显示前 1000 项')}</p>
+                )}
+              </div>
+            </Collapsible>
+          )}
 
           {activeTopic && (
             <SettingsGroup title={tr('离线检查点')}>
@@ -524,10 +604,7 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                               desc: tr('将这条未确认移交标记为失败？标记后将不再阻塞维护暂停。'),
                               label: tr('标记失败'),
                               danger: true,
-                              run: async () => {
-                                await api('/api/transfer/reconcile', { id: rec.id, action: 'fail' })
-                                await qc.invalidateQueries({ queryKey: ['transfers', project.id] })
-                              },
+                              run: () => reconcileTransfer(rec.id, 'fail'),
                             })}
                           >
                             {tr('标记失败')}
@@ -539,10 +616,7 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                               desc: tr('取消这条未确认移交？目标目录不会被自动删除。'),
                               label: tr('取消移交'),
                               danger: true,
-                              run: async () => {
-                                await api('/api/transfer/reconcile', { id: rec.id, action: 'cancel' })
-                                await qc.invalidateQueries({ queryKey: ['transfers', project.id] })
-                              },
+                              run: () => reconcileTransfer(rec.id, 'cancel'),
                             })}
                           >
                             {tr('取消移交')}
@@ -614,8 +688,7 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                 <Callout tone="warning"><span>{tr('尚无已登记工作目录的其他在线机器。')}</span></Callout>
               ) : (
                 <>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-caption font-medium text-content-secondary">{tr('目标机器')}</span>
+                  <Field label={tr('目标机器')}>
                     <Select
                       ariaLabel={tr('目标机器')}
                       value={dlg.node}
@@ -625,25 +698,23 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                         setDlg((p) => (p?.kind === 'tx' && n ? { ...p, node: n.id, cwd: n.folders[0] ?? '', driver: n.drivers[0]?.id ?? '' } : p))
                       }}
                     />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-caption font-medium text-content-secondary">{tr('目标父目录')}</span>
+                  </Field>
+                  <Field label={tr('目标父目录')}>
                     <Select
                       ariaLabel={tr('目标父目录')}
                       value={dlg.cwd}
                       options={(sel?.folders ?? []).map((f) => ({ value: f, label: f, mono: true }))}
                       onValueChange={(val) => setDlg((p) => (p?.kind === 'tx' ? { ...p, cwd: val } : p))}
                     />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-caption font-medium text-content-secondary">{tr('原生工具')}</span>
+                  </Field>
+                  <Field label={tr('原生工具')}>
                     <Select
                       ariaLabel={tr('原生工具')}
                       value={dlg.driver}
                       options={(sel?.drivers ?? []).map((d) => ({ value: d.id, label: d.label }))}
                       onValueChange={(val) => setDlg((p) => (p?.kind === 'tx' ? { ...p, driver: val } : p))}
                     />
-                  </div>
+                  </Field>
                 </>
               )}
             </div>
@@ -663,39 +734,33 @@ export function FilesTransferView({ project, compact }: { project: Project; comp
                 label={tr('原位应用回原工作目录（未改动时直接合并）')}
               />
               {!dlg.inPlace ? (
-                <div className="flex flex-col gap-1">
-                  <span className="text-caption font-medium text-content-secondary">{tr('原目标目录')}</span>
+                <Field label={tr('原目标目录')}>
                   <Select
                     ariaLabel={tr('原目标目录')}
                     value={dlg.targetFolder}
                     options={folders.map((f) => ({ value: f, label: f, mono: true }))}
                     onValueChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, targetFolder: val } : p))}
                   />
-                </div>
+                </Field>
               ) : (
-                <div className="flex flex-col gap-1">
-                  <span className="text-caption font-medium text-content-secondary">{tr('暂存目录（可选，原目录有改动时使用）')}</span>
+                <Field label={tr('暂存目录（可选，原目录有改动时使用）')}>
                   <Select
                     ariaLabel={tr('暂存目录（可选，原目录有改动时使用）')}
                     value={dlg.staging}
-                    options={[
-                      { value: '', label: tr('不指定暂存目录') },
-                      ...folders.map((f) => ({ value: f, label: f, mono: true })),
-                    ]}
+                    options={[{ value: '', label: tr('不指定暂存目录') }, ...folders.map((f) => ({ value: f, label: f, mono: true }))]}
                     onValueChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, staging: val } : p))}
                   />
-                </div>
+                </Field>
               )}
               {(hbDest?.drivers.length ?? 0) > 0 && (
-                <div className="flex flex-col gap-1">
-                  <span className="text-caption font-medium text-content-secondary">{tr('原生工具')}</span>
+                <Field label={tr('原生工具')}>
                   <Select
                     ariaLabel={tr('原生工具')}
                     value={dlg.driver}
                     options={hbDest!.drivers.map((d) => ({ value: d.id, label: d.label }))}
                     onValueChange={(val) => setDlg((p) => (p?.kind === 'hb' ? { ...p, driver: val } : p))}
                   />
-                </div>
+                </Field>
               )}
               <Checkbox
                 checked={dlg.switchTopic}

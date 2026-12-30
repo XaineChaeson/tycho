@@ -1,17 +1,20 @@
-import { Monitor, RefreshCw } from 'lucide-react'
+import { Check, Copy, Monitor, RefreshCw, Terminal } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Machine, Project, ThreadPreview, ThreadSummary, Topic } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { matchDriver } from '../../lib/capabilities.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateSettings } from '../../lib/router.ts'
+import { copyText } from '../../lib/ui-helpers.ts'
 import { Button, FolderPickerField, INPUT_CLS, Lozenge, Select, Sheet, cn } from '../ui/index.ts'
+import { buildNativeTakeoverInfo } from './remote-file-helpers.ts'
 
 export type LocationDraft = { node: string; driver: string; cwd: string }
 export type PriorHint = { ref?: string; node?: string; cwd?: string; driver?: string }
 
 export function LocationSheet({
   open, onOpenChange, project, topic, eligibleNodes, initialEnv, prefill, autoSend,
+  threadId: propThreadId, driverId: propDriverId,
   onApplyDraftOnly, onBindOrCreateTopic,
 }: {
   open: boolean
@@ -22,10 +25,12 @@ export function LocationSheet({
   initialEnv: { node?: Machine; driver?: { id: string }; cwd?: string }
   prefill?: PriorHint
   autoSend?: boolean
+  threadId?: string
+  driverId?: string
   onApplyDraftOnly: (env: LocationDraft) => void
   onBindOrCreateTopic: (opts: { asNew: boolean; node: string; driver: string; cwd: string; thread: string }) => Promise<void>
 }) {
-  const { tr, fmtDate } = useLocale()
+  const { tr, trLabel, fmtDate } = useLocale()
   const [nodeId, setNodeId] = useState('')
   const [driverId, setDriverId] = useState('')
   const [cwd, setCwd] = useState('')
@@ -36,6 +41,7 @@ export function LocationSheet({
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [copiedCmd, setCopiedCmd] = useState<'main' | 'alt' | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -52,6 +58,26 @@ export function LocationSheet({
 
   const machine = eligibleNodes.find((n) => n.id === nodeId)
   const driver = machine?.drivers.find((d) => d.id === driverId)
+  const fallbackThread = (propThreadId || topic?.thread || '').trim()
+  const usingTopicThread = !threadId.trim() && Boolean(fallbackThread)
+  const takeoverThread = threadId.trim() || fallbackThread
+  const takeoverDriver = usingTopicThread
+    ? (topic?.driver || propDriverId || driverId || '')
+    : (driverId || propDriverId || '')
+  const takeoverMachine = usingTopicThread && topic?.node
+    ? (eligibleNodes.find((n) => n.id === topic.node) ?? machine)
+    : machine
+  const takeoverDriverObj = takeoverMachine?.drivers.find((d) => d.id === takeoverDriver)
+  const takeoverInfo = takeoverThread && takeoverDriver
+    ? buildNativeTakeoverInfo(takeoverDriverObj?.adapter || takeoverDriver, takeoverThread, takeoverMachine?.name)
+    : null
+
+  const copyTakeover = async (cmd: string, which: 'main' | 'alt') => {
+    if (await copyText(cmd, '')) {
+      setCopiedCmd(which)
+      window.setTimeout(() => setCopiedCmd((cur) => (cur === which ? null : cur)), 1500)
+    }
+  }
 
   const loadThreads = async (m: Machine | undefined, dId: string, dir: string) => {
     if (!m?.online || !dId) { setThreads([]); return }
@@ -242,6 +268,54 @@ export function LocationSheet({
 
           {warnText && (
             <p className="m-0 rounded-control border border-status-warning-stroke bg-status-warning-bg px-3 py-2 text-caption text-status-warning-fg">{warnText}</p>
+          )}
+
+          {takeoverInfo && (
+            <section
+              aria-label={trLabel(undefined, '原生端接管')}
+              className="flex flex-col gap-2 rounded-card border border-border-subtle bg-rail p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-content">
+                  <Terminal className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+                  <span>{trLabel(undefined, '原生端接管')}</span>
+                </span>
+                {takeoverMachine?.name && (
+                  <span className="truncate text-micro text-content-tertiary">{takeoverMachine.name}</span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <code
+                  translate="no"
+                  className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-control border border-border-subtle bg-code px-2.5 py-1.5 font-code text-caption text-content"
+                >
+                  {takeoverInfo.command}
+                </code>
+                <Button size="sm" onClick={() => void copyTakeover(takeoverInfo.command, 'main')}>
+                  {copiedCmd === 'main' ? (
+                    <Check className="h-3.5 w-3.5 text-status-success-fg" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedCmd === 'main' ? tr('已复制') : tr('复制')}</span>
+                </Button>
+              </div>
+              {takeoverInfo.altCommand && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button size="sm" variant="ghost" onClick={() => void copyTakeover(takeoverInfo.altCommand!, 'alt')}>
+                    {copiedCmd === 'alt' ? (
+                      <Check className="h-3.5 w-3.5 text-status-success-fg" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <code translate="no" className="font-code text-caption">{takeoverInfo.altCommand}</code>
+                  </Button>
+                </div>
+              )}
+              {takeoverInfo.note && (
+                <p className="m-0 text-caption text-content-secondary">{trLabel(undefined, takeoverInfo.note)}</p>
+              )}
+            </section>
           )}
 
           {threads.length > 0 && (

@@ -25,6 +25,7 @@ import { ModelEffortPopover } from './ModelEffortPopover.tsx'
 import { PermissionPopover } from './PermissionPopover.tsx'
 import { SideQuestionPanel, composeMessageWithQuote, useSideQuestion } from './SideQuestionPanel.tsx'
 import { Timeline } from './Timeline.tsx'
+import { parseFileHref, type RemoteFileTarget } from './remote-file-helpers.ts'
 import { extractContextUsage, pathBasename } from './timeline-model.ts'
 
 type StoredDraft = { text: string; files: FileRef[]; clientCreateId?: string }
@@ -51,7 +52,15 @@ function cloneSettings(settings?: Record<string, string>): Record<string, string
   return next
 }
 
-export function ChatView({ project, topic }: { project: Project; topic?: Topic }) {
+export function ChatView({
+  project,
+  topic,
+  onOpenFile,
+}: {
+  project: Project
+  topic?: Topic
+  onOpenFile?: (target: RemoteFileTarget) => void
+}) {
   const { tr } = useLocale()
   const { state, streamOnline } = useSession()
   const qc = useQueryClient()
@@ -231,6 +240,43 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
     window.addEventListener('tycho:focus-composer', onF); window.addEventListener('tycho:upload-composer', onU)
     return () => { window.removeEventListener('tycho:focus-composer', onF); window.removeEventListener('tycho:upload-composer', onU) }
   }, [])
+
+  useEffect(() => {
+    const onChatQuote = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        projectId?: string
+        mode?: 'quote' | 'sideq'
+        quote?: SideQuestionQuote
+      }>).detail
+      if (!detail?.quote || detail.projectId !== project.id || isArchived) return
+      if (detail.mode === 'sideq') {
+        sideQ.openWith({ quote: detail.quote })
+      } else {
+        setQuote(detail.quote)
+        requestAnimationFrame(() => editorRef.current?.focus())
+      }
+    }
+    window.addEventListener('tycho:chat-quote', onChatQuote)
+    return () => window.removeEventListener('tycho:chat-quote', onChatQuote)
+  }, [project.id, isArchived, sideQ.openWith])
+
+  const handleOpenPath = useCallback((rawHref: string) => {
+    if (!onOpenFile) return
+    const parsed = parseFileHref(rawHref)
+    if (!parsed) return
+    if (!env.node) {
+      toast({ title: tr('请先选择执行机器'), tone: 'warning' })
+      return
+    }
+    onOpenFile({
+      nodeId: env.node.id,
+      nodeName: env.node.name,
+      cwd: env.cwd,
+      path: parsed.path,
+      lineStart: parsed.lineStart,
+      lineEnd: parsed.lineEnd,
+    })
+  }, [onOpenFile, env.node?.id, env.node?.name, env.cwd, tr])
 
   useEffect(() => {
     if (topic || project.driver || project.node) return
@@ -544,6 +590,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
           onOpenLocation={!isArchived ? () => setLocModal({ open: true }) : undefined}
           onInsertTrigger={!isArchived ? insertComposerTrigger : undefined}
           onOpenSideQuestion={!isArchived ? sideQ.toggle : undefined}
+          onOpenFile={onOpenFile ? handleOpenPath : undefined}
         />
 
         {!isArchived && (
@@ -646,6 +693,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
       <LocationSheet
         open={locModal.open} onOpenChange={(o) => setLocModal((p) => ({ ...p, open: o }))}
         project={project} topic={topic} eligibleNodes={eligible} initialEnv={env}
+        threadId={topic?.thread} driverId={env.driver?.id}
         prefill={locModal.prefill} autoSend={locModal.autoSend}
         onApplyDraftOnly={(next) => { setDraftEnv(next); if (next.driver !== env.driver?.id) { draftTouchedRef.current = true; setChoices({}) } }}
         onBindOrCreateTopic={async ({ asNew, node, driver, cwd, thread }) => {

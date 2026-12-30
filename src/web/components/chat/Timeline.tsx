@@ -1,6 +1,6 @@
 import {
   AlertCircle, AlertTriangle, ArrowDown, Ban, Check, Clock3, Copy,
-  FileText, MessageCircleQuestion, Minimize2, Quote,
+  FilePenLine, FilePlus2, FileText, MessageCircleQuestion, Minimize2, Quote,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Entry, FileRef, Project, SideQuestionQuote } from '../../../contracts/api.ts'
@@ -12,6 +12,7 @@ import { ChatEmptyState } from './ChatEmptyState.tsx'
 import { MarkdownContent } from './MarkdownContent.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
 import { TurnActivity } from './TurnActivity.tsx'
+import { extractTurnFiles, type TurnFileRef } from './remote-file-helpers.ts'
 import {
   extractContextUsage,
   reduceTimeline,
@@ -86,6 +87,20 @@ function closestMsgHost(node: Node | null): HTMLElement | null {
 
 const ACTIVE_RECEIPT_STATES = new Set(['pending', 'queued', 'unconfirmed', 'failed', 'error'])
 
+function formatFileChipHref(file: TurnFileRef): string {
+  if (!file.lineStart) return file.path
+  return file.lineEnd && file.lineEnd !== file.lineStart
+    ? `${file.path}#L${file.lineStart}-L${file.lineEnd}`
+    : `${file.path}#L${file.lineStart}`
+}
+
+function formatLineBadge(file: TurnFileRef): string | null {
+  if (!file.lineStart) return null
+  return file.lineEnd && file.lineEnd !== file.lineStart
+    ? `:L${file.lineStart}-L${file.lineEnd}`
+    : `:L${file.lineStart}`
+}
+
 export function Timeline({
   scrollKey,
   project,
@@ -103,6 +118,7 @@ export function Timeline({
   onOpenLocation,
   onInsertTrigger,
   onOpenSideQuestion,
+  onOpenFile,
 }: {
   scrollKey: string
   project?: Project
@@ -120,8 +136,9 @@ export function Timeline({
   onOpenLocation?: () => void
   onInsertTrigger?: (trigger: '/' | '$') => void
   onOpenSideQuestion?: () => void
+  onOpenFile?: (href: string) => void
 }) {
-  const { tr, lang } = useLocale()
+  const { tr, trLabel, lang } = useLocale()
   const wrapRef = useRef<HTMLDivElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
@@ -549,14 +566,70 @@ export function Timeline({
             const assistantQuote: SideQuestionQuote | null = item.text.trim()
               ? { text: item.text, role: 'assistant', entryId: item.key }
               : null
+            const turnFiles = onOpenFile ? extractTurnFiles(item.steps, item.text) : []
 
             return (
               <article key={item.key} className="turn group flex min-w-0 flex-col gap-2">
-                {showActivity && <TurnActivity turn={item} />}
+                {showActivity && <TurnActivity turn={item} onOpenFile={onOpenFile} />}
 
                 {item.text && (
                   <div data-msg-role="assistant" data-msg-id={item.key} className="min-w-0 max-w-full">
-                    <MarkdownContent text={item.text} />
+                    <MarkdownContent text={item.text} onFileLink={onOpenFile} />
+                  </div>
+                )}
+
+                {turnFiles.length > 0 && onOpenFile && (
+                  <div
+                    role="group"
+                    aria-label={trLabel(undefined, '本回合关联文件')}
+                    className="flex flex-wrap items-center gap-1.5 pt-1"
+                  >
+                    {turnFiles.map((file) => {
+                      const FileIcon =
+                        file.action === 'created'
+                          ? FilePlus2
+                          : file.action === 'modified'
+                            ? FilePenLine
+                            : FileText
+                      const lineBadge = formatLineBadge(file)
+                      const actionBadge =
+                        file.action === 'created'
+                          ? tr('新建')
+                          : file.action === 'modified'
+                            ? tr('修改')
+                            : null
+                      return (
+                        <button
+                          key={`${file.path}:${file.lineStart ?? ''}`}
+                          type="button"
+                          title={file.path}
+                          onClick={() => onOpenFile(formatFileChipHref(file))}
+                          className="inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] max-w-[260px] items-center gap-1.5 rounded-control border border-border-subtle bg-card px-2 py-0.5 text-caption text-content hover:border-accent-stroke hover:bg-hover transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+                        >
+                          <FileIcon className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+                          <span translate="no" className="truncate font-code text-caption text-content">
+                            {file.name}
+                          </span>
+                          {lineBadge && (
+                            <span translate="no" className="shrink-0 font-code text-micro text-content-tertiary tabular">
+                              {lineBadge}
+                            </span>
+                          )}
+                          {actionBadge && (
+                            <span
+                              className={cn(
+                                'shrink-0 rounded-lozenge border px-1 py-px text-micro font-medium',
+                                file.action === 'created'
+                                  ? 'border-status-success-stroke bg-status-success-bg text-status-success-fg'
+                                  : 'border-status-info-stroke bg-status-info-bg text-status-info-fg',
+                              )}
+                            >
+                              {actionBadge}
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
 

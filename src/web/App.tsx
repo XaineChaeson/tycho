@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { MonitorDown, Plus } from 'lucide-react'
+import { FileText, MonitorDown, Plus } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Project } from '../contracts/api.ts'
+import type { Project, SideQuestionQuote } from '../contracts/api.ts'
 import { desktopBridge } from './desktop.ts'
 import { api, isImeEvent } from './lib/api.ts'
 import { useLocale } from './lib/i18n-react.ts'
@@ -9,13 +9,16 @@ import { queryClient } from './lib/query.ts'
 import { navigate, navigateProject, parseHash, useRoute } from './lib/router.ts'
 import { sessionStore, useSession } from './lib/store.ts'
 import { ChatView } from './components/chat/ChatView.tsx'
+import type { RemoteFileTarget } from './components/chat/remote-file-helpers.ts'
 import { CommandPalette } from './components/shell/CommandPalette.tsx'
 import { CompanionPane, type CompanionTab } from './components/shell/CompanionPane.tsx'
 import { LoginGate } from './components/shell/LoginGate.tsx'
 import { Sidebar } from './components/shell/Sidebar.tsx'
 import { Topbar } from './components/shell/Topbar.tsx'
 import { UpdateAvailableBanner } from './components/shell/UpdateAvailableBanner.tsx'
-import { Button, Dialog, EmptyState, INPUT_CLS, LoadingState, ToastProvider, toast } from './components/ui/index.ts'
+import { Button, Dialog, EmptyState, INPUT_CLS, LoadingState, Sheet, ToastProvider, toast } from './components/ui/index.ts'
+
+const RemoteFilePreview = lazy(() => import('./components/chat/RemoteFilePreview.tsx'))
 
 const SettingsShell = lazy(() => import('./components/settings/SettingsShell.tsx').then((m) => ({ default: m.SettingsShell })))
 const ProjectSettings = lazy(() => import('./components/project/ProjectSettings.tsx').then((m) => ({ default: m.ProjectSettings })))
@@ -33,7 +36,7 @@ const isEditable = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes((el as HTMLInputElement).type)))
 
 function WorkspaceApp() {
-  const { tr } = useLocale()
+  const { tr, trLabel } = useLocale()
   const session = useSession()
   const route = useRoute()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -61,7 +64,13 @@ function WorkspaceApp() {
   const [welcomeIcon, setWelcomeIcon] = useState('')
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
   const [companionOpen, setCompanionOpen] = useState(() => localStorage.getItem('tycho.companion.open') === '1')
-  const [companionTab, setCompanionTab] = useState<CompanionTab>(() => { const s = localStorage.getItem('tycho.companion.tab'); return s === 'files' || s === 'wiki' ? s : 'work' })
+  const [companionTab, setCompanionTab] = useState<CompanionTab>(() => {
+    const s = localStorage.getItem('tycho.companion.tab')
+    return s === 'preview' || s === 'files' || s === 'wiki' ? s : 'work'
+  })
+  const [previewTarget, setPreviewTarget] = useState<RemoteFileTarget | null>(null)
+  const [previewExpanded, setPreviewExpanded] = useState(false)
+  const [previewSheetOpen, setPreviewSheetOpen] = useState(false)
 
   useEffect(() => {
     void sessionStore.connect()
@@ -90,6 +99,51 @@ function WorkspaceApp() {
     const saved = localStorage.getItem(`tycho.topic.${activeProject.id}`), activeOnly = all.filter((t) => !t.archived).sort((a, b) => b.updated - a.updated)
     return activeOnly.find((t) => t.id === saved) ?? activeOnly[0]
   }, [route, activeProject, session.state.topics])
+
+  const activeRouteTab = route.kind === 'project' ? route.tab : ''
+
+  useEffect(() => {
+    setPreviewTarget(null)
+    setPreviewExpanded(false)
+    setPreviewSheetOpen(false)
+  }, [activeProject?.id])
+
+  const openRemoteFile = useCallback((target: RemoteFileTarget) => {
+    setPreviewTarget(target)
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1280
+    if (isDesktop && route.kind === 'project' && activeRouteTab === 'chat') {
+      setCompanionOpen(true)
+      setCompanionTab('preview')
+      try {
+        localStorage.setItem('tycho.companion.open', '1')
+        localStorage.setItem('tycho.companion.tab', 'preview')
+      } catch {}
+    } else {
+      setPreviewSheetOpen(true)
+    }
+  }, [route.kind, activeRouteTab])
+
+  const expandPreviewModal = useCallback(() => {
+    setPreviewSheetOpen(false)
+    setPreviewExpanded(true)
+  }, [])
+
+  const dispatchPreviewQuote = useCallback((mode: 'quote' | 'sideq', quote: SideQuestionQuote) => {
+    if (!activeProject?.id) return
+    setPreviewExpanded(false)
+    setPreviewSheetOpen(false)
+    const fire = () => {
+      window.dispatchEvent(new CustomEvent('tycho:chat-quote', {
+        detail: { projectId: activeProject.id, mode, quote },
+      }))
+    }
+    if (route.kind !== 'project' || activeRouteTab !== 'chat') {
+      navigateProject(activeProject.id, activeTopic?.id, 'chat')
+      window.setTimeout(fire, 60)
+      return
+    }
+    fire()
+  }, [activeProject?.id, activeTopic?.id, route.kind, activeRouteTab])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -133,6 +187,10 @@ function WorkspaceApp() {
 
   const mod = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl + '
   const toggleCompanion = () => setCompanionOpen((v) => { const n = !v; try { localStorage.setItem('tycho.companion.open', n ? '1' : '0') } catch {} return n })
+  const previewTitle =
+    previewTarget?.label
+    || previewTarget?.path.split(/[/\\]/).filter(Boolean).at(-1)
+    || tr('预览')
 
   return (
     <div id="shell" className="flex h-dvh w-full overflow-hidden bg-canvas text-content">
@@ -164,11 +222,49 @@ function WorkspaceApp() {
               </div>
             ) : route.tab === 'chat' ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
-                <ChatView key={activeProject.id} project={activeProject} topic={activeTopic} />
+                <ChatView
+                  key={activeProject.id}
+                  project={activeProject}
+                  topic={activeTopic}
+                  onOpenFile={openRemoteFile}
+                />
                 {companionOpen && (
-                  <CompanionPane tab={companionTab} onTabChange={(t) => { setCompanionTab(t); try { localStorage.setItem('tycho.companion.tab', t) } catch {} }} onClose={toggleCompanion}>
+                  <CompanionPane
+                    tab={companionTab}
+                    hasPreview={Boolean(previewTarget)}
+                    onTabChange={(t) => {
+                      setCompanionTab(t)
+                      try { localStorage.setItem('tycho.companion.tab', t) } catch {}
+                    }}
+                    onClose={toggleCompanion}
+                  >
+                    {companionTab === 'preview' && (
+                      previewTarget ? (
+                        <Suspense fallback={<LoadingState />}>
+                          <RemoteFilePreview
+                            target={previewTarget}
+                            onNavigate={setPreviewTarget}
+                            onClose={() => setPreviewTarget(null)}
+                            onExpandModal={expandPreviewModal}
+                            onQuote={(q) => dispatchPreviewQuote('quote', q)}
+                            onSideQuestion={(q) => dispatchPreviewQuote('sideq', q)}
+                            project={activeProject}
+                          />
+                        </Suspense>
+                      ) : (
+                        <div className="flex flex-1 items-center justify-center p-4">
+                          <EmptyState
+                            icon={<FileText className="h-5 w-5" aria-hidden="true" />}
+                            title={trLabel(undefined, '暂无预览文件')}
+                            description={trLabel(undefined, '点击对话里的文件链接或前往「文件」选择要预览的文档')}
+                          />
+                        </div>
+                      )
+                    )}
                     {companionTab === 'work' && <WorkView project={activeProject} compact />}
-                    {companionTab === 'files' && <FilesTransferView project={activeProject} compact />}
+                    {companionTab === 'files' && (
+                      <FilesTransferView project={activeProject} compact onOpenFile={openRemoteFile} />
+                    )}
                     {companionTab === 'wiki' && <WikiView project={activeProject} compact />}
                   </CompanionPane>
                 )}
@@ -178,7 +274,9 @@ function WorkspaceApp() {
             ) : (
               <div style={{ containerType: 'inline-size' }} className="flex-1 overflow-y-auto">
                 {route.tab === 'work' && <WorkView project={activeProject} />}
-                {route.tab === 'files' && <FilesTransferView project={activeProject} />}
+                {route.tab === 'files' && (
+                  <FilesTransferView project={activeProject} onOpenFile={openRemoteFile} />
+                )}
                 {route.tab === 'wiki' && <WikiView project={activeProject} />}
               </div>
             )}
@@ -195,6 +293,49 @@ function WorkspaceApp() {
           {installPrompt && <Button onClick={() => { const p = installPrompt; setInstallPrompt(null); void p.prompt().catch((e) => toast(e as Error)) }}><MonitorDown className="h-4 w-4" aria-hidden="true" />{tr('安装 Tycho')}</Button>}
         </div>
       </Dialog>
+      <Dialog
+        open={Boolean(previewExpanded && previewTarget)}
+        onOpenChange={(v) => { if (!v) setPreviewExpanded(false) }}
+        title={previewTitle}
+        size="xl"
+        className="sm:max-w-[min(1200px,96vw)]"
+      >
+        {previewTarget && (
+          <div className="flex h-[74dvh] min-h-0 flex-col overflow-hidden rounded-card border border-border-subtle">
+            <Suspense fallback={<LoadingState />}>
+              <RemoteFilePreview
+                target={previewTarget}
+                onNavigate={setPreviewTarget}
+                onQuote={(q) => dispatchPreviewQuote('quote', q)}
+                onSideQuestion={(q) => dispatchPreviewQuote('sideq', q)}
+                project={activeProject}
+                expanded
+              />
+            </Suspense>
+          </div>
+        )}
+      </Dialog>
+      <Sheet
+        open={Boolean(previewSheetOpen && previewTarget)}
+        onOpenChange={(v) => { if (!v) setPreviewSheetOpen(false) }}
+        title={previewTitle}
+        widthClass="sm:w-[min(860px,96vw)]"
+      >
+        {previewTarget && (
+          <div className="flex h-[74dvh] sm:h-[calc(100dvh-108px)] min-h-0 flex-col overflow-hidden rounded-card border border-border-subtle">
+            <Suspense fallback={<LoadingState />}>
+              <RemoteFilePreview
+                target={previewTarget}
+                onNavigate={setPreviewTarget}
+                onExpandModal={expandPreviewModal}
+                onQuote={(q) => dispatchPreviewQuote('quote', q)}
+                onSideQuestion={(q) => dispatchPreviewQuote('sideq', q)}
+                project={activeProject}
+              />
+            </Suspense>
+          </div>
+        )}
+      </Sheet>
       <Dialog open={welcomeOpen} onOpenChange={setWelcomeOpen} title={tr('新建项目')} size="sm"
         footer={<><Button onClick={() => setWelcomeOpen(false)}>{tr('取消')}</Button><Button variant="primary" disabled={!welcomeName.trim()} onClick={async () => { const p = await api<Project>('/api/project', { name: welcomeName.trim(), icon: welcomeIcon.trim() }); setWelcomeName(''); setWelcomeIcon(''); setWelcomeOpen(false); await sessionStore.refresh(); navigateProject(p.id, 'new', 'chat') }}>{tr('创建')}</Button></>}>
         <div className="flex flex-col gap-3">

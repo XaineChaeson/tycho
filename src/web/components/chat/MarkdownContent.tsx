@@ -5,25 +5,41 @@ import { cn } from '../ui/primitives.tsx'
 export function MarkdownContent({
   text,
   onWikiLink,
+  onFileLink,
+  resolveImageUrl,
   className,
 }: {
   text: string
   onWikiLink?: MarkdownOptions['onWikiLink']
+  onFileLink?: MarkdownOptions['onFileLink']
+  resolveImageUrl?: MarkdownOptions['resolveImageUrl']
   className?: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const linkRef = useRef(onWikiLink)
-  linkRef.current = onWikiLink
+  const wikiRef = useRef(onWikiLink)
+  wikiRef.current = onWikiLink
+  const fileRef = useRef(onFileLink)
+  fileRef.current = onFileLink
+  const imgRef = useRef(resolveImageUrl)
+  imgRef.current = resolveImageUrl
+
+  const hasWiki = Boolean(onWikiLink)
+  const hasFile = Boolean(onFileLink)
+  const hasImg = Boolean(resolveImageUrl)
 
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    markdown(
-      el,
-      text,
-      linkRef.current ? { onWikiLink: (target, kind) => linkRef.current?.(target, kind) } : undefined,
-    )
-  }, [text])
+    const opts: MarkdownOptions | undefined =
+      hasWiki || hasFile || hasImg
+        ? {
+            ...(hasWiki ? { onWikiLink: (target, kind) => wikiRef.current?.(target, kind) } : {}),
+            ...(hasFile ? { onFileLink: (href) => fileRef.current?.(href) } : {}),
+            ...(hasImg ? { resolveImageUrl: (src) => imgRef.current?.(src) ?? '' } : {}),
+          }
+        : undefined
+    markdown(el, text, opts)
+  }, [text, hasWiki, hasFile, hasImg])
 
   return <div ref={ref} className={cn('markdown', className)} />
 }

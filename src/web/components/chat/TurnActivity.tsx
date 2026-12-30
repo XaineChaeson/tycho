@@ -1,12 +1,13 @@
 import { Collapsible as BaseCollapsible } from '@base-ui/react'
 import {
-  AlertCircle, Bot, Check, ChevronRight, Copy, FilePenLine, FileText,
+  AlertCircle, Bot, Check, ChevronRight, Copy, Eye, FilePenLine, FileText,
   ListChecks, Loader2, Minimize2, Search, ShieldCheck, Sparkles, Terminal, Wrench,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { copyText } from '../../lib/ui-helpers.ts'
 import { Lozenge, cn } from '../ui/primitives.tsx'
+import { parseFileHref } from './remote-file-helpers.ts'
 import {
   formatElapsed,
   type NormalizedStep,
@@ -161,12 +162,62 @@ function CodeSection({ section }: { section: DetailSection }) {
   )
 }
 
-function ActivityStepRow({ step }: { step: NormalizedStep }) {
-  const { tr } = useLocale()
+function pickStepFileHref(step: NormalizedStep): string | null {
+  if (step.kind !== 'read' && step.kind !== 'write') return null
+  const asObj = (v: unknown): Record<string, unknown> | undefined =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  const asPath = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() && !v.trim().startsWith('…/') ? v.trim() : undefined
+  const fromRec = (r?: Record<string, unknown>): string | undefined =>
+    r
+      ? (asPath(r.file_path) ?? asPath(r.path) ?? asPath(r.Path) ?? asPath(r.AbsolutePath)
+        ?? asPath(r.TargetFile) ?? asPath(r.filePath) ?? asPath(r.uri))
+      : undefined
+
+  const detail = asObj(step.detail)
+  const inp = detail ? (asObj(detail.rawInput) ?? asObj(detail.input) ?? asObj(detail.arguments) ?? detail) : undefined
+  let candidate = fromRec(inp) ?? fromRec(detail)
+  if (!candidate && detail) {
+    for (const arr of [detail.locations, detail.changes]) {
+      if (Array.isArray(arr) && arr.length > 0) {
+        const first = arr[0]
+        candidate = typeof first === 'string' ? asPath(first) : fromRec(asObj(first))
+        if (candidate) break
+      }
+    }
+  }
+  if (!candidate && step.rawText) {
+    const m = /^(?:File|Read|View)\s+(.+)$/i.exec(step.rawText)
+    if (m?.[1]) candidate = asPath(m[1])
+    else if (!step.rawText.includes('、') && /[./\\]/.test(step.rawText)) candidate = asPath(step.rawText)
+  }
+  if (!candidate && step.sublabel && !step.sublabel.startsWith('…/') && !step.sublabel.includes(',')) {
+    candidate = asPath(step.sublabel)
+  }
+  if (!candidate && step.target && /[./\\]/.test(step.target) && !/\s/.test(step.target)) {
+    candidate = asPath(step.target)
+  }
+  if (!candidate) return null
+  const parsed = parseFileHref(candidate)
+  if (!parsed) return null
+
+  const startRaw = inp?.StartLine ?? inp?.start_line ?? inp?.lineStart
+  const endRaw = inp?.EndLine ?? inp?.end_line ?? inp?.lineEnd
+  const lineStart = parsed.lineStart ?? (typeof startRaw === 'number' && startRaw >= 1 ? Math.floor(startRaw) : undefined)
+  const lineEnd = parsed.lineEnd ?? (typeof endRaw === 'number' && endRaw >= 1 ? Math.floor(endRaw) : undefined)
+  if (!lineStart) return parsed.path
+  return lineEnd && lineEnd > lineStart
+    ? `${parsed.path}#L${lineStart}-L${lineEnd}`
+    : `${parsed.path}#L${lineStart}`
+}
+
+function ActivityStepRow({ step, onOpenFile }: { step: NormalizedStep; onOpenFile?: (href: string) => void }) {
+  const { tr, trLabel } = useLocale()
   const [detailOpen, setDetailOpen] = useState(false)
   const Icon = STEP_ICON[step.kind]
   const sections = buildDetailSections(step, tr)
   const hasDetails = step.kind !== 'think' && step.kind !== 'plan' && sections.length > 0
+  const fileHref = onOpenFile ? pickStepFileHref(step) : null
 
   return (
     <div data-testid="activity-step" className="relative flex min-w-0 flex-col gap-1">
@@ -194,28 +245,61 @@ function ActivityStepRow({ step }: { step: NormalizedStep }) {
         <div className="flex min-w-0 items-center gap-1.5 text-caption">
           <span className="shrink-0 font-medium text-content-secondary">{step.verb}</span>
           {step.target && step.kind !== 'think' && (
-            <code
-              translate="no"
-              className="min-w-0 truncate rounded-lozenge bg-subtle/80 px-1.5 py-px font-code text-caption text-content"
-            >
-              {step.target}
-            </code>
+            fileHref && onOpenFile ? (
+              <button
+                type="button"
+                title={fileHref}
+                aria-label={`${trLabel(undefined, '打开预览')} ${step.target}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onOpenFile(fileHref)
+                }}
+                className="inline-flex min-w-0 items-center [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] [@media(pointer:coarse)]:justify-center rounded-lozenge border border-transparent bg-subtle/80 px-1.5 py-px font-code text-caption text-content hover:border-accent-stroke hover:bg-accent-soft hover:text-accent transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+              >
+                <span translate="no" className="truncate">{step.target}</span>
+              </button>
+            ) : (
+              <code
+                translate="no"
+                className="min-w-0 truncate rounded-lozenge bg-subtle/80 px-1.5 py-px font-code text-caption text-content"
+              >
+                {step.target}
+              </code>
+            )
           )}
           {step.status === 'completed' && step.kind !== 'think' && (
             <Check className="h-3 w-3 shrink-0 text-status-success-fg" aria-hidden="true" />
           )}
           {step.status === 'failed' && <Lozenge tone="danger">{tr('失败')}</Lozenge>}
-          {hasDetails && (
-            <BaseCollapsible.Trigger className="ml-auto inline-flex min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] shrink-0 items-center gap-0.5 rounded-lozenge px-1.5 text-micro font-medium text-content-tertiary hover:bg-hover hover:text-content transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer">
-              <span>{detailOpen ? tr('收起') : tr('详情')}</span>
-              <ChevronRight
-                aria-hidden="true"
-                className={cn(
-                  'h-3 w-3 transition-transform duration-[var(--duration-normal)] ease-ui',
-                  detailOpen && 'rotate-90',
-                )}
-              />
-            </BaseCollapsible.Trigger>
+          {(fileHref || hasDetails) && (
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {fileHref && onOpenFile && (
+                <button
+                  type="button"
+                  title={fileHref}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenFile(fileHref)
+                  }}
+                  className="inline-flex min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] shrink-0 items-center gap-1 rounded-lozenge px-1.5 text-micro font-medium text-accent hover:bg-accent-soft transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+                >
+                  <Eye className="h-3 w-3" aria-hidden="true" />
+                  <span>{trLabel(undefined, '打开预览')}</span>
+                </button>
+              )}
+              {hasDetails && (
+                <BaseCollapsible.Trigger className="inline-flex min-h-[24px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] shrink-0 items-center gap-0.5 rounded-lozenge px-1.5 text-micro font-medium text-content-tertiary hover:bg-hover hover:text-content transition-[background-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer">
+                  <span>{detailOpen ? tr('收起') : tr('详情')}</span>
+                  <ChevronRight
+                    aria-hidden="true"
+                    className={cn(
+                      'h-3 w-3 transition-transform duration-[var(--duration-normal)] ease-ui',
+                      detailOpen && 'rotate-90',
+                    )}
+                  />
+                </BaseCollapsible.Trigger>
+              )}
+            </div>
           )}
         </div>
 
@@ -248,7 +332,7 @@ function ActivityStepRow({ step }: { step: NormalizedStep }) {
   )
 }
 
-export function TurnActivity({ turn }: { turn: TurnItem }) {
+export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?: (href: string) => void }) {
   const { tr } = useLocale()
   const userToggledRef = useRef(false)
   const autoOpen = turn.busy ? !turn.text.trim() : turn.defaultOpen
@@ -331,7 +415,7 @@ export function TurnActivity({ turn }: { turn: TurnItem }) {
           <div className="mt-1.5 rounded-card border border-border-subtle bg-rail/45 px-3 py-2.5">
             <div className="relative flex flex-col gap-2.5 pl-5 before:pointer-events-none before:absolute before:top-2.5 before:bottom-2.5 before:left-[8px] before:w-px before:bg-border-subtle">
               {turn.steps.map((step) => (
-                <ActivityStepRow key={step.key} step={step} />
+                <ActivityStepRow key={step.key} step={step} onOpenFile={onOpenFile} />
               ))}
             </div>
           </div>

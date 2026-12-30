@@ -1,9 +1,14 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import type { FileRef } from '../contracts/api.ts'
+import { isLocalFileHref } from './components/chat/remote-file-helpers.ts'
 import { tr } from './i18n.ts'
 
-export type MarkdownOptions = { onWikiLink?: (target: string, kind: 'link' | 'wikilink') => void }
+export type MarkdownOptions = {
+  onWikiLink?: (target: string, kind: 'link' | 'wikilink') => void
+  onFileLink?: (href: string) => void
+  resolveImageUrl?: (src: string) => string
+}
 export const fileUrl = (f: FileRef) => '/api/file?id=' + encodeURIComponent(f.path)
 export const fileInlineUrl = (f: FileRef) => '/api/file?id=' + encodeURIComponent(f.path) + '&inline=1'
 
@@ -32,6 +37,7 @@ const ICO_CHECK = 'M20 6 9 17l-5-5'
 const ICO_CODE = 'm18 16 4-4-4-4|m6 8-4 4 4 4|m14.5 4-5 16'
 const ICO_MAX = 'M15 3h6v6|M9 21H3v-6|M21 3l-7 7|M3 21l7-7'
 const ICO_MIN = 'M4 14h6v6|M20 10h-6V4|M14 10l7-7|M3 21l7-7'
+const ICO_FILE = 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z|M14 2v4a2 2 0 0 0 2 2h4'
 
 function makeCopyBtn(getText: () => string, cls = '', withLabel = false) {
   const mkIdle = (): Node[] => (withLabel ? [glyph(ICO_COPY), el('span', '', tr('复制'))] : [glyph(ICO_COPY)])
@@ -369,23 +375,78 @@ function renderMermaidCard(source: string) {
   return card
 }
 
+function isSafeResolvedImgSrc(src: string): boolean {
+  if (!src || /[\x00-\x1f]/.test(src)) return false
+  if (src.startsWith('/') && !src.startsWith('//')) return true
+  if (/^https?:\/\//i.test(src) || /^blob:/i.test(src)) return true
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(src)
+}
+
+/**
+ * Safe URI allowlist for DOMPurify when local file links or preview image
+ * resolvers are enabled. Extends DOMPurify's default safe-URI pattern to allow
+ * local `file:` URIs, Windows drive paths (`D:/...`, `D:\...`), and bare
+ * `file.ext:line` references while still stripping `javascript:`, `vbscript:`,
+ * `data:`, and remote `file://host/...` shares. Post-sanitize handlers further
+ * enforce `isLocalFileHref` / `isSafeResolvedImgSrc` and rewrite local hrefs.
+ */
+export const LOCAL_FILE_URI_REGEXP =
+  /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|file:(?!\/\/(?!\/|localhost(?:\/|$)|[a-z]:))|[a-z]:[/\\]|[^/\\:]+\.[a-z0-9]{1,10}:\d+(?:[:-]\d+)?$|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i
+
 export function markdown(host: HTMLElement, text: string, opts?: MarkdownOptions) {
   const { masked, nonce, tokens } = extractMath(text)
+  const allowImg = Boolean(opts?.resolveImageUrl)
+  const allowLocalUris = Boolean(opts?.onFileLink || opts?.resolveImageUrl)
+  const allowedTags = [
+    'p', 'br', 'hr', 'strong', 'em', 'del', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'blockquote', 'code', 'pre', 'a', 'sub', 'sup', 'kbd',
+    ...(allowImg ? ['img'] : []),
+  ]
+  const allowedAttr = ['href', 'title', 'start', 'align', 'class', ...(allowImg ? ['src', 'alt'] : [])]
   const fragment = DOMPurify.sanitize(marked.parse(masked, { async: false }), {
     RETURN_DOM_FRAGMENT: true,
-    ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'em', 'del', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'blockquote', 'code', 'pre', 'a', 'sub', 'sup', 'kbd'],
-    ALLOWED_ATTR: ['href', 'title', 'start', 'align', 'class'],
-    ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+    ALLOWED_TAGS: allowedTags,
+    ALLOWED_ATTR: allowedAttr,
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+    ...(allowLocalUris ? { ALLOWED_URI_REGEXP: LOCAL_FILE_URI_REGEXP } : {}),
   })
   if (!fragment) { host.textContent = text; return }
   for (const node of fragment.querySelectorAll('[class]')) {
     if (node.tagName !== 'CODE' || !/^language-[\w+-]+$/.test(node.className)) node.removeAttribute('class')
   }
+  if (opts?.resolveImageUrl) {
+    for (const img of [...fragment.querySelectorAll('img')]) {
+      const rawSrc = (img.getAttribute('src') || '').trim()
+      const resolved = rawSrc ? opts.resolveImageUrl(rawSrc).trim() : ''
+      if (!isSafeResolvedImgSrc(resolved)) {
+        img.remove()
+        continue
+      }
+      img.setAttribute('src', resolved)
+      img.setAttribute('loading', 'lazy')
+      img.className = 'md-preview-img'
+    }
+  }
   for (const a of fragment.querySelectorAll('a')) {
     const href = (a.getAttribute('href') || '').trim()
-    if (/^(https?:\/\/|mailto:)/i.test(href)) { a.rel = 'noopener noreferrer'; a.target = '_blank' }
-    else if (opts?.onWikiLink && href && !/^(javascript|data|vbscript):/i.test(href)) { a.classList.add('wiki-link'); a.addEventListener('click', (ev) => { ev.preventDefault(); opts.onWikiLink!(href, 'link') }) }
-    else a.removeAttribute('href')
+    if (/^(https?:\/\/|mailto:)/i.test(href)) {
+      a.rel = 'noopener noreferrer'
+      a.target = '_blank'
+    } else if (opts?.onWikiLink && href && !/^(javascript|data|vbscript):/i.test(href)) {
+      a.classList.add('wiki-link')
+      a.addEventListener('click', (ev) => { ev.preventDefault(); opts.onWikiLink!(href, 'link') })
+    } else if (opts?.onFileLink && isLocalFileHref(href)) {
+      a.classList.add('file-link')
+      a.setAttribute('href', '#')
+      if (!a.getAttribute('title')) a.setAttribute('title', href)
+      const icon = glyph(ICO_FILE, 13)
+      icon.setAttribute('class', 'file-link-ico')
+      a.prepend(icon)
+      a.addEventListener('click', (ev) => { ev.preventDefault(); opts.onFileLink!(href) })
+    } else {
+      a.removeAttribute('href')
+    }
   }
   for (const pre of [...fragment.querySelectorAll('pre')]) {
     const mermaidCode = pre.querySelector('code.language-mermaid')
