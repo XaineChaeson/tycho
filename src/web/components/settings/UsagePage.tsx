@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Gauge, Monitor, RefreshCw } from 'lucide-react'
-import { Suspense, lazy, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import type { QuotaEntry, Usage } from '../../../modules/identity/groups.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
-import { dedupeQuotaEntries, extractQuotaMeters } from '../../lib/quota.ts'
+import { dedupeQuotaEntries, extractQuotaMeters, formatQuotaUpdated } from '../../lib/quota.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
 import { formatProjectLabel, formatProjectNameById } from '../../lib/ui-helpers.ts'
 import { DataTable, type DataColumn } from '../ui/DataTable.tsx'
@@ -34,6 +34,12 @@ export function UsagePage() {
   const [node, setNode] = useState('')
   const [drv, setDrv] = useState('')
   const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const days = Number(rangeKey) as 7 | 30 | 0
   const range = useMemo(() => {
@@ -271,7 +277,14 @@ export function UsagePage() {
         <div className="grid grid-cols-1 items-start gap-3.5 md:grid-cols-2">
           {quotaCards.map((card) => {
             const q = card.winner
-            const { meters, notes } = extractQuotaMeters(q.usage, tr, fmtDate)
+            const { meters, notes } = extractQuotaMeters(q.usage, tr, fmtDate, {
+              now,
+              lang,
+              compact: false,
+            })
+            const updatedLabel = q.updatedAt
+              ? formatQuotaUpdated(q.updatedAt, { now, lang, fmtDateFn: fmtDate })
+              : undefined
             const title = card.identified
               ? [q.label || q.driver, q.account].filter(Boolean).join(' · ')
               : [q.nodeName, q.label || q.driver].filter(Boolean).join(' · ')
@@ -308,19 +321,35 @@ export function UsagePage() {
                             {extraMembers > 0 && (
                               <span className="text-content-tertiary">+{extraMembers}</span>
                             )}
-                            {q.updatedAt && (
-                              <span className="whitespace-nowrap text-content-tertiary tabular">
-                                {tr('更新于 {0}', fmtDate(q.updatedAt))}
-                              </span>
+                            {updatedLabel && (
+                              updatedLabel.exact ? (
+                                <Tooltip content={updatedLabel.exact}>
+                                  <span className="whitespace-nowrap text-content-tertiary tabular">
+                                    {updatedLabel.text}
+                                  </span>
+                                </Tooltip>
+                              ) : (
+                                <span className="whitespace-nowrap text-content-tertiary tabular">
+                                  {updatedLabel.text}
+                                </span>
+                              )
                             )}
                           </>
                         ) : (
                           <>
                             <StatusDot tone={q.online ? 'online' : 'offline'} label={q.nodeName} />
-                            {q.updatedAt && (
-                              <span className="whitespace-nowrap text-content-tertiary tabular">
-                                {tr('更新于 {0}', fmtDate(q.updatedAt))}
-                              </span>
+                            {updatedLabel && (
+                              updatedLabel.exact ? (
+                                <Tooltip content={updatedLabel.exact}>
+                                  <span className="whitespace-nowrap text-content-tertiary tabular">
+                                    {updatedLabel.text}
+                                  </span>
+                                </Tooltip>
+                              ) : (
+                                <span className="whitespace-nowrap text-content-tertiary tabular">
+                                  {updatedLabel.text}
+                                </span>
+                              )
                             )}
                           </>
                         )}
@@ -393,7 +422,13 @@ export function UsagePage() {
                               {m.displayText}
                             </span>
                             {m.resetText && (
-                              <span className="font-normal text-content-tertiary">{m.resetText}</span>
+                              m.resetExact ? (
+                                <Tooltip content={m.resetExact}>
+                                  <span className="font-normal text-content-tertiary">{m.resetText}</span>
+                                </Tooltip>
+                              ) : (
+                                <span className="font-normal text-content-tertiary">{m.resetText}</span>
+                              )
                             )}
                           </span>
                         }

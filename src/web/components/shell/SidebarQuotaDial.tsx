@@ -1,7 +1,7 @@
 import { Popover as BasePopover } from '@base-ui/react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Monitor } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Machine } from '../../../contracts/api.ts'
 import { loginStatusOf, provider, type QuotaEntry } from '../../../modules/identity/groups.ts'
 import { api } from '../../lib/api.ts'
@@ -15,7 +15,7 @@ import {
 import { navigateSettings } from '../../lib/router.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
 import { MeterBar } from '../ui/controls.tsx'
-import { Button, Lozenge, cn } from '../ui/primitives.tsx'
+import { Button, Lozenge, Tooltip, cn } from '../ui/primitives.tsx'
 
 const MAX_POPOVER_ACCOUNTS = 4
 const HOVER_OPEN_DELAY_MS = 100
@@ -147,6 +147,14 @@ export function SidebarQuotaDial({ onNavigate }: { onNavigate?: () => void }) {
   const { tr, lang, fmtDate } = useLocale()
   const state = useStateSnapshot()
   const [open, setOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!open) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [open])
 
   const quotaQ = useQuery({
     queryKey: ['quota'],
@@ -160,7 +168,11 @@ export function SidebarQuotaDial({ onNavigate }: { onNavigate?: () => void }) {
     const cards = dedupeQuotaEntries(rawItems, state.nodes)
     const out: QuotaDialItem[] = []
     for (const card of cards) {
-      const { meters, notes } = extractQuotaMeters(card.winner.usage, tr, fmtDate)
+      const { meters, notes } = extractQuotaMeters(card.winner.usage, tr, fmtDate, {
+        now,
+        lang,
+        compact: true,
+      })
       if (!meters.length && !notes.length) continue
       out.push({
         card,
@@ -170,7 +182,7 @@ export function SidebarQuotaDial({ onNavigate }: { onNavigate?: () => void }) {
       })
     }
     return out
-  }, [quotaQ.data?.items, state.nodes, tr, fmtDate])
+  }, [quotaQ.data?.items, state.nodes, tr, fmtDate, now, lang])
 
   if (!rows.length) return null
 
@@ -337,9 +349,17 @@ export function SidebarQuotaDial({ onNavigate }: { onNavigate?: () => void }) {
                                   }
                                 />
                                 {meter.resetText && (
-                                  <span className="text-micro text-content-tertiary tabular">
-                                    {meter.resetText}
-                                  </span>
+                                  meter.resetExact ? (
+                                    <Tooltip content={meter.resetExact}>
+                                      <span className="w-fit text-micro text-content-tertiary tabular">
+                                        {meter.resetText}
+                                      </span>
+                                    </Tooltip>
+                                  ) : (
+                                    <span className="text-micro text-content-tertiary tabular">
+                                      {meter.resetText}
+                                    </span>
+                                  )
                                 )}
                               </div>
                             )

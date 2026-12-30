@@ -1,6 +1,6 @@
 import type { Machine } from '../../contracts/api.ts'
 import type { LoginStatus, QuotaEntry } from '../../modules/identity/groups.ts'
-import { fmtDate, tr } from '../i18n.ts'
+import { fmtDate, language, tr, type Language } from '../i18n.ts'
 
 type Rec = Record<string, unknown>
 
@@ -10,7 +10,17 @@ export type QuotaMeterRow = {
   remainingPct: number
   displayText: string
   resetText?: string
+  resetExact?: string
 }
+
+export type QuotaFormatOptions = {
+  now?: number
+  lang?: Language
+  compact?: boolean
+  fmtDateFn?: (value: number | string) => string
+}
+
+export type QuotaTimeLabel = { text: string; exact?: string }
 
 export type QuotaMemberMachine = {
   node: string
@@ -32,12 +42,159 @@ type NodeLookup = Pick<Machine, 'id' | 'name' | 'online'>
 
 const isObj = (v: unknown): v is Rec => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 
-const fmtResetWith = (v: unknown, fmtDateFn: (value: number | string) => string) =>
-  typeof v === 'number' && Number.isFinite(v) && v > 0
-    ? fmtDateFn(v > 1e12 ? v : v > 1e9 ? v * 1000 : v)
-    : typeof v === 'string' && v.trim()
-      ? (Number.isFinite(Date.parse(v)) ? fmtDateFn(v) : v.trim())
-      : ''
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
+
+export function parseQuotaTimestamp(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+    return v > 1e12 ? v : v > 1e9 ? v * 1000 : v
+  }
+  if (typeof v === 'string' && v.trim()) {
+    const parsed = Date.parse(v.trim())
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  }
+  return null
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function formatClock(d: Date): string {
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function formatMonthDay(d: Date, lang: Language): string {
+  if (lang === 'en') {
+    return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(d)
+  }
+  return `${d.getMonth() + 1}月${d.getDate()}日`
+}
+
+function formatWeekday(d: Date, lang: Language): string {
+  return new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', { weekday: 'short' }).format(d)
+}
+
+function formatTzSuffix(d: Date): string {
+  const offsetMins = -d.getTimezoneOffset()
+  const sign = offsetMins >= 0 ? '+' : '-'
+  const abs = Math.abs(offsetMins)
+  const h = Math.floor(abs / 60)
+  const m = abs % 60
+  return m ? `GMT${sign}${h}:${pad2(m)}` : `GMT${sign}${h}`
+}
+
+function calendarDayDiff(from: Date, to: Date): number {
+  const a = new Date(from.getFullYear(), from.getMonth(), from.getDate()).getTime()
+  const b = new Date(to.getFullYear(), to.getMonth(), to.getDate()).getTime()
+  return Math.round((b - a) / DAY_MS)
+}
+
+export function formatQuotaReset(raw: unknown, opts: QuotaFormatOptions = {}): QuotaTimeLabel | undefined {
+  const ms = parseQuotaTimestamp(raw)
+  if (ms === null) {
+    if (typeof raw === 'string' && raw.trim()) return { text: raw.trim() }
+    return undefined
+  }
+  const lang = opts.lang ?? language
+  const now = opts.now ?? Date.now()
+  const compact = opts.compact ?? false
+  const fmtDateFn = opts.fmtDateFn ?? ((v: number | string) => fmtDate(v, lang))
+  const target = new Date(ms)
+  const nowDate = new Date(now)
+  const exact = `${fmtDateFn(ms)} (${formatTzSuffix(target)})`
+  const diffMs = ms - now
+
+  if (diffMs <= 0) {
+    return { text: lang === 'en' ? 'Resets soon' : '即将重置', exact }
+  }
+  if (diffMs < MINUTE_MS) {
+    return { text: lang === 'en' ? 'Resets in <1m' : '不到 1 分钟后重置', exact }
+  }
+  const hhmm = formatClock(target)
+  const totalMins = Math.round(diffMs / MINUTE_MS)
+  if (totalMins < 60) {
+    const mins = Math.max(1, totalMins)
+    const rel = lang === 'en' ? `Resets in ${mins}m` : `${mins} 分钟后重置`
+    return { text: compact ? rel : `${rel} · ${hhmm}`, exact }
+  }
+  if (totalMins < 24 * 60) {
+    const h = Math.floor(totalMins / 60)
+    const m = totalMins % 60
+    const rel =
+      lang === 'en'
+        ? (m > 0 ? `Resets in ${h}h ${m}m` : `Resets in ${h}h`)
+        : (m > 0 ? `${h} 小时 ${m} 分后重置` : `${h} 小时后重置`)
+    if (compact) return { text: rel, exact }
+    const dayDelta = calendarDayDiff(nowDate, target)
+    const dayLabel =
+      dayDelta === 0
+        ? (lang === 'en' ? `today ${hhmm}` : `今日 ${hhmm}`)
+        : dayDelta === 1
+          ? (lang === 'en' ? `tomorrow ${hhmm}` : `明日 ${hhmm}`)
+          : `${formatMonthDay(target, lang)} ${hhmm}`
+    return { text: `${rel} · ${dayLabel}`, exact }
+  }
+  const days = Math.max(1, Math.round(diffMs / DAY_MS))
+  const monthDay = formatMonthDay(target, lang)
+  const weekday = formatWeekday(target, lang)
+  if (days <= 7) {
+    if (lang === 'en') {
+      const text = compact
+        ? `Resets in ${days}d · ${weekday} ${hhmm}`
+        : `Resets in ${days}d · ${monthDay} (${weekday}) ${hhmm}`
+      return { text, exact }
+    }
+    const text = compact
+      ? `${days} 天后重置 · ${weekday} ${hhmm}`
+      : `${days} 天后重置 · ${monthDay} ${weekday} ${hhmm}`
+    return { text, exact }
+  }
+  const sameYear = target.getFullYear() === nowDate.getFullYear()
+  if (lang === 'en') {
+    const datePart = sameYear ? monthDay : `${monthDay}, ${target.getFullYear()}`
+    return { text: `Resets ${datePart}, ${hhmm}`, exact }
+  }
+  const datePart = sameYear ? monthDay : `${target.getFullYear()}年${monthDay}`
+  return { text: `${datePart} ${hhmm} 重置`, exact }
+}
+
+export function formatQuotaUpdated(
+  raw: unknown,
+  opts: Omit<QuotaFormatOptions, 'compact'> = {},
+): QuotaTimeLabel | undefined {
+  const ms = parseQuotaTimestamp(raw)
+  if (ms === null) return undefined
+  const lang = opts.lang ?? language
+  const now = opts.now ?? Date.now()
+  const fmtDateFn = opts.fmtDateFn ?? ((v: number | string) => fmtDate(v, lang))
+  const target = new Date(ms)
+  const exact = `${fmtDateFn(ms)} (${formatTzSuffix(target)})`
+  const diffMs = Math.max(0, now - ms)
+
+  if (diffMs < MINUTE_MS) {
+    return { text: lang === 'en' ? 'Updated just now' : '刚刚更新', exact }
+  }
+  if (diffMs < HOUR_MS) {
+    const m = Math.max(1, Math.floor(diffMs / MINUTE_MS))
+    return { text: lang === 'en' ? `Updated ${m}m ago` : `${m} 分钟前更新`, exact }
+  }
+  if (diffMs < DAY_MS) {
+    const h = Math.max(1, Math.floor(diffMs / HOUR_MS))
+    return { text: lang === 'en' ? `Updated ${h}h ago` : `${h} 小时前更新`, exact }
+  }
+  const days = Math.floor(diffMs / DAY_MS)
+  if (days <= 7) {
+    return { text: lang === 'en' ? `Updated ${days}d ago` : `${days} 天前更新`, exact }
+  }
+  const monthDay = formatMonthDay(target, lang)
+  const hhmm = formatClock(target)
+  return {
+    text: lang === 'en' ? `Updated ${monthDay}, ${hhmm}` : `更新于 ${monthDay} ${hhmm}`,
+    exact,
+  }
+}
 
 const fmtDuration = (m: unknown) =>
   typeof m !== 'number' || !Number.isFinite(m) || m <= 0
@@ -53,11 +210,11 @@ function fmtWindow(w: Rec, fallback?: string): string {
   const rem = w.remainingPercent ?? w.remaining_percent
   const pct = typeof used === 'number' ? used : typeof rem === 'number' ? 100 - rem : undefined
   const dur = fmtDuration(w.windowDurationMins ?? w.window_duration_mins)
-  const rst = fmtResetWith(w.resetsAt ?? w.resets_at, fmtDate)
+  const rst = formatQuotaReset(w.resetsAt ?? w.resets_at, { compact: true })
   return [
     dur || fallback || '',
     pct !== undefined ? tr('已用 {0}%', Math.round(pct)) : '',
-    rst ? tr('重置于 {0}', rst) : '',
+    rst?.text ?? '',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -122,8 +279,10 @@ function fmtFlat(val: unknown, depth = 0): string[] {
       continue
     }
     if (/(?:resets?At|resets?_at|updatedAt|updated_at)$/i.test(k)) {
-      const d = fmtResetWith(v, fmtDate)
-      if (d) out.push(tr('重置于 {0}', d))
+      const label = /updated/i.test(k)
+        ? formatQuotaUpdated(v)
+        : formatQuotaReset(v, { compact: true })
+      if (label?.text) out.push(label.text)
       continue
     }
     if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
@@ -173,6 +332,7 @@ export function extractQuotaMeters(
   usage: unknown,
   trFn: (k: any, ...a: Array<string | number>) => string = tr,
   fmtDateFn: (v: number | string) => string = fmtDate,
+  opts?: Omit<QuotaFormatOptions, 'fmtDateFn'>,
 ): { meters: QuotaMeterRow[]; notes: string[] } {
   const meters: QuotaMeterRow[] = []
   const notes: string[] = []
@@ -195,7 +355,7 @@ export function extractQuotaMeters(
           : undefined
     if (rRem === undefined && rUsed === undefined) return
     const rem = Math.max(0, Math.min(100, Math.round(rRem ?? 100 - rUsed!)))
-    const rst = fmtResetWith(w.resetsAt ?? w.resets_at, fmtDateFn)
+    const rst = formatQuotaReset(w.resetsAt ?? w.resets_at, { ...opts, fmtDateFn })
     meters.push({
       label: [prefix, fmtDuration(w.windowDurationMins ?? w.window_duration_mins) || fb]
         .filter(Boolean)
@@ -203,7 +363,8 @@ export function extractQuotaMeters(
       pct: rem,
       remainingPct: rem,
       displayText: trFn('剩余 {0}%', rem),
-      resetText: rst ? trFn('重置于 {0}', rst) : undefined,
+      resetText: rst?.text,
+      resetExact: rst?.exact,
     })
   }
 

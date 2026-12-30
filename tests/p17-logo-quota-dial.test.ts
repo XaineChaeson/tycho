@@ -416,7 +416,7 @@ test(
     assert.ok(popText.includes('剩余 78%') && popText.includes('剩余 92%'), `Missing AGY remainingPct meters: ${popText}`)
     assert.ok(popText.includes('剩余 88%') && popText.includes('剩余 84%'), `Missing Codex remainingPct meters: ${popText}`)
     assert.equal(popText.includes('已用'), false, 'Must NEVER invert remainingPct to 已用 XX%')
-    assert.ok(popText.includes('重置于'), `Missing reset timestamps: ${popText}`)
+    assert.ok(popText.includes('重置'), `Missing reset countdowns: ${popText}`)
     assert.equal(await popover.getByRole('meter').count(), 4, 'Popover must render all 4 window MeterBars (2x 5h/7d)')
     assert.equal(await accounts.first().locator('svg[viewBox="0 0 24 24"] circle').count(), 2)
 
