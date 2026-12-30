@@ -1,15 +1,11 @@
-import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
-import { userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { Store } from '../store/store.ts'
-
-const execFileAsync = promisify(execFile)
+import { restrictWindowsAcl } from '../util/fs.ts'
 
 export const TEMP_SESSION_TTL_MS = 12 * 3_600_000
 export const PERSISTENT_SESSION_TTL_MS = 30 * 86_400_000
@@ -90,20 +86,6 @@ function deriveScrypt(passphrase: string, salt: Buffer, N = 16384, r = 8, p = 1,
       else resolveBuf(derived)
     })
   })
-}
-
-async function restrictWindowsAcl(filePath: string): Promise<void> {
-  if (process.platform !== 'win32') return
-  const user = userInfo().username
-  if (!user) return
-  try {
-    await execFileAsync('icacls', [filePath, '/inheritance:r', '/grant:r', `${user}:(R,W)`], {
-      windowsHide: true,
-      timeout: 5_000,
-    })
-  } catch {
-    // Best-effort hardening in constrained environments.
-  }
 }
 
 export class AuthManager {

@@ -161,7 +161,7 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
     { name: 'spec.pdf', mimeType: 'application/pdf', buffer: MINI_PDF },
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Line 1\nLine 2\n' + 'x'.repeat(2048)) },
   ])
-  await page.getByText('notes.txt', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '移除 notes.txt', exact: true }).waitFor()
   await editor.fill('Check attachments')
   await editor.press('Enter')
   const sendRes = await sendResPromise
@@ -213,7 +213,7 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   emit({ type: 'answer', turn: lastTurnId || 'm4-turn', text: answerMd })
   emit({ type: 'end', turn: lastTurnId || 'm4-turn', state: 'completed' })
   await page.locator('.math-inline').first().waitFor()
-  await page.locator('.math-block .math-frac').waitFor()
+  await page.locator('.math-block .katex').waitFor()
   await page.locator('.mermaid-card .mermaid-svg').waitFor()
   const renderAudit = await page.evaluate(() => ({
     xss: (window as any).__xss,

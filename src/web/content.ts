@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify'
 import type { FileRef } from '../contracts/api.ts'
 import { isLocalFileHref } from './components/chat/remote-file-helpers.ts'
 import { tr } from './i18n.ts'
+import { getLoadedKatex, loadKatex, renderKatexToHtml } from './lib/katex-loader.ts'
 
 export type MarkdownOptions = {
   onWikiLink?: (target: string, kind: 'link' | 'wikilink') => void
@@ -28,7 +29,10 @@ function mkSvg(tag: string, attrs: Record<string, string | number>) {
 }
 
 function glyph(pathD: string, size = 14) {
-  const svg = mkSvg('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.75, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })
+  const svg = mkSvg('svg', {
+    viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor',
+    'stroke-width': 1.75, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })
   for (const d of pathD.split('|')) svg.append(mkSvg('path', { d }))
   return svg
 }
@@ -57,19 +61,10 @@ function makeCopyBtn(getText: () => string, cls = '', withLabel = false) {
 }
 
 type MathToken = { block: boolean; tex: string }
-const MATH_SYMS: Record<string, string> = {
-  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', lambda: 'λ',
-  mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
-  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
-  sum: '∑', prod: '∏', int: '∫', infty: '∞', pm: '±', mp: '∓', times: '×', cdot: '·', div: '÷',
-  le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠', approx: '≈', equiv: '≡', sim: '∼',
-  to: '→', rightarrow: '→', leftarrow: '←', leftrightarrow: '↔', Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔',
-  in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', cup: '∪', cap: '∩', forall: '∀', exists: '∃', partial: '∂', nabla: '∇',
-  ldots: '…', cdots: '⋯', quad: ' ', qquad: '  ', ',': ' ', ';': ' ',
-}
 
-function extractMath(src: string) {
-  const nonce = Math.random().toString(36).slice(2, 10), tokens: MathToken[] = []
+export function extractMath(src: string) {
+  const nonce = Math.random().toString(36).slice(2, 10)
+  const tokens: MathToken[] = []
   const rx = /(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)|(`+)(?:(?!\3)[\s\S])+?\3|\\\$|\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![0-9$])/g
   const masked = src.replace(rx, (m, _l, _f, _ic, blk, inl) => {
     if (blk !== undefined) return `\n\n@@TM${nonce}_${tokens.push({ block: true, tex: blk.trim() }) - 1}@@\n\n`
@@ -79,43 +74,17 @@ function extractMath(src: string) {
   return { masked, nonce, tokens }
 }
 
-function readGroup(s: string, i: number): [string, number] {
-  while (i < s.length && s[i] === ' ') i++
-  if (s[i] === '{') {
-    let depth = 1, j = i + 1
-    while (j < s.length && depth > 0) { if (s[j] === '{') depth++; else if (s[j] === '}') depth--; j++ }
-    return [s.slice(i + 1, Math.max(i + 1, j - 1)), j]
-  }
-  if (s[i] === '\\') { const m = s.slice(i + 1).match(/^[a-zA-Z]+|./); const end = i + 1 + (m ? m[0].length : 0); return [s.slice(i, end), end] }
-  return [s[i] || '', i + 1]
-}
-
-function appendMath(out: HTMLElement, tex: string) {
-  let i = 0
-  const push = (t: string) => { if (t) out.append(document.createTextNode(t)) }
-  while (i < tex.length) {
-    const ch = tex[i]
-    if (ch === '^' || ch === '_') { const [arg, next] = readGroup(tex, i + 1), node = el(ch === '^' ? 'sup' : 'sub'); appendMath(node, arg); out.append(node); i = next; continue }
-    if (ch === '\\') {
-      const cmd = tex.slice(i + 1).match(/^[a-zA-Z]+|./)?.[0] || ''; i += 1 + cmd.length
-      if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
-        const [num, i1] = readGroup(tex, i), [den, i2] = readGroup(tex, i1), nEl = el('span', 'math-num'), dEl = el('span', 'math-den')
-        appendMath(nEl, num); appendMath(dEl, den); out.append(el('span', 'math-frac', nEl, dEl)); i = i2
-      } else if (cmd === 'sqrt') { const [rad, next] = readGroup(tex, i), inner = el('span', 'math-rad'); appendMath(inner, rad); out.append(el('span', 'math-sqrt', '√', inner)); i = next }
-      else if (cmd === 'text' || cmd === 'mathrm' || cmd === 'mathbf') { const [txt, next] = readGroup(tex, i); out.append(el('span', cmd === 'mathbf' ? 'math-bf' : 'math-rm', txt)); i = next }
-      else if (cmd === 'left' || cmd === 'right') continue
-      else push(Object.hasOwn(MATH_SYMS, cmd) ? MATH_SYMS[cmd]! : cmd)
-      continue
-    }
-    if (ch === '{' || ch === '}') { i++; continue }
-    push(ch!); i++
-  }
-}
-
 function renderMathNode(token: MathToken) {
   const node = el(token.block ? 'div' : 'span', token.block ? 'math-block' : 'math-inline')
-  node.setAttribute('role', 'math'); node.setAttribute('aria-label', token.tex); node.title = token.tex
-  appendMath(node, token.tex)
+  node.setAttribute('role', 'math')
+  node.setAttribute('aria-label', token.tex)
+  node.title = token.tex
+  const loaded = getLoadedKatex()
+  if (loaded) { node.innerHTML = renderKatexToHtml(loaded, token.tex, token.block); return node }
+  node.textContent = token.tex
+  void loadKatex().then((katex) => {
+    if (node.isConnected) node.innerHTML = renderKatexToHtml(katex, token.tex, token.block)
+  }).catch(() => { /* Keep plain-TeX fallback if lazy KaTeX chunk fails to load */ })
   return node
 }
 
@@ -149,10 +118,20 @@ export function parseMermaidFlowchart(source: string) {
     const line = raw.replace(/^(?:graph|flowchart)\s+(?:TB|TD|BT|RL|LR)\b\s*/i, '').trim()
     if (!line || /^(%%|graph\b|flowchart\b|subgraph\b|end\b|classDef\b|style\b|direction\b)/i.test(line)) continue
     const matches = [...line.matchAll(edgeToken)]; if (!matches.length) continue
-    let cursor = 0; const parts: string[] = [], ops: { arrow: string; label: string }[] = []
-    for (const m of matches) { parts.push(line.slice(cursor, m.index ?? 0).trim()); ops.push({ arrow: m[1]!, label: (m[2] || '').trim() }); cursor = (m.index ?? 0) + m[0].length }
+    let cursor = 0
+    const parts: string[] = []
+    const ops: { arrow: string; label: string }[] = []
+    for (const m of matches) {
+      parts.push(line.slice(cursor, m.index ?? 0).trim())
+      ops.push({ arrow: m[1]!, label: (m[2] || '').trim() })
+      cursor = (m.index ?? 0) + m[0].length
+    }
     parts.push(line.slice(cursor).trim())
-    for (let i = 0; i < ops.length; i++) { const a = parseNode(parts[i]!), b = parseNode(parts[i + 1]!); if (a && b) edges.push({ a, b, label: ops[i]!.label, dashed: ops[i]!.arrow === '-.->' }) }
+    for (let i = 0; i < ops.length; i++) {
+      const a = parseNode(parts[i]!)
+      const b = parseNode(parts[i + 1]!)
+      if (a && b) edges.push({ a, b, label: ops[i]!.label, dashed: ops[i]!.arrow === '-.->' })
+    }
   }
   return { edges, labels, direction }
 }
@@ -165,9 +144,16 @@ function labelPx(s: string) {
 }
 function createSvgShell(w: number, h: number) {
   const markerId = 'tycho-m-arrow-' + (++mermaidMarkerSeq)
-  const svg = mkSvg('svg', { class: 'mermaid-svg', viewBox: `0 0 ${w} ${h}`, width: w, height: h, role: 'img', 'aria-label': tr('Mermaid 图表') }) as SVGSVGElement
-  const defs = mkSvg('defs', {}), marker = mkSvg('marker', { id: markerId, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' })
-  marker.append(mkSvg('path', { d: 'M 0 1 L 10 5 L 0 9 z', class: 'mermaid-arrow' })); defs.append(marker); svg.append(defs)
+  const svg = mkSvg('svg', {
+    class: 'mermaid-svg', viewBox: `0 0 ${w} ${h}`, width: w, height: h, role: 'img', 'aria-label': tr('Mermaid 图表'),
+  }) as SVGSVGElement
+  const defs = mkSvg('defs', {})
+  const marker = mkSvg('marker', {
+    id: markerId, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
+  })
+  marker.append(mkSvg('path', { d: 'M 0 1 L 10 5 L 0 9 z', class: 'mermaid-arrow' }))
+  defs.append(marker)
+  svg.append(defs)
   return { svg, markerId }
 }
 function appendEdgeLabel(svg: SVGSVGElement, x: number, y: number, raw: string, maxW?: number) {
@@ -224,15 +210,22 @@ function renderSequenceSvg(source: string): SVGSVGElement | null {
   messages.forEach((m, idx) => {
     const x1 = colX.get(m.from)!, x2 = colX.get(m.to)!, y = msgStartY + idx * rowStep
     if (m.from === m.to) {
-      const attrs: Record<string, string | number> = { d: `M ${x1} ${y - 6} H ${x1 + 36} V ${y + 16} H ${x1 + 4}`, fill: 'none', class: 'mermaid-edge', 'marker-end': `url(#${markerId})` }
+      const attrs: Record<string, string | number> = {
+        d: `M ${x1} ${y - 6} H ${x1 + 36} V ${y + 16} H ${x1 + 4}`,
+        fill: 'none', class: 'mermaid-edge', 'marker-end': `url(#${markerId})`,
+      }
       if (m.dashed) attrs['stroke-dasharray'] = '5 3'
       svg.append(mkSvg('path', attrs))
       if (m.label) appendEdgeLabel(svg, x1 + 50 + labelPx(m.label) / 2, y + 5, m.label)
       return
     }
-    const dir = x2 > x1 ? 1 : -1, attrs: Record<string, string | number> = { x1: x1 + dir * 2, y1: y, x2: x2 - dir * 4, y2: y, class: 'mermaid-edge', 'marker-end': `url(#${markerId})` }
+    const dir = x2 > x1 ? 1 : -1
+    const attrs: Record<string, string | number> = {
+      x1: x1 + dir * 2, y1: y, x2: x2 - dir * 4, y2: y, class: 'mermaid-edge', 'marker-end': `url(#${markerId})`,
+    }
     if (m.dashed) attrs['stroke-dasharray'] = '5 3'
-    svg.append(mkSvg('line', attrs)); if (m.label) appendEdgeLabel(svg, (x1 + x2) / 2, y - 14, m.label)
+    svg.append(mkSvg('line', attrs))
+    if (m.label) appendEdgeLabel(svg, (x1 + x2) / 2, y - 14, m.label)
   })
   return svg
 }
@@ -265,20 +258,32 @@ export function parseMermaidState(source: string) {
   return { edges, labels, direction }
 }
 
-function layoutLayered(ids: string[], edges: { a: string; b: string }[], dir: 'LR' | 'RL' | 'TD' | 'BT', opts: { boxW: number; boxH: number; pad: number; gapX: number; gapY: number; startId?: string; endId?: string; extraW?: number }) {
+function layoutLayered(
+  ids: string[], edges: { a: string; b: string }[], dir: 'LR' | 'RL' | 'TD' | 'BT',
+  opts: { boxW: number; boxH: number; pad: number; gapX: number; gapY: number; startId?: string; endId?: string; extraW?: number },
+) {
   const indeg = new Map(ids.map((id) => [id, 0])), adj = new Map(ids.map((id) => [id, [] as string[]]))
   for (const e of edges) if (e.a !== e.b) { adj.get(e.a)?.push(e.b); indeg.set(e.b, (indeg.get(e.b) ?? 0) + 1) }
-  const depth = new Map<string, number>(), roots = opts.startId && indeg.has(opts.startId) ? [opts.startId] : ids.filter((id) => (indeg.get(id) ?? 0) === 0)
+  const depth = new Map<string, number>()
+  const roots = opts.startId && indeg.has(opts.startId) ? [opts.startId] : ids.filter((id) => (indeg.get(id) ?? 0) === 0)
   if (!roots.length) roots.push(ids[0]!)
-  const queue = [...roots]; for (const r of roots) depth.set(r, 0)
-  while (queue.length) { const u = queue.shift()!, d = depth.get(u) ?? 0; for (const v of adj.get(u) || []) if (!depth.has(v)) { depth.set(v, Math.min(d + 1, ids.length)); queue.push(v) } }
+  const queue = [...roots]
+  for (const r of roots) depth.set(r, 0)
+  while (queue.length) {
+    const u = queue.shift()!, d = depth.get(u) ?? 0
+    for (const v of adj.get(u) || []) if (!depth.has(v)) { depth.set(v, Math.min(d + 1, ids.length)); queue.push(v) }
+  }
   for (const id of ids) if (!depth.has(id)) depth.set(id, 0)
-  if (opts.endId && depth.has(opts.endId)) depth.set(opts.endId, Math.max(depth.get(opts.endId) ?? 0, Math.max(0, ...ids.filter((i) => i !== opts.endId).map((i) => depth.get(i) ?? 0)) + 1))
+  if (opts.endId && depth.has(opts.endId)) {
+    const maxOther = Math.max(0, ...ids.filter((i) => i !== opts.endId).map((i) => depth.get(i) ?? 0))
+    depth.set(opts.endId, Math.max(depth.get(opts.endId) ?? 0, maxOther + 1))
+  }
   const buckets = new Map<number, string[]>()
   for (const id of ids) { const d = depth.get(id) ?? 0; (buckets.get(d) ?? buckets.set(d, []).get(d)!).push(id) }
   const layerKeys = [...buckets.keys()].sort((a, b) => a - b)
   if (dir === 'RL' || dir === 'BT') layerKeys.reverse()
-  const horiz = dir === 'LR' || dir === 'RL', { boxW, boxH, pad, gapX, gapY } = opts, maxPer = Math.max(...layerKeys.map((k) => buckets.get(k)!.length))
+  const horiz = dir === 'LR' || dir === 'RL', { boxW, boxH, pad, gapX, gapY } = opts
+  const maxPer = Math.max(...layerKeys.map((k) => buckets.get(k)!.length))
   const pos = new Map<string, { x: number; y: number; cx: number; cy: number }>()
   layerKeys.forEach((k, li) => buckets.get(k)!.forEach((id, si) => {
     const x = horiz ? pad + li * (boxW + gapX) : pad + ((maxPer - buckets.get(k)!.length) * (boxW + gapX)) / 2 + si * (boxW + gapX)
@@ -286,7 +291,11 @@ function layoutLayered(ids: string[], edges: { a: string; b: string }[], dir: 'L
     pos.set(id, { x, y, cx: x + boxW / 2, cy: y + boxH / 2 })
   }))
   const cols = horiz ? layerKeys.length : maxPer, rows = horiz ? maxPer : layerKeys.length
-  return { pos, depth, w: pad * 2 + cols * boxW + Math.max(0, cols - 1) * gapX + (opts.extraW ?? 0), h: pad * 2 + rows * boxH + Math.max(0, rows - 1) * gapY }
+  return {
+    pos, depth,
+    w: pad * 2 + cols * boxW + Math.max(0, cols - 1) * gapX + (opts.extraW ?? 0),
+    h: pad * 2 + rows * boxH + Math.max(0, rows - 1) * gapY,
+  }
 }
 
 function renderStateSvg(source: string): SVGSVGElement | null {
@@ -363,21 +372,62 @@ function renderMermaidCard(source: string) {
   let expanded = false, showSrc = !svg
   const code = el('pre', 'mermaid-src', el('code', '', source)); code.hidden = !showSrc
   const srcBtn = svg ? el('button', 'mermaid-src-toggle', glyph(ICO_CODE), tr('显示源码')) : null
-  if (srcBtn) { srcBtn.type = 'button'; srcBtn.onclick = () => { showSrc = !showSrc; code.hidden = !showSrc; srcBtn.replaceChildren(glyph(ICO_CODE), showSrc ? tr('隐藏源码') : tr('显示源码')) } }
-  const toggle = el('button', 'mermaid-toggle', glyph(ICO_MAX), tr('展开')); toggle.type = 'button'
+  if (srcBtn) {
+    srcBtn.type = 'button'
+    srcBtn.onclick = () => {
+      showSrc = !showSrc
+      code.hidden = !showSrc
+      srcBtn.replaceChildren(glyph(ICO_CODE), showSrc ? tr('隐藏源码') : tr('显示源码'))
+    }
+  }
+  const toggle = el('button', 'mermaid-toggle', glyph(ICO_MAX), tr('展开'))
+  toggle.type = 'button'
   toggle.onclick = () => {
-    expanded = !expanded; card.classList.toggle('expanded', expanded)
+    expanded = !expanded
+    card.classList.toggle('expanded', expanded)
     if (expanded && svg) { showSrc = true; code.hidden = false; srcBtn?.replaceChildren(glyph(ICO_CODE), tr('隐藏源码')) }
     toggle.replaceChildren(glyph(expanded ? ICO_MIN : ICO_MAX), expanded ? tr('收起') : tr('展开'))
   }
-  const head = el('div', 'mermaid-head', el('span', 'mermaid-badge', 'Mermaid'), el('span', 'grow'), srcBtn, toggle, makeCopyBtn(() => source, 'mermaid-src-toggle'))
-  card.append(head, svg ? el('div', 'mermaid-stage', svg) : el('p', 'mermaid-fallback', tr('暂不支持该 Mermaid 图表类型的图形渲染，已显示源码。')), code)
+  const head = el(
+    'div', 'mermaid-head', el('span', 'mermaid-badge', 'Mermaid'), el('span', 'grow'),
+    srcBtn, toggle, makeCopyBtn(() => source, 'mermaid-src-toggle'),
+  )
+  const stage = svg
+    ? el('div', 'mermaid-stage', svg)
+    : el('p', 'mermaid-fallback', tr('暂不支持该 Mermaid 图表类型的图形渲染，已显示源码。'))
+  card.append(head, stage, code)
   return card
 }
 
-function isSafeResolvedImgSrc(src: string): boolean {
+function replaceTextTokens(
+  root: DocumentFragment, skipSelector: string, needle: string, rx: RegExp,
+  renderMatch: (m: RegExpMatchArray) => Node | null,
+) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!n.parentElement?.closest(skipSelector) && n.textContent?.includes(needle)) nodes.push(n as Text)
+  }
+  for (const tn of nodes) {
+    const raw = tn.textContent || '', out = document.createDocumentFragment()
+    let last = 0
+    for (const m of raw.matchAll(rx)) {
+      const pos = m.index ?? 0
+      if (pos > last) out.append(document.createTextNode(raw.slice(last, pos)))
+      const node = renderMatch(m)
+      if (node) out.append(node)
+      last = pos + m[0].length
+    }
+    if (last < raw.length) out.append(document.createTextNode(raw.slice(last)))
+    tn.replaceWith(out)
+  }
+}
+
+export function isSafeResolvedImgSrc(src: string): boolean {
   if (!src || /[\x00-\x1f]/.test(src)) return false
-  if (src.startsWith('/') && !src.startsWith('//')) return true
+  if (src.startsWith('/api/machines/preview/') || src.startsWith('/api/machines/image?') || src.startsWith('/api/file?')) {
+    return true
+  }
   if (/^https?:\/\//i.test(src) || /^blob:/i.test(src)) return true
   return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(src)
 }
@@ -466,27 +516,27 @@ export function markdown(host: HTMLElement, text: string, opts?: MarkdownOptions
   }
   for (const table of fragment.querySelectorAll('table')) { const wrap = el('div', 'table-wrap'); table.replaceWith(wrap); wrap.append(table) }
   if (tokens.length) {
-    const rx = new RegExp(`@@TM${nonce}_(\\d+)@@`, 'g'), walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT), nodes: Text[] = []
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest('pre,code,.mermaid-card') && n.textContent?.includes(`@@TM${nonce}_`)) nodes.push(n as Text)
-    for (const tn of nodes) {
-      const raw = tn.textContent || '', out = document.createDocumentFragment(); let last = 0
-      for (const m of raw.matchAll(rx)) { const pos = m.index ?? 0; if (pos > last) out.append(document.createTextNode(raw.slice(last, pos))); const tok = tokens[Number(m[1])]; if (tok) out.append(renderMathNode(tok)); last = pos + m[0].length }
-      if (last < raw.length) out.append(document.createTextNode(raw.slice(last))); tn.replaceWith(out)
-    }
+    replaceTextTokens(
+      fragment,
+      'pre,code,.mermaid-card',
+      `@@TM${nonce}_`,
+      new RegExp(`@@TM${nonce}_(\\d+)@@`, 'g'),
+      (m) => { const tok = tokens[Number(m[1])]; return tok ? renderMathNode(tok) : null },
+    )
   }
   if (opts?.onWikiLink) {
-    const rx = /\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g, walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT), nodes: Text[] = []
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest('pre,code,a,button,.mermaid-card,.math-inline,.math-block') && n.textContent?.includes('[[')) nodes.push(n as Text)
-    for (const tn of nodes) {
-      const raw = tn.textContent || '', out = document.createDocumentFragment(); let last = 0
-      for (const m of raw.matchAll(rx)) {
-        const pos = m.index ?? 0; if (pos > last) out.append(document.createTextNode(raw.slice(last, pos)))
-        const link = el('a', 'link wiki-link', (m[2] || m[1]!).trim()); link.href = '#'
+    replaceTextTokens(
+      fragment,
+      'pre,code,a,button,.mermaid-card,.math-inline,.math-block',
+      '[[',
+      /\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g,
+      (m) => {
+        const link = el('a', 'link wiki-link', (m[2] || m[1]!).trim())
+        link.href = '#'
         link.addEventListener('click', (ev) => { ev.preventDefault(); opts.onWikiLink!(m[1]!.trim(), 'wikilink') })
-        out.append(link); last = pos + m[0].length
-      }
-      if (last < raw.length) out.append(document.createTextNode(raw.slice(last))); tn.replaceWith(out)
-    }
+        return link
+      },
+    )
   }
   host.replaceChildren(fragment)
 }

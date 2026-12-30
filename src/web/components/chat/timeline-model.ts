@@ -5,21 +5,12 @@ export type TrFn = ReturnType<typeof translator>
 export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
 export type TurnTokenStats = {
-  input: number
-  output: number
-  cached?: number
-  written?: number
-  cost?: number
-  durationMs?: number
+  input: number; output: number; cached?: number; written?: number; cost?: number; durationMs?: number
 }
 
 export type ContextUsageSnapshot = {
-  used?: number
-  size?: number
-  pct?: number
-  rawText?: string
-  updatedAt: number
-  compactedAt?: number
+  used?: number; size?: number; pct?: number; rawText?: string
+  updatedAt: number; compactedAt?: number
   cost?: { amount?: number; currency?: string }
   lastTurn?: TurnTokenStats
   sessionTotals?: { turns: number; input: number; output: number; cached: number; cost?: number }
@@ -34,34 +25,22 @@ export type StepKind =
 export type StepStatus = 'running' | 'completed' | 'failed'
 
 export type NormalizedStep = {
-  key: string
-  kind: StepKind
-  status: StepStatus
-  verb: string
-  target?: string
-  sublabel?: string
-  rawText: string
-  detail?: unknown
-  output?: unknown
-  startedAt: number
-  endedAt?: number
+  key: string; kind: StepKind; status: StepStatus; verb: string
+  target?: string; sublabel?: string; rawText: string
+  detail?: unknown; output?: unknown; startedAt: number; endedAt?: number
 }
 
 export type TurnCallout = { tone: 'warning' | 'danger'; title: string; detail?: string }
 
+export type TurnBlock =
+  | { kind: 'steps'; key: string; steps: NormalizedStep[] }
+  | { kind: 'text'; key: string; text: string }
+
 export type TurnItem = {
-  kind: 'turn'
-  key: string
-  time: number
-  endTime: number
-  durationMs?: number
-  busy: boolean
-  title: string
-  text: string
-  steps: NormalizedStep[]
-  defaultOpen: boolean
-  callout?: TurnCallout
-  badge?: { tone: StatusTone; text: string }
+  kind: 'turn'; key: string; time: number; endTime: number; durationMs?: number
+  busy: boolean; title: string; text: string
+  steps: NormalizedStep[]; blocks: TurnBlock[]
+  defaultOpen: boolean; callout?: TurnCallout; badge?: { tone: StatusTone; text: string }
 }
 
 export type TimelineItem =
@@ -214,12 +193,7 @@ const pickQuery = (inp?: Rec) =>
     : undefined
 
 export type HumanizeStepInput = {
-  key: string
-  text?: string
-  state?: string
-  detail?: unknown
-  time?: number
-  defaultStatus?: StepStatus
+  key: string; text?: string; state?: string; detail?: unknown; time?: number; defaultStatus?: StepStatus
 }
 
 export function humanizeStep(input: HumanizeStepInput, tr: TrFn): NormalizedStep {
@@ -475,12 +449,47 @@ export function reduceTimeline(
   openRequestIds: Set<string> | null,
   tr: TrFn,
 ): { items: TimelineItem[]; activeBusy: boolean; contextUsage: ContextUsageSnapshot | null } {
+  type StepsBlock = Extract<TurnBlock, { kind: 'steps' }>
+  type TextBlock = Extract<TurnBlock, { kind: 'text' }>
+  type TurnRec = {
+    item: TurnItem; segments: string[]; draft: string; stepById: Map<string, number>
+    blockSeq: number; blockRefById: Map<string, { block: StepsBlock; idx: number }>
+    curText?: { block: TextBlock; segments: string[]; draft: string }
+  }
   const items: TimelineItem[] = []
   const userById = new Map<string, Extract<TimelineItem, { kind: 'user' }>>()
-  const turnByKey = new Map<string, { item: TurnItem; segments: string[]; draft: string; stepById: Map<string, number> }>()
+  const turnByKey = new Map<string, TurnRec>()
   const reqById = new Map<string, TrackedReq>()
   const transientNoteKeys = new Set<string>()
   let curKey = '', lastTurnKey = ''
+
+  const pushStepBlock = (rec: TurnRec, step: NormalizedStep): { block: StepsBlock; idx: number } => {
+    const last = rec.item.blocks.at(-1)
+    if (last?.kind === 'steps') {
+      last.steps.push(step)
+      return { block: last, idx: last.steps.length - 1 }
+    }
+    const block: StepsBlock = { kind: 'steps', key: `${rec.item.key}-sb-${++rec.blockSeq}`, steps: [step] }
+    rec.item.blocks.push(block)
+    rec.curText = undefined
+    return { block, idx: 0 }
+  }
+
+  const ensureTextBlock = (rec: TurnRec) => {
+    const last = rec.item.blocks.at(-1)
+    if (last?.kind === 'text' && rec.curText?.block === last) return rec.curText
+    const block: TextBlock = { kind: 'text', key: `${rec.item.key}-tb-${++rec.blockSeq}`, text: '' }
+    rec.item.blocks.push(block)
+    rec.curText = { block, segments: [], draft: '' }
+    return rec.curText
+  }
+
+  const markUnconfirmed = (item: TurnItem, detail?: string) => {
+    item.busy = false
+    item.title = tr('尚未确认送达')
+    item.badge = { tone: 'warning', text: tr('尚未确认送达') }
+    item.callout = { tone: 'warning', title: tr('尚未确认送达'), detail: detail || tr('尚未确认送达，可继续发送') }
+  }
 
   const clearTransientNotes = () => {
     if (!transientNoteKeys.size) return
@@ -496,9 +505,9 @@ export function reduceTimeline(
     if (!rec) {
       const item: TurnItem = {
         kind: 'turn', key: `t-${key}`, time: e.time, endTime: e.time,
-        busy: false, title: tr('正在处理…'), text: '', steps: [], defaultOpen: true,
+        busy: false, title: tr('正在处理…'), text: '', steps: [], blocks: [], defaultOpen: true,
       }
-      rec = { item, segments: [], draft: '', stepById: new Map() }
+      rec = { item, segments: [], draft: '', stepById: new Map(), blockSeq: 0, blockRefById: new Map() }
       turnByKey.set(key, rec); curKey = key; lastTurnKey = key; items.push(item)
     }
     return rec
@@ -516,8 +525,15 @@ export function reduceTimeline(
       detail: req.detail, startedAt: req.time, endedAt: resolvedAt ?? req.time,
     }
     const existingIdx = owner.stepById.get(stepKey)
-    if (existingIdx != null) owner.item.steps[existingIdx] = step
-    else { owner.stepById.set(stepKey, owner.item.steps.length); owner.item.steps.push(step) }
+    if (existingIdx != null) {
+      owner.item.steps[existingIdx] = step
+      const bRef = owner.blockRefById.get(stepKey)
+      if (bRef) bRef.block.steps[bRef.idx] = step
+    } else {
+      owner.stepById.set(stepKey, owner.item.steps.length)
+      owner.item.steps.push(step)
+      owner.blockRefById.set(stepKey, pushStepBlock(owner, step))
+    }
   }
 
   const setReceipt = (e: Entry) => {
@@ -556,9 +572,7 @@ export function reduceTimeline(
       if (e.type === 'status' && (e.state === 'unconfirmed' || d?.unconfirmed)) {
         const r = turnByKey.get(e.turn || e.id || '')
         if (r) {
-          r.item.busy = false; r.item.title = tr('尚未确认送达')
-          r.item.badge = { tone: 'warning', text: tr('尚未确认送达') }
-          r.item.callout = { tone: 'warning', title: tr('尚未确认送达'), detail: e.text || tr('尚未确认送达，可继续发送') }
+          markUnconfirmed(r.item, e.text)
           if (curKey === (e.turn || e.id)) curKey = ''
         } else if (!e.id || !userById.has(e.id)) {
           items.push({ kind: 'callout', key: `c-${e.seq}`, tone: 'warning', title: tr('尚未确认送达'), detail: e.text || tr('尚未确认送达，可继续发送') })
@@ -654,28 +668,32 @@ export function reduceTimeline(
         tr,
       )
       const idx = cid ? rec.stepById.get(cid) : undefined
-      const prevStep = rec.item.steps.at(-1)
+      const lastBlk = rec.item.blocks.at(-1)
+      const tailBlockStep = lastBlk?.kind === 'steps' ? lastBlk.steps.at(-1) : undefined
 
       if (idx != null) {
         const prev = rec.item.steps[idx]!
-        rec.item.steps[idx] = {
+        const updated: NormalizedStep = {
           ...step, key: prev.key, startedAt: prev.startedAt,
           output: prev.output ?? step.output, endedAt: step.status !== 'running' ? e.time : prev.endedAt,
         }
-      } else if (!cid && step.kind === 'think' && prevStep?.kind === 'think') {
-        const merged = coalesceThoughtText(prevStep.rawText, step.rawText, e.state === 'commentary')
-        prevStep.rawText = merged
-        prevStep.target = clampText(merged.split(/\r?\n/)[0] || '', 72) || prevStep.target
-        prevStep.endedAt = e.time
-      } else if (cid || !prevStep || prevStep.rawText !== step.rawText || prevStep.kind !== step.kind || e.detail != null || prevStep.detail != null) {
+        rec.item.steps[idx] = updated
+        const bRef = cid ? rec.blockRefById.get(cid) : undefined
+        if (bRef) bRef.block.steps[bRef.idx] = updated
+      } else if (!cid && step.kind === 'think' && tailBlockStep?.kind === 'think') {
+        const merged = coalesceThoughtText(tailBlockStep.rawText, step.rawText, e.state === 'commentary')
+        tailBlockStep.rawText = merged
+        tailBlockStep.target = clampText(merged.split(/\r?\n/)[0] || '', 72) || tailBlockStep.target
+        tailBlockStep.endedAt = e.time
+      } else if (cid || !tailBlockStep || tailBlockStep.rawText !== step.rawText || tailBlockStep.kind !== step.kind || e.detail != null || tailBlockStep.detail != null) {
         if (cid) rec.stepById.set(cid, rec.item.steps.length)
         rec.item.steps.push(step)
+        const ref = pushStepBlock(rec, step)
+        if (cid) rec.blockRefById.set(cid, ref)
       }
 
       if (d?.unconfirmed || e.state === 'unconfirmed') {
-        rec.item.busy = false; rec.item.title = tr('尚未确认送达')
-        rec.item.badge = { tone: 'warning', text: tr('尚未确认送达') }
-        rec.item.callout = { tone: 'warning', title: tr('尚未确认送达'), detail: tr('尚未确认送达，可继续发送') }
+        markUnconfirmed(rec.item)
       } else if (d?.legacy && d.completed && !rec.item.busy) {
         rec.item.title = tr('已完成')
         for (const s of rec.item.steps) if (s.status === 'running') s.status = 'completed'
@@ -683,13 +701,32 @@ export function reduceTimeline(
     } else if (e.type === 'delta' || e.type === 'answer') {
       clearTransientNotes()
       if (e.type === 'delta') {
-        rec.draft += e.text || ''
+        const chunk = e.text || ''
+        rec.draft += chunk
         rec.item.text = [...rec.segments, rec.draft].filter(Boolean).join('\n\n')
+        if (chunk) {
+          const tb = ensureTextBlock(rec)
+          tb.draft += chunk
+          tb.block.text = [...tb.segments, tb.draft].filter(Boolean).join('\n\n')
+        }
       } else {
         const inc = e.text || '', prev = rec.segments.join('\n\n')
         if (inc) {
-          if (prev && (inc === prev || inc.startsWith(`${prev}\n`))) rec.segments = [inc]
-          else rec.segments.push(inc)
+          if (prev && (inc === prev || inc.startsWith(`${prev}\n`))) {
+            rec.segments = [inc]
+            const suffix = inc.slice(prev.length).trim()
+            const textBlocks = rec.item.blocks.filter((b): b is TextBlock => b.kind === 'text')
+            if (rec.item.blocks.at(-1)?.kind === 'text' && textBlocks.length === 1 && rec.curText) {
+              rec.curText.segments = [inc]; rec.curText.draft = ''; rec.curText.block.text = inc
+            } else if (suffix) {
+              const tb = ensureTextBlock(rec)
+              tb.segments.push(suffix); tb.draft = ''; tb.block.text = tb.segments.join('\n\n')
+            }
+          } else {
+            rec.segments.push(inc)
+            const tb = ensureTextBlock(rec)
+            tb.segments.push(inc); tb.draft = ''; tb.block.text = tb.segments.join('\n\n')
+          }
         }
         rec.draft = ''
         rec.item.text = rec.segments.join('\n\n')
@@ -701,7 +738,11 @@ export function reduceTimeline(
       }
     } else if (e.type === 'end') {
       clearTransientNotes(); rec.item.busy = false; rec.item.endTime = e.time
-      if (e.text && !rec.item.text) { rec.segments = [e.text]; rec.draft = ''; rec.item.text = e.text }
+      if (e.text && !rec.item.text) {
+        rec.segments = [e.text]; rec.draft = ''; rec.item.text = e.text
+        const tb = ensureTextBlock(rec)
+        tb.segments = [e.text]; tb.draft = ''; tb.block.text = e.text
+      }
       const unconf = Boolean(d?.unconfirmed || e.state === 'unconfirmed')
       const failed = e.state === 'failed'
       const interrupted = e.state === 'cancelled' || e.state === 'interrupted'
@@ -714,9 +755,8 @@ export function reduceTimeline(
       rec.item.durationMs = ms
 
       if (unconf) {
-        rec.item.title = tr('尚未确认送达'); rec.item.defaultOpen = true
-        rec.item.badge = { tone: 'warning', text: tr('尚未确认送达') }
-        rec.item.callout = { tone: 'warning', title: tr('尚未确认送达'), detail: e.text || tr('尚未确认送达，可继续发送') }
+        markUnconfirmed(rec.item, e.text)
+        rec.item.defaultOpen = true
       } else {
         rec.item.defaultOpen = !(rec.item.text.trim() && e.state === 'completed')
         rec.item.title = failed || interrupted ? tr('执行未完成') : tr('用时 ') + formatElapsed(ms)

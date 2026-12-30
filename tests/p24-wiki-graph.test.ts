@@ -7,7 +7,6 @@ import type { Vault as GitVault } from '../src/modules/wiki/git.ts'
 import { describe, extractLinks, lintPages, resolveWikiTarget } from '../src/modules/wiki/pages.ts'
 import {
   ALL_PROJECTS_LENS,
-  GROUP_HEADER_H,
   buildWikiGraphModel,
   classifyPageAccessForProject,
   computeFolderMountedProjects,
@@ -31,18 +30,6 @@ const mockGitVault: GitVault = {
 
 function makePage(path: string, content: string) {
   return describe({ path, blob: `blob-${path}`, content }, 'commit-1', mockGitVault)
-}
-
-function rectsOverlap(
-  a: { x: number; y: number; width: number; height: number },
-  b: { x: number; y: number; width: number; height: number },
-): boolean {
-  return (
-    a.x < b.x + b.width &&
-    a.x + a.width > b.x &&
-    a.y < b.y + b.height &&
-    a.y + a.height > b.y
-  )
 }
 
 test('P24 Backend: extractLinks extracts wikilinks + relative .md links while ignoring code, URLs, anchors & images', () => {
@@ -129,7 +116,7 @@ test('P24 Backend: describe + resolveWikiTarget + lintPages handle wikilinks and
   ])
 })
 
-test('P24 Layout: Domain Map compound layout guarantees zero overlap, strict containment, and mounted project badges', () => {
+test('P24 Layout: Domain cluster topology guarantees cluster aura containment, zero dot overlap, and mounted project badges', () => {
   const projects: Project[] = [
     { id: 'p-cluster', name: 'TY-cluster' },
     { id: 'p-research', name: 'TY-research' },
@@ -176,47 +163,24 @@ test('P24 Layout: Domain Map compound layout guarantees zero overlap, strict con
     lensProjectId: ALL_PROJECTS_LENS,
   })
 
-  // Groups created for every distinct top-level domain
-  const groupFolders = model.groups.map((g) => g.folder).sort()
-  assert.deepEqual(groupFolders, ['/', 'health', 'media', 'ty-cluster', 'ty-research', 'tycho'])
+  // Clusters created for every distinct top-level domain
+  const clusterFolders = model.clusters.map((c) => c.folder).sort()
+  assert.deepEqual(clusterFolders, ['/', 'health', 'media', 'ty-cluster', 'ty-research', 'tycho'])
   assert.equal(getDomainFolder('projects/p-cluster/doc.md'), 'projects/p-cluster')
 
-  // Root banner sits strictly above all domain groups
-  const rootGroup = model.groups.find((g) => g.folder === '/')!
-  for (const g of model.groups) {
-    if (g.folder !== '/') assert.ok(rootGroup.y + rootGroup.height < g.y, `${g.folder} must sit below root banner`)
-  }
-
-  // Zero overlap between ANY two domain groups
-  for (let i = 0; i < model.groups.length; i++) {
-    for (let j = i + 1; j < model.groups.length; j++) {
-      assert.equal(
-        rectsOverlap(model.groups[i]!, model.groups[j]!),
-        false,
-        `Groups ${model.groups[i]!.folder} and ${model.groups[j]!.folder} overlapped`,
-      )
-    }
-  }
-
-  // Every page strictly inside its parent domain container & zero overlap between ANY two pages
-  const groupById = new Map(model.groups.map((g) => [g.id, g]))
+  // Every page sits strictly inside its folder cluster aura ellipse & zero node circle overlap
+  const clusterByFolder = new Map(model.clusters.map((c) => [c.folder, c]))
   for (const p of model.pages) {
-    const g = groupById.get(p.parentId)!
-    assert.ok(p.x > 0 && p.x + p.width <= g.width, `${p.path} horizontal bounds out of parent`)
-    assert.ok(p.y >= GROUP_HEADER_H && p.y + p.height <= g.height, `${p.path} vertical bounds out of parent`)
+    const c = clusterByFolder.get(p.folder)!
+    const norm = Math.hypot((p.x - c.cx) / c.rx, (p.y - c.cy) / c.ry)
+    assert.ok(norm < 1, `${p.path} must lie strictly inside its cluster aura (norm=${norm})`)
   }
   for (let i = 0; i < model.pages.length; i++) {
     const a = model.pages[i]!
     for (let j = i + 1; j < model.pages.length; j++) {
       const b = model.pages[j]!
-      assert.equal(
-        rectsOverlap(
-          { x: a.absX, y: a.absY, width: a.width, height: a.height },
-          { x: b.absX, y: b.absY, width: b.width, height: b.height },
-        ),
-        false,
-        `Pages ${a.path} and ${b.path} overlapped`,
-      )
+      const dist = Math.hypot(a.x - b.x, a.y - b.y)
+      assert.ok(dist > a.radius + b.radius, `Pages ${a.path} and ${b.path} dots overlapped (dist=${dist})`)
     }
   }
 
@@ -345,8 +309,8 @@ test('P24 Project Mount Lens: classifies write, cross-folder read, resident high
   assert.equal(resModel.pageByPath.get('ty-cluster/internal.md')?.lensResident, false)
   assert.equal(resModel.pageByPath.get('health/diet.md')?.lensState, 'outside')
 
-  // Domain group states reflect highest visible access in container
-  const byFolder = new Map(resModel.groups.map((g) => [g.folder, g.lensState]))
+  // Domain cluster states reflect highest visible access in cluster
+  const byFolder = new Map(resModel.clusters.map((c) => [c.folder, c.lensState]))
   assert.equal(byFolder.get('ty-research'), 'write')
   assert.equal(byFolder.get('ty-cluster'), 'read')
   assert.equal(byFolder.get('health'), 'outside')
@@ -490,23 +454,19 @@ test('P24 Gate Fixes: web resolveWikiTarget aligns with backend (.md non-basenam
     [['p-open', 'write']],
   )
 
-  // Static contract checks for ReactFlow manual z-index layering, non-intercepting edges, memoized resolveTarget, and dimmed opacity
+  // Static contract checks for d3-force SVG edge-behind-node layering, non-intercepting edges, memoized resolveTarget, and zero React Flow
   const root = join(import.meta.dirname, '..')
   const [graphSrc, cssSrc, wsSrc] = await Promise.all([
     readFile(join(root, 'src/web/components/project/WikiGraph.tsx'), 'utf8'),
     readFile(join(root, 'src/web/app.css'), 'utf8'),
     readFile(join(root, 'src/web/components/wiki/WikiWorkspace.tsx'), 'utf8'),
   ])
-  assert.match(graphSrc, /zIndexMode="manual"/)
-  assert.match(graphSrc, /edgesFocusable=\{false\}/)
-  assert.match(graphSrc, /edgesReconnectable=\{false\}/)
-  assert.match(graphSrc, /interactionWidth:\s*0/)
-  assert.match(graphSrc, /zIndex:\s*1,/)
-  assert.match(graphSrc, /onNodesChange=\{handleNodesChange\}/)
-  assert.match(graphSrc, /className="relative min-w-0 flex-1 overflow-hidden"/)
-  assert.match(graphSrc, /className="hidden xl:block"/)
-  assert.match(cssSrc, /\.tycho-wiki-flow \.react-flow__edge\s*\{\s*pointer-events:\s*none;\s*\}/)
-  assert.match(cssSrc, /\.tycho-flow-dimmed\s*\{\s*opacity:\s*0\.45;\s*\}/)
+  assert.doesNotMatch(graphSrc, /@xyflow\/react/)
+  assert.ok(graphSrc.indexOf('className="edges') < graphSrc.indexOf('className="nodes"'), 'edges must render strictly before nodes')
+  assert.match(cssSrc, /\.tycho-graph-edges\s*\{\s*pointer-events:\s*none;\s*\}/)
+  assert.match(cssSrc, /\.tycho-graph-dimmed\s*\{\s*opacity:\s*0\.18;\s*\}/)
+  assert.doesNotMatch(cssSrc, /@xyflow|react-flow|tycho-wiki-flow/)
+  assert.match(wsSrc, /const WikiGraph = lazy\(\(\) => import\('\.\.\/project\/WikiGraph\.tsx'\)\)/)
   assert.match(wsSrc, /const resolveGraphTarget = useCallback\(/)
   assert.match(wsSrc, /resolveTarget=\{resolveGraphTarget\}/)
 })

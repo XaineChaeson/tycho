@@ -1,22 +1,24 @@
 import {
-  AlertCircle, AlertTriangle, ArrowDown, Ban, Check, Clock3, Copy,
-  FilePenLine, FilePlus2, FileText, Loader2, Mail, MessageCircleQuestion,
-  Minimize2, Quote, RefreshCw, Webhook,
+  AlertCircle, AlertTriangle, ArrowDown, Check, Clock3, Copy,
+  Loader2, Mail, MessageCircleQuestion, Minimize2, Quote, RefreshCw, Webhook,
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useStickToBottom } from 'use-stick-to-bottom'
-import type { Entry, FileRef, Project, SideQuestionQuote } from '../../../contracts/api.ts'
+import type { Entry, Project, SideQuestionQuote } from '../../../contracts/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { copyText } from '../../lib/ui-helpers.ts'
-import { AlertDialog, Button, Lozenge, Skeleton, Tooltip, cn } from '../ui/index.ts'
-import { AttachmentLightbox } from './AttachmentLightbox.tsx'
+import { AlertDialog, Button, Lozenge, Skeleton, cn } from '../ui/index.ts'
+import { AttachmentLightbox, type LightboxFile } from './AttachmentLightbox.tsx'
+import {
+  CollapsibleUserText, MessageAttachments, extractImageName, type ChatFileRef,
+} from './ChatAttachments.tsx'
 import { ChatEmptyState } from './ChatEmptyState.tsx'
 import { MarkdownContent } from './MarkdownContent.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
-import { TurnActivity } from './TurnActivity.tsx'
-import { extractTurnFiles, type TurnFileRef } from './remote-file-helpers.ts'
+import { CalloutBanner, TurnActivity, TurnFilesStrip } from './TurnActivity.tsx'
+import { extractTurnFiles } from './remote-file-helpers.ts'
 import {
-  extractContextUsage, reduceTimeline, splitLeadingBlockquote, type TimelineItem, type TurnCallout,
+  extractContextUsage, reduceTimeline, splitLeadingBlockquote, type TimelineItem,
 } from './timeline-model.ts'
 
 export { extractContextUsage, reduceTimeline }
@@ -99,66 +101,10 @@ function QuoteActions({ quote, onQuote, onSideQuestion }: {
   )
 }
 
-function CalloutBanner({ callout, interrupted, timelineKey, className }: {
-  callout: TurnCallout; interrupted?: boolean; timelineKey?: string; className?: string
-}) {
-  const isDanger = callout.tone === 'danger'
-  const Icon = isDanger ? AlertCircle : interrupted ? Ban : AlertTriangle
-  return (
-    <div role={isDanger ? 'alert' : 'status'} data-timeline-key={timelineKey} className={cn(
-      'flex items-start gap-2 rounded-card border px-3 py-2 text-caption',
-      isDanger ? 'border-status-danger-stroke bg-status-danger-bg/80 text-status-danger-fg'
-        : 'border-status-warning-stroke bg-status-warning-bg/70 text-status-warning-fg',
-      className,
-    )}>
-      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <div className="min-w-0 flex-1">
-        <span className="font-medium">{callout.title}</span>
-        {callout.detail && callout.detail !== callout.title && <span className="ml-1.5 opacity-90">{callout.detail}</span>}
-      </div>
-    </div>
-  )
-}
-
-function TurnFilesStrip({ files, onOpenFile }: { files: TurnFileRef[]; onOpenFile: (href: string) => void }) {
-  const { tr, trLabel } = useLocale()
-  return (
-    <div role="group" aria-label={trLabel('Files in this turn', '本回合关联文件')} className="flex flex-wrap items-center gap-1.5 pt-1">
-      {files.map((file) => {
-        const FileIcon = file.action === 'created' ? FilePlus2 : file.action === 'modified' ? FilePenLine : FileText
-        const lineBadge = !file.lineStart ? null : file.lineEnd && file.lineEnd !== file.lineStart ? `:L${file.lineStart}-L${file.lineEnd}` : `:L${file.lineStart}`
-        const href = !file.lineStart ? file.path : file.lineEnd && file.lineEnd !== file.lineStart ? `${file.path}#L${file.lineStart}-L${file.lineEnd}` : `${file.path}#L${file.lineStart}`
-        const actionBadge = file.action === 'created' ? tr('新建') : file.action === 'modified' ? tr('修改') : null
-        return (
-          <Tooltip
-            key={`${file.path}:${file.lineStart ?? ''}`}
-            className="max-w-[min(460px,90vw)]"
-            content={<span translate="no" className="block break-all font-code text-caption">{file.path}{lineBadge ?? ''}</span>}
-          >
-            <button
-              type="button" onClick={() => onOpenFile(href)}
-              className="inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] max-w-[260px] items-center gap-1.5 rounded-control border border-border-subtle bg-card px-2 py-0.5 text-caption text-content hover:border-accent-stroke hover:bg-hover transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
-            >
-              <FileIcon className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
-              <span translate="no" className="truncate font-code text-caption text-content">{file.name}</span>
-              {lineBadge && <span translate="no" className="shrink-0 font-code text-micro text-content-tertiary tabular">{lineBadge}</span>}
-              {actionBadge && (
-                <span className={cn('shrink-0 rounded-lozenge border px-1 py-px text-micro font-medium', file.action === 'created'
-                  ? 'border-status-success-stroke bg-status-success-bg text-status-success-fg'
-                  : 'border-status-info-stroke bg-status-info-bg text-status-info-fg')}>{actionBadge}</span>
-              )}
-            </button>
-          </Tooltip>
-        )
-      })}
-    </div>
-  )
-}
-
 function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpenLightbox, onRetryFailed, onResendUnconfirmed }: {
   item: UserTimelineItem; deferCls?: string; clock: Intl.DateTimeFormat
   onQuote: (q: SideQuestionQuote) => void; onSideQuestion?: (q: SideQuestionQuote) => void
-  onOpenLightbox: (files: FileRef[], index: number) => void
+  onOpenLightbox: (files: ChatFileRef[], index: number) => void
   onRetryFailed?: (entry: Entry) => void; onResendUnconfirmed?: (entry: Entry) => void
 }) {
   const { tr, trLabel } = useLocale()
@@ -177,6 +123,7 @@ function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpe
   const originText = origin ? (origin.label ? `${originPrefix} · ${origin.label}` : originPrefix) : ''
   const rawText = item.entry.text || ''
   const quoted = rawText ? splitLeadingBlockquote(rawText) : null
+  const bodyText = quoted ? quoted.bodyText : rawText
   const userQuote: SideQuestionQuote | null = rawText.trim() ? { text: rawText, role: 'user', entryId: item.entry.id || item.key } : null
 
   return (
@@ -187,31 +134,19 @@ function UserMessageItem({ item, deferCls, clock, onQuote, onSideQuestion, onOpe
           <span data-testid="user-origin-badge" className="truncate">{originText}</span>
         </Lozenge>
       )}
-      {item.files.length > 0 && (
-        <div className="flex flex-wrap justify-end gap-1.5">
-          {item.files.map((f, idx) => (
-            <Button key={f.path} size="sm" onClick={() => onOpenLightbox(item.files, idx)}
-              className="attachment max-w-[240px] rounded-control border-border-subtle bg-card px-2.5 py-1 hover:bg-hover">
-              <FileText className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
-              <span className="truncate">{f.name}</span>
-            </Button>
-          ))}
-        </div>
-      )}
+      {item.files.length > 0 && <MessageAttachments files={item.files} onOpen={onOpenLightbox} />}
       {rawText && (
         <div data-msg-role="user" data-msg-id={item.entry.id || item.key}
           className="rounded-2xl rounded-br-sm border border-user-bubble-border bg-user-bubble px-4 py-2.5 text-prose leading-[var(--leading-read)] text-content">
-          {quoted ? (
-            <>
-              <div data-testid="user-quote-excerpt" className={cn(
-                'line-clamp-3 whitespace-pre-wrap break-words rounded-control border border-border bg-canvas/65 px-2.5 py-1.5 text-caption text-content-secondary',
-                quoted.bodyText && 'mb-2',
-              )}>
-                {quoted.quoteText}
-              </div>
-              {quoted.bodyText && <div className="whitespace-pre-wrap break-words">{quoted.bodyText}</div>}
-            </>
-          ) : <div className="whitespace-pre-wrap break-words">{rawText}</div>}
+          {quoted && (
+            <div data-testid="user-quote-excerpt" className={cn(
+              'line-clamp-3 whitespace-pre-wrap break-words rounded-control border border-border bg-canvas/65 px-2.5 py-1.5 text-caption text-content-secondary',
+              bodyText && 'mb-2',
+            )}>
+              {quoted.quoteText}
+            </div>
+          )}
+          {bodyText && <CollapsibleUserText text={bodyText} />}
         </div>
       )}
       <div className="flex max-w-full flex-col items-end gap-1">
@@ -267,7 +202,7 @@ export function Timeline({
   scrollKey, project, projectName, envLabel, skillTrigger, entries, openRequestIds,
   hasMore, loadingEarlier, loadEarlierError = null, prependToken = 0, initialLoaded = true,
   onLoadEarlier, onQuote, onSideQuestion, onBusyChange, onOpenLocation,
-  onInsertTrigger, onOpenSideQuestion, onOpenFile, onRetryFailed,
+  onInsertTrigger, onOpenSideQuestion, onOpenFile, resolveImageUrl, onRetryFailed,
 }: {
   scrollKey: string; project?: Project; projectName: string; envLabel?: string; skillTrigger?: '/' | '$'
   entries: Entry[]; openRequestIds: Set<string> | null
@@ -277,6 +212,7 @@ export function Timeline({
   onSideQuestion?: (quote: SideQuestionQuote) => void; onBusyChange: (busy: boolean) => void
   onOpenLocation?: () => void; onInsertTrigger?: (trigger: '/' | '$') => void
   onOpenSideQuestion?: () => void; onOpenFile?: (href: string) => void
+  resolveImageUrl?: (src: string) => string
   onRetryFailed?: (entry: Entry) => void
 }) {
   const { tr, trLabel, lang } = useLocale()
@@ -309,7 +245,7 @@ export function Timeline({
   const [canScroll, setCanScroll] = useState(false)
   const [unreadCount, setUnreadCount] = useState(0)
   const [spliceAnchorKey, setSpliceAnchorKey] = useState<string | null>(null)
-  const [lightbox, setLightbox] = useState<{ files: FileRef[]; index: number } | null>(null)
+  const [lightbox, setLightbox] = useState<{ files: LightboxFile[]; index: number } | null>(null)
   const [selMenu, setSelMenu] = useState<SelectionMenu | null>(null)
   const [resendTarget, setResendTarget] = useState<Entry | null>(null)
   const [showSkeleton, setShowSkeleton] = useState(false)
@@ -588,6 +524,20 @@ export function Timeline({
     if (action === 'quote') onQuote(picked); else onSideQuestion?.(picked)
   }
 
+  const handleAssistantClick = useCallback((e: MouseEvent<HTMLElement>) => {
+    const target = e.target
+    if (!(target instanceof HTMLImageElement) || !target.classList.contains('md-preview-img')) return
+    const imgs = [...e.currentTarget.querySelectorAll<HTMLImageElement>('img.md-preview-img')]
+    const clickedIdx = imgs.indexOf(target)
+    if (clickedIdx < 0) return
+    e.preventDefault()
+    const list: LightboxFile[] = imgs.map((img) => {
+      const src = img.getAttribute('src') || img.src
+      return { name: extractImageName(img.alt, src), path: src, directSrc: src }
+    })
+    setLightbox({ files: list, index: clickedIdx })
+  }, [])
+
   const scrollToLatest = useCallback(() => {
     setUnreadCount(0)
     lastScrollPosRef.current = { scrollKey: latestRef.current.scrollKey, scrollTop: scrollerRef.current?.scrollTop ?? 0, nearBottom: true }
@@ -723,18 +673,37 @@ export function Timeline({
             }
 
             if (!item.busy && !item.text.trim() && item.steps.length === 0 && !item.callout && !item.badge) return null
-            const showActivity = item.steps.length > 0 || (item.busy && !item.text.trim())
+            const stepBlockCount = item.blocks.filter((b) => b.kind === 'steps').length
+            const lastBlock = item.blocks.at(-1)
+            const needsTrailingLive = item.busy && lastBlock?.kind !== 'steps'
             const isLatestAssistant = item.key === latestCompletedTurnKey
             const assistantQuote: SideQuestionQuote | null = item.text.trim() ? { text: item.text, role: 'assistant', entryId: item.key } : null
             const turnFiles = onOpenFile ? extractTurnFiles(item.steps, item.text) : []
 
             return (
-              <article key={item.key} data-timeline-key={item.key} className={cn('turn group flex min-w-0 flex-col gap-2', deferCls)}>
-                {showActivity && <TurnActivity turn={item} onOpenFile={onOpenFile} />}
-                {item.text && (
-                  <div data-msg-role="assistant" data-msg-id={item.key} className="min-w-0 max-w-full">
-                    <MarkdownContent text={item.text} onFileLink={onOpenFile} />
-                  </div>
+              <article key={item.key} data-timeline-key={item.key} onClick={handleAssistantClick} className={cn('turn group flex min-w-0 flex-col gap-2', deferCls)}>
+                {item.blocks.map((block, bIdx) => {
+                  if (block.kind === 'steps') {
+                    return (
+                      <TurnActivity
+                        key={block.key}
+                        turn={item}
+                        stepsOverride={block.steps}
+                        isLiveEdge={item.busy && bIdx === item.blocks.length - 1}
+                        showTurnDuration={!item.busy && stepBlockCount === 1}
+                        onOpenFile={onOpenFile}
+                      />
+                    )
+                  }
+                  if (!block.text) return null
+                  return (
+                    <div key={block.key} data-msg-role="assistant" data-msg-id={item.key} className="min-w-0 max-w-full">
+                      <MarkdownContent text={block.text} onFileLink={onOpenFile} resolveImageUrl={resolveImageUrl} />
+                    </div>
+                  )
+                })}
+                {needsTrailingLive && (
+                  <TurnActivity key={`${item.key}-live`} turn={item} stepsOverride={[]} isLiveEdge onOpenFile={onOpenFile} />
                 )}
                 {turnFiles.length > 0 && onOpenFile && <TurnFilesStrip files={turnFiles} onOpenFile={onOpenFile} />}
                 {item.callout && <CalloutBanner callout={item.callout} interrupted={item.callout.title === tr('本回合已中断')} />}

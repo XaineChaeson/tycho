@@ -20,8 +20,8 @@ const ACTIVE_CARD_DEFS = {
   wecom_secret_set: ['配置企业微信密钥', 'connections', 'project', SHORT_TTL],
   weixin_auth: ['授权微信连接', 'connections', 'project', SHORT_TTL],
   github_auth: ['授权 GitHub 连接', 'connections', 'project', SHORT_TTL],
-  inbound_secret_set: ['设置入站 Webhook 密钥', 'connections', 'project', SHORT_TTL],
-  inbound_key_rotate: ['轮换入站 Webhook 密钥', 'connections', 'project', SHORT_TTL],
+  inbound_secret_set: ['设置入站 Webhook 密钥', 'webhooks', 'project', SHORT_TTL],
+  inbound_key_rotate: ['轮换入站 Webhook 密钥', 'webhooks', 'project', SHORT_TTL],
   wiki_remote_push: ['推送知识库到远端 Git', 'wiki', 'project', DEFAULT_TTL],
   destructive_delete: ['确认高危删除操作', 'settings', 'project', SHORT_TTL],
   machine_retire_remap: ['下线机器并重映射任务', 'machines', 'global', DEFAULT_TTL],
@@ -95,22 +95,6 @@ export function sanitizeCardParams(input: unknown): Record<string, unknown> {
     }
   }
   return clean(input, 0) as Record<string, unknown>
-}
-
-export function scrubLegacyPayload(value: unknown, maxDepth = 16): unknown {
-  const clean = (val: unknown, depth: number): unknown => {
-    if (depth > maxDepth) return '[TRUNCATED]'
-    if (val === null || val === undefined || typeof val === 'number' || typeof val === 'boolean') return val
-    if (typeof val === 'string') return scrubSecrets(val)
-    if (Array.isArray(val)) return val.map((item) => clean(item, depth + 1))
-    if (typeof val === 'object') {
-      const out: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(val as Record<string, unknown>)) if (!isSecretKey(k)) out[k] = clean(v, depth + 1)
-      return out
-    }
-    return undefined
-  }
-  return clean(value, 0)
 }
 
 export function assertNoSecrets(value: unknown): void {

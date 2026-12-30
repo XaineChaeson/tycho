@@ -24,9 +24,7 @@ import { driverFreshnessSignature, healDshDriver, resolveDriverPath, type DshCan
 import {
   browseDirs,
   browseMkdir,
-  createDir,
   listDirectories,
-  renameDir,
   resolveRegisteredCwd,
 } from './fs-browse.ts'
 import { listRemoteDirFiles, readRemoteFileChunk, statRemoteFile } from './fs-read.ts'
@@ -449,8 +447,6 @@ export class Inspector {
 
     if (op === 'browse_dirs') return browseDirs(cfg.folders, arg)
     if (op === 'browse_mkdir') return browseMkdir(arg)
-    if (op === 'create_dir') return createDir(cfg.folders, arg)
-    if (op === 'rename_dir') return renameDir(cfg.folders, arg)
     if (op === 'stat_file') return statRemoteFile(arg)
     if (op === 'read_file_chunk') return readRemoteFileChunk(arg)
     if (op === 'list_dir_files') return listRemoteDirFiles(arg)

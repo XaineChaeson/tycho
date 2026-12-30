@@ -15,21 +15,11 @@ export type ProjectOrderUpdate = {
   pinned?: boolean
 }
 
-export type ReorderProjectsPayload = {
-  groupOrder?: string[]
-  projects?: ProjectOrderUpdate[]
-}
-
 export type ReorderProjectsResult = {
   ok: true
   groupOrder: string[]
   updated: string[]
 }
-
-export type ProjectGroupMutationPayload =
-  | { action: 'create'; name: string }
-  | { action: 'rename'; name: string; nextName: string }
-  | { action: 'dissolve'; name: string }
 
 export type ProjectGroupMutationResult =
   | { ok: true; action: 'create'; name: string; groupOrder: string[] }

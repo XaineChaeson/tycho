@@ -1,4 +1,3 @@
-import { execFile, execFileSync } from 'node:child_process'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -11,12 +10,10 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { ensure, uid } from '../../contracts/errors.ts'
+import { restrictWindowsAcl, restrictWindowsAclSync } from '../../util/fs.ts'
 
-const execFileAsync = promisify(execFile)
 const SAFE_REF = /^[a-zA-Z0-9_-]{8,96}$/
 const ENVELOPE_PREFIX = 'v1:'
 const MASTER_KEY_BYTES = 32
@@ -34,21 +31,6 @@ function secretPath(hostDataDir: string, ref: string): string {
 function masterKeyPath(hostDataDir: string): string {
   const base = resolve(join(hostDataDir, 'secrets'))
   return resolve(join(base, 'master.key'))
-}
-
-async function restrictWindowsAcl(filePath: string): Promise<void> {
-  if (process.platform !== 'win32') return
-  const user = userInfo().username
-  if (!user) return
-  try {
-    await execFileAsync(
-      'icacls',
-      [filePath, '/inheritance:r', '/grant:r', `${user}:(R,W)`],
-      { windowsHide: true, timeout: 5_000 },
-    )
-  } catch {
-    // Best-effort hardening when icacls is unavailable in constrained environments.
-  }
 }
 
 function parseMasterKey(raw: string): Buffer | null {
@@ -80,26 +62,6 @@ async function ensureMasterKey(hostDataDir: string): Promise<Buffer> {
       if (existing) return existing
     }
     throw err
-  }
-}
-
-function restrictWindowsAclSync(filePath: string): void {
-  if (process.platform !== 'win32') return
-  let user: string
-  try {
-    user = userInfo().username
-  } catch {
-    return
-  }
-  if (!user) return
-  try {
-    execFileSync(
-      'icacls',
-      [filePath, '/inheritance:r', '/grant:r', `${user}:(R,W)`],
-      { windowsHide: true, timeout: 5_000, stdio: 'ignore' },
-    )
-  } catch {
-    // Best-effort hardening when icacls is unavailable in constrained environments.
   }
 }
 

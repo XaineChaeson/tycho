@@ -1,4 +1,18 @@
+import type { FileRef } from '../../../contracts/api.ts'
 import { pathBasename, type NormalizedStep } from './timeline-model.ts'
+
+export type ChatFileRef = FileRef & { size?: number; directSrc?: string; previewSrc?: string }
+export type PendingUpload = {
+  tempId: string; name: string; isImage: boolean; previewUrl?: string; size?: number
+}
+
+export const LONG_USER_MSG_LINES = 10
+export const LONG_USER_MSG_CHARS = 700
+
+const RENDERABLE_IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'])
+const INLINE_MD_IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif'])
+const NON_RENDERABLE_IMG_MIME_RE =
+  /(?:^image\/(?:x-)?(?:adobe-dng|canon-cr2|cr2|cr3|nikon-nef|nef|sony-arw|arw|panasonic-rw2|rw2|fuji-raf|raf|olympus-orf|orf|pentax-pef|pef|raw|tiff|tif|heic|heif|vnd\.adobe\.photoshop|photoshop|xcf|svg\+xml))|raw/i
 
 export type RemoteFileTarget = {
   nodeId: string; nodeName?: string; cwd?: string; path: string
@@ -63,6 +77,60 @@ export function formatFileSize(sizeBytes?: number): string {
   if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
   if (sizeBytes < 1024 * 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`
   return `${(sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+export function getFileExtension(name?: string): string {
+  if (!name) return ''
+  const clean = name.split(/[?#]/, 1)[0] ?? ''
+  const base = clean.split(/[/\\]/).pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+export function isImageFileRef(f: { name?: string; mime?: string }): boolean {
+  const mime = f.mime?.trim().toLowerCase().split(';', 1)[0] ?? ''
+  if (mime.startsWith('image/')) return !NON_RENDERABLE_IMG_MIME_RE.test(mime)
+  return RENDERABLE_IMG_EXTS.has(getFileExtension(f.name))
+}
+
+export function isLongUserMessage(text: string): boolean {
+  if (!text) return false
+  if (text.length > LONG_USER_MSG_CHARS) return true
+  let lines = 1
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10 && ++lines > LONG_USER_MSG_LINES) return true
+  }
+  return false
+}
+
+export function resolveChatImageUrl(rawSrc: string, ctx: { nodeId?: string; cwd?: string }): string {
+  const src = rawSrc.trim()
+  if (!src || /[\x00-\x1f]/.test(src)) return ''
+  if (SAFE_DATA_IMAGE_RE.test(src)) return src
+  if (src.startsWith('/api/file?') || src.startsWith('/api/machines/preview/') || src.startsWith('/api/machines/image?')) {
+    return src
+  }
+  if (/^(?:https?|javascript|vbscript|data|blob|mailto):/i.test(src) || src.startsWith('//')) return ''
+  if (!ctx.nodeId) return ''
+  const parsed = parseFileHref(src)
+  if (!parsed || !INLINE_MD_IMG_EXTS.has(getFileExtension(parsed.path))) return ''
+  const cwdParam = ctx.cwd ? `&cwd=${encodeURIComponent(ctx.cwd)}` : ''
+  return `/api/machines/image?node=${encodeURIComponent(ctx.nodeId)}&path=${encodeURIComponent(parsed.path)}${cwdParam}`
+}
+
+export function extractImageName(alt: string | null | undefined, src: string): string {
+  const cleanAlt = alt?.trim()
+  if (cleanAlt) return cleanAlt
+  if (src.startsWith('/api/machines/image?')) {
+    try {
+      const p = new URL(src, 'http://localhost').searchParams.get('path')
+      if (p) return pathBasename(p)
+    } catch { /* ignore */ }
+  }
+  if (src.startsWith('data:')) return 'image'
+  const clean = (src.split(/[?#]/, 1)[0] ?? '').trim()
+  try { return clean ? pathBasename(decodeURIComponent(clean)) : 'image' }
+  catch { return clean ? pathBasename(clean) : 'image' }
 }
 
 function stripWrappingQuotes(raw: string): string {
@@ -304,6 +372,52 @@ function extractMarkdownFileLinks(text: string) {
   return out
 }
 
+function isAbsNormalizedPath(p: string): boolean {
+  return /^(?:\/|[A-Za-z]:\/)/.test(p)
+}
+
+function matchesRelativeSuffix(shortPath: string, longPath: string): boolean {
+  if (isAbsNormalizedPath(shortPath)) return false
+  const shortNorm = normalizeDedupKey(shortPath)
+  const longNorm = normalizeDedupKey(longPath)
+  if (!shortNorm || longNorm.length <= shortNorm.length) return false
+  if (/^[a-z]:\//i.test(longNorm)) {
+    return longNorm.toLowerCase().endsWith(`/${shortNorm.toLowerCase()}`)
+  }
+  return longNorm.endsWith(`/${shortNorm}`)
+}
+
+function mergeTurnFileEntry(target: TurnFileRef, incoming: TurnFileRef): void {
+  if (ACTION_RANK[incoming.action] > ACTION_RANK[target.action]) target.action = incoming.action
+  if (target.lineStart === undefined && incoming.lineStart !== undefined) {
+    target.lineStart = incoming.lineStart
+    if (incoming.lineEnd !== undefined) target.lineEnd = incoming.lineEnd
+  }
+}
+
+function collapseRelativeDuplicates(entries: TurnFileRef[]): TurnFileRef[] {
+  const indexed = entries.map((item, order) => ({ item: { ...item }, order, abs: isAbsNormalizedPath(item.path), norm: normalizeDedupKey(item.path) }))
+  indexed.sort((a, b) => Number(b.abs) - Number(a.abs) || b.norm.length - a.norm.length || a.order - b.order)
+
+  const kept: Array<{ item: TurnFileRef; order: number }> = []
+  for (const cand of indexed) {
+    if (cand.abs) {
+      kept.push({ item: cand.item, order: cand.order })
+      continue
+    }
+    const matches = kept.filter((k) => matchesRelativeSuffix(cand.item.path, k.item.path))
+    if (matches.length === 1) {
+      const winner = matches[0]!
+      mergeTurnFileEntry(winner.item, cand.item)
+      if (cand.order < winner.order) winner.order = cand.order
+    } else {
+      kept.push({ item: cand.item, order: cand.order })
+    }
+  }
+  kept.sort((a, b) => ACTION_RANK[b.item.action] - ACTION_RANK[a.item.action] || a.order - b.order)
+  return kept.map((k) => k.item)
+}
+
 export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: string): TurnFileRef[] {
   const primary = new Map<string, TurnFileRef>()
   const reads = new Map<string, TurnFileRef>()
@@ -332,11 +446,13 @@ export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: str
       })
       return
     }
-    if (ACTION_RANK[action] > ACTION_RANK[cur.action]) cur.action = action
-    if (cur.lineStart === undefined && ls !== undefined) {
-      cur.lineStart = ls
-      if (le !== undefined) cur.lineEnd = le
-    }
+    mergeTurnFileEntry(cur, {
+      path: parsed.path,
+      name: cur.name,
+      action,
+      ...(ls !== undefined ? { lineStart: ls } : {}),
+      ...(le !== undefined ? { lineEnd: le } : {}),
+    })
   }
 
   for (const step of steps) {
@@ -349,9 +465,42 @@ export function extractTurnFiles(steps: ReadonlyArray<NormalizedStep>, text: str
     upsert(primary, link.path, 'referenced', link.lineStart, link.lineEnd)
   }
 
-  const chosen = primary.size > 0 ? [...primary.values()] : [...reads.values()].slice(0, 6)
-  chosen.sort((a, b) => ACTION_RANK[b.action] - ACTION_RANK[a.action])
-  return chosen.slice(0, 12)
+  if (primary.size > 0 && reads.size > 0) {
+    const readList = collapseRelativeDuplicates([...reads.values()])
+    const orderedPrimary = [...primary.entries()].sort((a, b) => b[0].length - a[0].length)
+    for (const [key, entry] of orderedPrimary) {
+      const exactRead = reads.get(key)
+      if (exactRead) mergeTurnFileEntry(entry, exactRead)
+      if (isAbsNormalizedPath(entry.path)) continue
+      const matchKeys = new Set<string>()
+      for (const p of primary.values()) {
+        if (matchesRelativeSuffix(entry.path, p.path)) matchKeys.add(normalizeDedupKey(p.path))
+      }
+      const readMatches: TurnFileRef[] = []
+      for (const r of readList) {
+        if (matchesRelativeSuffix(entry.path, r.path)) {
+          matchKeys.add(normalizeDedupKey(r.path))
+          readMatches.push(r)
+        }
+      }
+      if (matchKeys.size !== 1 || readMatches.length !== 1) continue
+      const full = readMatches[0]!
+      const fullKey = normalizeDedupKey(full.path)
+      primary.delete(key)
+      const existing = primary.get(fullKey)
+      if (existing) {
+        mergeTurnFileEntry(existing, entry)
+      } else {
+        const promoted: TurnFileRef = { ...entry, path: full.path, name: full.name }
+        mergeTurnFileEntry(promoted, full)
+        primary.set(fullKey, promoted)
+      }
+    }
+  }
+
+  const rawChosen = primary.size > 0 ? [...primary.values()] : [...reads.values()]
+  const collapsed = collapseRelativeDuplicates(rawChosen)
+  return primary.size > 0 ? collapsed.slice(0, 12) : collapsed.slice(0, 6)
 }
 
 export function buildNativeTakeoverInfo(

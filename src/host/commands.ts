@@ -15,7 +15,7 @@ import type { Command } from '../contracts/protocol.ts'
 import type { ProjectLoginScope } from '../modules/identity/groups.ts'
 import { getManagedAccount, isManagedAccountId } from '../modules/identity/managed.ts'
 import type { Store } from '../store/store.ts'
-import { resolveHostBuildInfo } from '../util/build-id.ts'
+import { canonicalJson, resolveHostBuildInfo } from '../util/build-id.ts'
 import { formatManualNodeUpdateCommand } from './node-bundle.ts'
 import { applyManagedAccountSetting, resolveAdapterForDriver, type NodeVersionMeta } from './node-link.ts'
 import { ensureGroupInOrder, getProjectGroupOrder } from './project-order.ts'
@@ -255,19 +255,7 @@ export function resolveSendSettings(
   return { ...topicSettings, ...(provided ?? {}) }
 }
 
-export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`
-  }
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj)
-    .filter((key) => obj[key] !== undefined)
-    .sort()
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`).join(',')}}`
-}
+export { canonicalJson }
 
 export function canonicalDigest(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')

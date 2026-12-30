@@ -4,7 +4,10 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import YAML from 'yaml'
 import { ensure, required } from '../contracts/errors.ts'
-import type { Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDriver, NativeCommand, NativeConfig, Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary } from '../contracts/native.ts'
+import type {
+  Control, DiscoverResult, GatewaySpec, HarnessAdapter, InstalledDriver, NativeCommand, NativeConfig,
+  Open, Option, ProbeStatus, ThreadPreview, ThreadPreviewTurn, ThreadSummary,
+} from '../contracts/native.ts'
 import { profileFromEmail } from '../modules/identity/discover.ts'
 import { sanitizeGatewayUrl } from '../modules/identity/gateway.ts'
 import { cliPrefix, extractSemver, listAcpSessions, normalizeAcpUsage, openACP, parseConfigOptions, previewAcpSession, probeCli } from './acp.ts'
@@ -13,7 +16,8 @@ import { findGitRoot, scanSkillFrontmatter, type SkillScanRoot } from './skill-f
 import { help, mergeAuthModelsControl, pipe, probeCwdOf, secretsFromConfig, type Row } from './stdio.ts'
 
 export const DSH_STICKY_WARNING =
-  'DSH 权限预设会由原生端持久化写入会话文件（session.v4.jsonl.zstd）。一旦切换到高权限（如 danger-full-access），后续留空/继承不会自动回退，必须显式切回安全模式（workspace-write 或 read-only）。'
+  'DSH 权限预设会由原生端持久化写入会话文件（session.v4.jsonl.zstd）。' +
+  '一旦切换到高权限（如 danger-full-access），后续留空/继承不会自动回退，必须显式切回安全模式（workspace-write 或 read-only）。'
 
 const DSH_PROTOCOLS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages'])
 const SAFE_RESET_ALIASES = new Set(['reset', 'safe', 'default', 'safe-reset'])
@@ -23,12 +27,19 @@ const PRESET_DESC: Record<string, string> = {
   'danger-full-access': '完全访问且免确认（会持久化写入原生会话文件 session.v4.jsonl.zstd）',
 }
 
-const MAX_DSH_COMPRESSED_BYTES = 16 * 1024 * 1024, MAX_DSH_DECOMPRESSED_BYTES = 32 * 1024 * 1024, MAX_DSH_CONFIG_FILE_BYTES = 1024 * 1024, DSH_PROBE_TIMEOUT_MS = 10_000
-const DSH_SESSION_FILENAMES = ['session.v4.jsonl.zstd', 'session.v4.jsonl'] as const, DSH_THREAD_ID_RE = /^[^\x00-\x1f\\/\r\n]{1,256}$/, DSH_SYSTEM_REMINDER_RE = /^\s*<system-reminder>/i
+const MAX_DSH_COMPRESSED_BYTES = 16 * 1024 * 1024, MAX_DSH_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+const MAX_DSH_CONFIG_FILE_BYTES = 1024 * 1024, DSH_PROBE_TIMEOUT_MS = 10_000
+const DSH_SESSION_FILENAMES = ['session.v4.jsonl.zstd', 'session.v4.jsonl'] as const
+const DSH_THREAD_ID_RE = /^[^\x00-\x1f\\/\r\n]{1,256}$/
+const DSH_SYSTEM_REMINDER_RE = /^\s*<system-reminder>/i
 const isRiskyPreset = (id: string) => /danger|full-access|never|bypass|yolo/i.test(id)
 const resolveDshHome = (env: NodeJS.ProcessEnv | undefined) => env?.DSH_HOME || join(env?.HOME ?? env?.USERPROFILE ?? homedir(), '.dsh')
-const sameWorkspace = (a: string, b: string) => (process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
-const isZstdMagic = (buf: Buffer, o = 0) => buf.length - o >= 4 && ((buf[o] === 0x28 && buf[o + 1] === 0xb5 && buf[o + 2] === 0x2f && buf[o + 3] === 0xfd) || ((buf[o]! & 0xf0) === 0x50 && buf[o + 1] === 0x2a && buf[o + 2] === 0x4d && buf[o + 3] === 0x18))
+const sameWorkspace = (a: string, b: string) =>
+  process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
+const isZstdMagic = (buf: Buffer, o = 0) =>
+  buf.length - o >= 4 &&
+  ((buf[o] === 0x28 && buf[o + 1] === 0xb5 && buf[o + 2] === 0x2f && buf[o + 3] === 0xfd) ||
+    ((buf[o]! & 0xf0) === 0x50 && buf[o + 1] === 0x2a && buf[o + 2] === 0x4d && buf[o + 3] === 0x18))
 
 export function decompressDshSessionBuffer(buf: Buffer, maxOutputLength = MAX_DSH_DECOMPRESSED_BYTES): string | undefined {
   if (!buf.length || buf.length > MAX_DSH_COMPRESSED_BYTES) return undefined
@@ -64,7 +75,9 @@ const parseDshJsonl = (text: string): Row[] =>
 
 type ParsedDshSession = { file: string; rows: Row[]; id?: string; cwd?: string; createdAt?: number; generation: number; mtimeMs: number }
 
-function readDshSessionFile(file: string, expectedThreadId: string | undefined, expectedCwd: string | undefined, requireHeaderCwd: boolean): ParsedDshSession | undefined {
+function readDshSessionFile(
+  file: string, expectedThreadId: string | undefined, expectedCwd: string | undefined, requireHeaderCwd: boolean,
+): ParsedDshSession | undefined {
   let st
   try { st = lstatSync(file) } catch { return undefined }
   if (!st.isFile() || st.size === 0 || st.size > MAX_DSH_COMPRESSED_BYTES) return undefined
@@ -87,7 +100,9 @@ function findDshSessionCandidates(dshHome: string, threadId: string): Array<{ fi
   const root = join(dshHome, 'sessions')
   if (!existsSync(root)) return []
   const out: Array<{ file: string; twoLevel: boolean; mtimeMs: number }> = []
-  const add = (file: string, twoLevel: boolean) => { try { const st = lstatSync(file); if (st.isFile()) out.push({ file, twoLevel, mtimeMs: st.mtimeMs }) } catch {} }
+  const add = (file: string, twoLevel: boolean) => {
+    try { const st = lstatSync(file); if (st.isFile()) out.push({ file, twoLevel, mtimeMs: st.mtimeMs }) } catch {}
+  }
   try {
     for (const e of readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory()) continue
@@ -150,8 +165,20 @@ function buildModelOptions(dump: string, installed?: InstalledDriver): Option[] 
     const cfg = entry.config && typeof entry.config === 'object' ? (entry.config as Row) : entry
     const prov = typeof cfg.provider === 'string' && cfg.provider.trim() ? cfg.provider.trim() : undefined
     add(cfg.model, undefined, prov)
-    if (Array.isArray(cfg.models)) for (const m of cfg.models) typeof m === 'string' ? add(m, undefined, prov) : m && typeof m === 'object' && add((m as Row).id ?? (m as Row).value ?? (m as Row).model, (m as Row).name ?? (m as Row).label, (m as Row).description ?? prov)
-    else if (cfg.models && typeof cfg.models === 'object') for (const [k, v] of Object.entries(cfg.models as Row)) { const r = v && typeof v === 'object' ? (v as Row) : undefined; add(r?.id ?? r?.model ?? k, r?.name ?? r?.label, r?.description ?? prov) }
+    if (Array.isArray(cfg.models)) {
+      for (const m of cfg.models) {
+        if (typeof m === 'string') add(m, undefined, prov)
+        else if (m && typeof m === 'object') {
+          const item = m as Row
+          add(item.id ?? item.value ?? item.model, item.name ?? item.label, item.description ?? prov)
+        }
+      }
+    } else if (cfg.models && typeof cfg.models === 'object') {
+      for (const [k, v] of Object.entries(cfg.models as Row)) {
+        const r = v && typeof v === 'object' ? (v as Row) : undefined
+        add(r?.id ?? r?.model ?? k, r?.name ?? r?.label, r?.description ?? prov)
+      }
+    }
   }
   let parsedOk = false
   if (dump.trim()) {
@@ -176,8 +203,15 @@ function buildModelOptions(dump: string, installed?: InstalledDriver): Option[] 
 function buildDshCatalogControls(dump: string, installed?: InstalledDriver): Control[] {
   const models = buildModelOptions(dump, installed), presets = buildPresetOptions(dump)
   return [
-    ...(models.length ? [{ id: 'model', label: '模型', category: 'model' as const, scope: 'session' as const, source: 'catalog' as const, options: models }] : []),
-    ...(presets.length ? [{ id: 'mode', label: '权限模式', scope: 'launch' as const, category: 'permission' as const, source: 'catalog' as const, sticky: true, requiresConfirm: presets.some((p) => p.risky), warning: DSH_STICKY_WARNING, options: presets }] : []),
+    ...(models.length
+      ? [{ id: 'model', label: '模型', category: 'model' as const, scope: 'session' as const, source: 'catalog' as const, options: models }]
+      : []),
+    ...(presets.length
+      ? [{
+        id: 'mode', label: '权限模式', scope: 'launch' as const, category: 'permission' as const, source: 'catalog' as const,
+        sticky: true, requiresConfirm: presets.some((p) => p.risky), warning: DSH_STICKY_WARNING, options: presets,
+      }]
+      : []),
   ]
 }
 
@@ -207,15 +241,23 @@ export function copyMinimalDshConfig(realHome: string, tempHome: string): boolea
   return copied
 }
 
-async function probeDshAcpInIsolatedHome(resolved: NativeConfig, realHome: string, signal: AbortSignal): Promise<{ controls: Control[]; provisional: boolean; error?: string }> {
+async function probeDshAcpInIsolatedHome(
+  resolved: NativeConfig, realHome: string, signal: AbortSignal,
+): Promise<{ controls: Control[]; provisional: boolean; error?: string }> {
   const tempHome = mkdtempSync(join(tmpdir(), 'tycho-dsh-probe-'))
   let child: ReturnType<typeof pipe> | undefined
   try {
     const copied = copyMinimalDshConfig(realHome, tempHome)
-    const hasEnv = Boolean((resolved.env === undefined ? process.env.DEEPSEEK_API_KEY : resolved.env.DEEPSEEK_API_KEY)?.trim() || resolved.env?.OPENAI_BASE_URL || resolved.env?.DEEPSEEK_BASE_URL || resolved.env?.ANTHROPIC_BASE_URL)
+    const apiKey = resolved.env === undefined ? process.env.DEEPSEEK_API_KEY : resolved.env.DEEPSEEK_API_KEY
+    const hasEnv = Boolean(
+      apiKey?.trim() || resolved.env?.OPENAI_BASE_URL || resolved.env?.DEEPSEEK_BASE_URL || resolved.env?.ANTHROPIC_BASE_URL,
+    )
     const pending = new Map<number, { resolve: (r: Row) => void; reject: (e: Error) => void }>()
     let seq = 0
-    child = pipe({ command: resolved.command, env: { ...process.env, ...(resolved.env ?? {}), DSH_HOME: tempHome }, cwd: tempHome, signal }, [...(resolved.args ?? []), 'acp'], (msg) => {
+    const pipeCfg = {
+      command: resolved.command, env: { ...process.env, ...(resolved.env ?? {}), DSH_HOME: tempHome }, cwd: tempHome, signal,
+    }
+    child = pipe(pipeCfg, [...(resolved.args ?? []), 'acp'], (msg) => {
       if (!msg.method && msg.id != null) {
         const req = pending.get(msg.id); if (!req) return; pending.delete(msg.id)
         if (msg.error) req.reject(Error(String(msg.error.message ?? msg.error.code)))
@@ -240,7 +282,11 @@ async function probeDshAcpInIsolatedHome(resolved: NativeConfig, realHome: strin
       ...rest,
       source: 'catalog' as const,
       ...(rest.id === 'model' && effortCtrl?.options.length
-        ? { options: rest.options.map((o) => (rest.options.length === 1 || o.id === current ? { ...o, meta: { ...(o.meta ?? {}), efforts: effortCtrl.options } } : o)) }
+        ? {
+          options: rest.options.map((o) =>
+            rest.options.length === 1 || o.id === current ? { ...o, meta: { ...(o.meta ?? {}), efforts: effortCtrl.options } } : o,
+          ),
+        }
         : {}),
     }))
     return { controls, provisional: !copied && !hasEnv }
@@ -252,17 +298,26 @@ async function probeDshAcpInIsolatedHome(resolved: NativeConfig, realHome: strin
   }
 }
 
-async function probeDshControlsDetailed(installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)): Promise<{ controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }> {
-  const realHome = resolveDshHome(installed.env), resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: cwd || homedir(), signal })
+async function probeDshControlsDetailed(
+  installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS),
+): Promise<{ controls: Control[]; probeStatus?: ProbeStatus; probeError?: string }> {
+  const realHome = resolveDshHome(installed.env)
+  const resolved = dshCommand({ command: installed.command, args: cliPrefix(installed.args), env: installed.env, cwd: cwd || homedir(), signal })
   const [dumpRes, acpRes] = await Promise.all([
     probeCli(resolved.command, [...(resolved.args ?? []), 'acp', '--dump-default-config'], resolved.env, signal, cwd || homedir()),
     probeDshAcpInIsolatedHome(resolved, realHome, signal),
   ])
-  const dumpControls = buildDshCatalogControls(dumpRes.exit === 0 ? `${dumpRes.out}\n${dumpRes.err}` : '', installed), modeCtrl = dumpControls.find((c) => c.id === 'mode')
+  const dumpControls = buildDshCatalogControls(dumpRes.exit === 0 ? `${dumpRes.out}\n${dumpRes.err}` : '', installed)
+  const modeCtrl = dumpControls.find((c) => c.id === 'mode')
   if (acpRes.controls.some((c) => c.id === 'model' && c.options.length > 0)) {
-    return { controls: [...acpRes.controls.filter((c) => c.id !== 'mode'), ...(modeCtrl ? [modeCtrl] : [])], probeStatus: acpRes.provisional && !installed.gateway ? 'provisional' : 'ok' }
+    return {
+      controls: [...acpRes.controls.filter((c) => c.id !== 'mode'), ...(modeCtrl ? [modeCtrl] : [])],
+      probeStatus: acpRes.provisional && !installed.gateway ? 'provisional' : 'ok',
+    }
   }
-  return dumpControls.length ? { controls: dumpControls, probeStatus: 'provisional' } : { controls: [], probeStatus: 'failed', probeError: acpRes.error || 'DSH 选项探测失败' }
+  return dumpControls.length
+    ? { controls: dumpControls, probeStatus: 'provisional' }
+    : { controls: [], probeStatus: 'failed', probeError: acpRes.error || 'DSH 选项探测失败' }
 }
 
 const probeDshControls = async (installed: InstalledDriver, cwd?: string, signal = AbortSignal.timeout(DSH_PROBE_TIMEOUT_MS)) =>
@@ -407,7 +462,12 @@ export const dsh: Open = async (initial, emit) => {
       } finally { handoff = undefined }
     },
     async respond(...respondArgs) {
-      if (handoff) throw Object.assign(Error('DSH headless 权限切换模式不支持交互式审批响应；请取消当前回合后切回 ACP 会话或显式选择安全权限模式。'), { code: 'DSH_HEADLESS_NO_INTERACTIVE_APPROVAL' })
+      if (handoff) {
+        throw Object.assign(
+          Error('DSH headless 权限切换模式不支持交互式审批响应；请取消当前回合后切回 ACP 会话或显式选择安全权限模式。'),
+          { code: 'DSH_HEADLESS_NO_INTERACTIVE_APPROVAL' },
+        )
+      }
       if (!active) throw Object.assign(Error('当前无活跃的 DSH ACP 会话，无法响应审批请求'), { code: 'DSH_NO_ACTIVE_SESSION' })
       await active.respond(...respondArgs)
     },
@@ -471,7 +531,8 @@ function parseDshTurns(rows: Row[]): { title?: string; turns: ThreadPreviewTurn[
       turns.push({ id: msgId ?? `a-${++idx}`, role: 'assistant', text, state: 'completed', ...(at !== undefined ? { at } : {}) })
     }
   }
-  return { title: title ?? turns.find((t) => t.role === 'user')?.text.split(/\r?\n/)[0]?.trim().slice(0, 120), turns, preset: computeEffectiveDshPermission(rows) }
+  const fallbackTitle = turns.find((t) => t.role === 'user')?.text.split(/\r?\n/)[0]?.trim().slice(0, 120)
+  return { title: title ?? fallbackTitle, turns, preset: computeEffectiveDshPermission(rows) }
 }
 
 function listLocalDshSessions(dshHome: string, cwd: string | undefined, limit: number): ThreadSummary[] {
@@ -479,7 +540,10 @@ function listLocalDshSessions(dshHome: string, cwd: string | undefined, limit: n
   if (!existsSync(dir)) return []
   const candidates: Array<{ id: string; file: string; mtimeMs: number }> = []
   const pickFile = (folder: string) => DSH_SESSION_FILENAMES.map((n) => join(folder, n)).find((f) => existsSync(f))
-  const add = (id: string, file: string | undefined) => { if (!file) return; try { const st = lstatSync(file); if (st.isFile()) candidates.push({ id, file, mtimeMs: st.mtimeMs }) } catch {} }
+  const add = (id: string, file: string | undefined) => {
+    if (!file) return
+    try { const st = lstatSync(file); if (st.isFile()) candidates.push({ id, file, mtimeMs: st.mtimeMs }) } catch {}
+  }
   try {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       if (!e.isDirectory()) continue
@@ -498,7 +562,10 @@ function listLocalDshSessions(dshHome: string, cwd: string | undefined, limit: n
     if (!session) continue
     const parsed = parseDshTurns(session.rows)
     seen.add(c.id)
-    items.push({ id: session.id ?? c.id, cwd: session.cwd, title: parsed.title, createdAt: session.createdAt, updatedAt: Math.round(c.mtimeMs), turnCount: parsed.turns.length, source: 'dsh-local' })
+    items.push({
+      id: session.id ?? c.id, cwd: session.cwd, title: parsed.title, createdAt: session.createdAt,
+      updatedAt: Math.round(c.mtimeMs), turnCount: parsed.turns.length, source: 'dsh-local',
+    })
   }
   return items
 }
@@ -508,9 +575,16 @@ function previewLocalDshSession(dshHome: string, threadId: string, cwd: string |
   if (!session) return null
   const { title, turns, preset } = parseDshTurns(session.rows)
   const controls: Control[] | undefined = preset
-    ? [{ id: 'mode', label: '权限模式', scope: 'launch', category: 'permission', source: 'cli', sticky: true, warning: DSH_STICKY_WARNING, current: preset, actual: preset, options: [{ id: preset, label: preset, ...(isRiskyPreset(preset) ? { risky: true } : {}) }] }]
+    ? [{
+      id: 'mode', label: '权限模式', scope: 'launch', category: 'permission', source: 'cli',
+      sticky: true, warning: DSH_STICKY_WARNING, current: preset, actual: preset,
+      options: [{ id: preset, label: preset, ...(isRiskyPreset(preset) ? { risky: true } : {}) }],
+    }]
     : undefined
-  return { id: session.id ?? threadId, cwd: session.cwd ?? cwd, title, turns: turns.slice(-Math.max(1, limit)), totalTurns: turns.length, ...(controls ? { controls } : {}) }
+  return {
+    id: session.id ?? threadId, cwd: session.cwd ?? cwd, title,
+    turns: turns.slice(-Math.max(1, limit)), totalTurns: turns.length, ...(controls ? { controls } : {}),
+  }
 }
 
 export const dshAdapter: HarnessAdapter = {
@@ -570,17 +644,27 @@ export const dshAdapter: HarnessAdapter = {
     return { ...result, ...inspectDshCredentials(installed.env) }
   },
   async listThreads(installed, cwd, limit = 20): Promise<ThreadSummary[]> {
-    const resolved = dshCommand({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || homedir(), signal: AbortSignal.timeout(8000) })
+    const resolved = dshCommand({
+      command: installed.command, args: installed.args, env: installed.env, cwd: cwd || homedir(), signal: AbortSignal.timeout(8000),
+    })
     const prefix = resolved.args ?? []
-    const acpList = await listAcpSessions({ ...installed, command: resolved.command, args: resolved.args, env: resolved.env }, prefix.includes('acp') ? prefix : [...prefix, 'acp'], cwd, limit, 'dsh-acp')
+    const acpArgs = prefix.includes('acp') ? prefix : [...prefix, 'acp']
+    const acpList = await listAcpSessions(
+      { ...installed, command: resolved.command, args: resolved.args, env: resolved.env }, acpArgs, cwd, limit, 'dsh-acp',
+    )
     return acpList.length ? acpList : listLocalDshSessions(resolveDshHome(installed.env), cwd, limit)
   },
   async previewThread(installed, threadId, cwd, limit = 20): Promise<ThreadPreview | null> {
     const local = previewLocalDshSession(resolveDshHome(installed.env), threadId, cwd, limit)
     if (local) return local
-    const resolved = dshCommand({ command: installed.command, args: installed.args, env: installed.env, cwd: cwd || homedir(), signal: AbortSignal.timeout(8000) })
+    const resolved = dshCommand({
+      command: installed.command, args: installed.args, env: installed.env, cwd: cwd || homedir(), signal: AbortSignal.timeout(8000),
+    })
     const prefix = resolved.args ?? []
-    return previewAcpSession({ ...installed, command: resolved.command, args: resolved.args, env: resolved.env }, prefix.includes('acp') ? prefix : [...prefix, 'acp'], threadId, cwd, limit)
+    const acpArgs = prefix.includes('acp') ? prefix : [...prefix, 'acp']
+    return previewAcpSession(
+      { ...installed, command: resolved.command, args: resolved.args, env: resolved.env }, acpArgs, threadId, cwd, limit,
+    )
   },
   normalizeUsage: normalizeAcpUsage,
 }

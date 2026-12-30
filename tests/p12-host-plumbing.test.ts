@@ -204,6 +204,8 @@ test('P12 Updater G-07 verification, Action Cards G-01 disable/cleanup, and Hand
   assert.equal(okJob!.state, 'succeeded'); assert.equal(okJob!.afterVersion, '0.115.0')
 
   assert.equal(ACTION_CARD_KINDS.length, 17); assert.equal(Object.values(ACTION_CARD_SPECS).length, 17)
+  assert.equal(ACTION_CARD_SPECS.inbound_secret_set.page, 'webhooks')
+  assert.equal(ACTION_CARD_SPECS.inbound_key_rotate.page, 'webhooks')
   for (const kind of ['account_create_api_key', 'account_rotate_api_key'] as const) {
     const created = createActionCard(r.host.hub, { kind, reason: 'manage key', actor: 'owner', origin: 'owner' })
     assert.equal(created.kind, kind); assert.equal(created.status, 'open')

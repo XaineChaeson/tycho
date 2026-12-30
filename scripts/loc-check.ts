@@ -152,7 +152,7 @@ export function measureLoc(rootDir: string = ROOT_DIR): LocReport {
       }
 
       const ext = extname(norm).toLowerCase()
-      if (ANTI_MINIFY_EXTS.has(ext) && stats.lines > 0) {
+      if (!DATA_TABLE_WARN_ONLY.has(norm) && ANTI_MINIFY_EXTS.has(ext) && stats.lines > 0) {
         if (stats.avgBpl > LOC_GATES.antiMinifyAvgBpl || stats.linesOver160 > LOC_GATES.antiMinifyLongLineMax) {
           antiMinification.push({
             path: norm,

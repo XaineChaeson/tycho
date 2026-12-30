@@ -310,11 +310,12 @@ test('P24-4: legacy webhook modes (record/external) & external-queue are pruned;
 
   // Static contract check on WebhooksPage, WebhookEditDialog, ChannelsPage, Timeline, ChatView, and store
   const root = join(import.meta.dirname, '..')
-  const [whPage, whDialog, channelsSrc, timelineSrc, chatViewSrc, storeSrc] = await Promise.all([
+  const [whPage, whDialog, channelsSrc, timelineSrc, turnActivitySrc, chatViewSrc, storeSrc] = await Promise.all([
     readFile(join(root, 'src/web/components/settings/WebhooksPage.tsx'), 'utf8'),
     readFile(join(root, 'src/web/components/settings/WebhookEditDialog.tsx'), 'utf8'),
     readFile(join(root, 'src/web/components/settings/ChannelsPage.tsx'), 'utf8'),
     readFile(join(root, 'src/web/components/chat/Timeline.tsx'), 'utf8'),
+    readFile(join(root, 'src/web/components/chat/TurnActivity.tsx'), 'utf8'),
     readFile(join(root, 'src/web/components/chat/ChatView.tsx'), 'utf8'),
     readFile(join(root, 'src/web/lib/store.ts'), 'utf8'),
   ])
@@ -329,7 +330,7 @@ test('P24-4: legacy webhook modes (record/external) & external-queue are pruned;
   assert.match(timelineSrc, /确认重新发送/)
   assert.match(timelineSrc, /!hasItems && initialLoaded &&/)
   assert.match(timelineSrc, /useLayoutEffect\(\(\) => \{\s*setSelMenu\(null\);/)
-  assert.match(timelineSrc, /className="max-w-\[min\(460px,90vw\)\]"/)
+  assert.match(turnActivitySrc, /className="max-w-\[min\(460px,90vw\)\]"/)
   assert.match(chatViewSrc, /export function clearTopicEntriesCache\(\)/)
   assert.match(chatViewSrc, /sessionStore\.onDisconnect\(clearTopicEntriesCache\)/)
   assert.match(storeSrc, /for \(const fn of this\.disconnectListeners\) fn\(\)/)

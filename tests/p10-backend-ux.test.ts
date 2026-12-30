@@ -284,18 +284,12 @@ test('F-05: Skills sync tolerates legacy skills + pending updates, and /api/skil
   const guideV1 = src1.skills.find((s) => s.slug === 'guide')!
   selectSkills(host.store, { source: src1.id, slug: 'guide', revision: guideV1.revision, machines: ['local'] })
 
-  // Seed a legacy skill grant (non-UUID source) + advance upstream to v2 (pending update!)
+  // Seed an orphan skill grant (unknown source) + advance upstream to v2 (pending update!)
   host.store.putSkillGrant(JSON.stringify(['legacy-local', 'old-legacy']), {
     source: 'legacy-local',
     slug: 'old-legacy',
     revision: 'legacy',
     machines: ['local'],
-  })
-  host.store.putMeta('legacy-skill-registry', 'old-legacy', {
-    slug: 'old-legacy',
-    source: 'legacy-local',
-    machines: ['local'],
-    enabled: true,
   })
   const v2Doc = '---\nname: Guide\ndescription: v2\n---\nHello V2\n'
   await writeFile(join(guideDir, 'SKILL.md'), v2Doc)

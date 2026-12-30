@@ -1,12 +1,8 @@
-import { execFile } from 'node:child_process'
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { userInfo } from 'node:os'
 import { dirname } from 'node:path'
-import { promisify } from 'node:util'
 import { ensure, uid } from '../contracts/errors.ts'
+import { restrictWindowsAcl } from '../util/fs.ts'
 import { locateDriverExecutable } from './driver-updater.ts'
-
-const execFileAsync = promisify(execFile)
 
 export type DetectedDriverProfile = {
   id: string
@@ -30,26 +26,6 @@ export function detectDefaultDrivers(env: NodeJS.ProcessEnv = process.env): Dete
     }
   }
   return detected
-}
-
-async function restrictWindowsAcl(filePath: string): Promise<void> {
-  if (process.platform !== 'win32') return
-  let user: string
-  try {
-    user = userInfo().username
-  } catch {
-    return
-  }
-  if (!user) return
-  try {
-    await execFileAsync(
-      'icacls',
-      [filePath, '/inheritance:r', '/grant:r', `${user}:(R,W)`],
-      { windowsHide: true, timeout: 5_000 },
-    )
-  } catch {
-    // Best-effort hardening when icacls is unavailable.
-  }
 }
 
 export async function atomicWriteSecure(filePath: string, content: string, expected?: string): Promise<void> {

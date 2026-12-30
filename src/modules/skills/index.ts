@@ -657,9 +657,5 @@ export const route: Route = ({ method, url, body, store }) => {
       required(url.searchParams.get('skill') ?? url.searchParams.get('slug'), '技能标识'),
     )
   }
-  if (path === '/api/skills/bundle' && method === 'GET') {
-    const node = required(url.searchParams.get('node'))
-    return bundle(store, node).then((bundles) => ({ node, bundles }))
-  }
   if (path === '/api/skills/adopt' && method === 'POST') return store.write(() => adoptPendingSkill(store, body.source, body.slug))
 }

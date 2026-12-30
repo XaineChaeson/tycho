@@ -1,7 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync } from 'node:zlib'
 import { Fault, ensure, uid } from '../contracts/errors.ts'
 import type { NodeBundlePayload } from '../host/node-bundle.ts'
@@ -11,6 +10,7 @@ import {
   computePackageDepsHash,
   isAllowedRuntimePath,
 } from '../util/build-id.ts'
+import { renameWithRetry } from '../util/fs.ts'
 import { inside } from '../util/path.ts'
 import { validateLinkBaseUrl } from './link.ts'
 
@@ -83,22 +83,6 @@ async function withInstallLock<T>(appRoot: string, action: string, work: () => P
     return await work()
   } finally {
     await rm(lockPath, { force: true }).catch(() => {})
-  }
-}
-
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (let attempt = 0; attempt < 6; attempt++) {
-    try {
-      await rename(from, to)
-      return
-    } catch (err: any) {
-      const code = err?.code
-      if (attempt < 5 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
-        await delay(50 * (attempt + 1))
-        continue
-      }
-      throw err
-    }
   }
 }
 

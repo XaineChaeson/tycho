@@ -8,7 +8,7 @@ import type { Machine } from '../../../contracts/api.ts'
 import { api } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { useStateSnapshot } from '../../lib/store.ts'
-import { Callout, SimpleTable, useConfirm } from '../settings/shared.tsx'
+import { Callout, useConfirm } from '../settings/shared.tsx'
 import {
   Button, Collapsible, EmptyState, ErrorState, FilterBar, KpiStrip,
   Lozenge, PageHeader, SegmentedControl, SkeletonCard, StatusDot, cn, toast,
@@ -17,9 +17,9 @@ import { SkillDetailView, type SkillDetailTab } from './SkillDetailView.tsx'
 import { DriftActionBar, QuickEnablePopover, SkillFleetMatrix } from './SkillFleetMatrix.tsx'
 import { SkillSourcesSheet } from './SkillSourcesSheet.tsx'
 import {
-  ICO, SPIN_CLS, buildCatalog, buildLegacySkills, computeFleetDrift, fmtText,
+  ICO, SPIN_CLS, buildCatalog, computeFleetDrift, fmtText,
   formatBytes, getSkillDriftSummary,
-  type CatalogEntry, type LegacySkill, type MachineDrift, type Registry, type Source,
+  type CatalogEntry, type MachineDrift, type Registry, type Source,
 } from './skills-types.ts'
 
 type WorkspaceView = 'enabled' | 'matrix' | 'marketplace'
@@ -33,10 +33,10 @@ const SRC_PILL_CLS =
   'inline-flex items-center gap-1 rounded-lozenge border border-border-subtle bg-subtle px-1.5 py-0.5 text-content-secondary'
 
 function EnabledSkillsPanel({
-  entries, legacy, nodes, nodeById, driftMap, sourceCount, totalCatalog,
+  entries, nodes, nodeById, driftMap, sourceCount, totalCatalog,
   search, onSearchChange, filter, onFilterChange, onOpenSkill, onGoMarket,
 }: {
-  entries: ReadonlyArray<CatalogEntry>; legacy: ReadonlyArray<LegacySkill>; nodes: ReadonlyArray<Machine>
+  entries: ReadonlyArray<CatalogEntry>; nodes: ReadonlyArray<Machine>
   nodeById: Map<string, Machine>; driftMap: Map<string, MachineDrift>; sourceCount: number; totalCatalog: number
   search: string; onSearchChange: (next: string) => void; filter: EnabledFilter; onFilterChange: (next: EnabledFilter) => void
   onOpenSkill: (entry: CatalogEntry, tab: SkillDetailTab) => void; onGoMarket: () => void
@@ -130,34 +130,6 @@ function EnabledSkillsPanel({
             )
           })}
         </div>
-      )}
-      {legacy.length > 0 && (
-        <Collapsible
-          defaultOpen={entries.length === 0} variant="card" title={tr('已迁移的本地技能')}
-          description={tr('来自旧版迁移的本地或非 Git 技能授权记录。')}
-          badge={<Lozenge tone="neutral" className="tabular">{tr('{0} 项', legacy.length)}</Lozenge>}
-        >
-          <SimpleTable
-            flush label={tr('已迁移的本地技能')}
-            headers={[{ label: tr('技能') }, { label: tr('状态') }, { label: tr('来源') }, { label: tr('授权机器') }]}
-            rows={legacy.map((it) => ({
-              key: `${it.source}:${it.slug}`,
-              cells: [
-                <span className="font-medium text-content">{it.slug}</span>,
-                <Lozenge tone={it.quarantined ? 'warning' : it.enabled === false ? 'neutral' : 'success'}>
-                  {it.quarantined ? tr('已隔离') : it.enabled === false ? tr('已停用') : tr('已启用')}
-                </Lozenge>,
-                <span className="text-content-secondary">{[it.source, it.loading].filter(Boolean).join(' · ') || '—'}</span>,
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {it.machines.length === 0 ? <span className="text-content-secondary">{tr('未授权机器')}</span> : it.machines.map((id) => {
-                    const node = nodeById.get(id)
-                    return <StatusDot key={id} tone={node?.online ? 'online' : 'offline'} label={node?.name || id} />
-                  })}
-                </div>,
-              ],
-            }))}
-          />
-        </Collapsible>
       )}
     </div>
   )
@@ -292,7 +264,6 @@ export function SkillsWorkspace({ embedded = false }: { embedded?: boolean }) {
   const refresh = () => qc.invalidateQueries({ queryKey: ['skills'] })
   const nodeById = useMemo(() => new Map(state.nodes.map((n) => [n.id, n])), [state.nodes])
   const catalog = useMemo(() => buildCatalog(q.data, state.nodes), [q.data, state.nodes])
-  const legacy = useMemo(() => buildLegacySkills(q.data), [q.data])
   const driftMap = useMemo(() => computeFleetDrift(q.data, state.nodes), [q.data, state.nodes])
   const driftedMachines = useMemo(() => [...driftMap.values()].filter((d) => d.hasDrift), [driftMap])
   const unfetchedSources = useMemo(() => sources.filter((src) => src.skills.some((sk) => sk.files === 0 && sk.bytes === 0)), [sources])
@@ -435,7 +406,7 @@ export function SkillsWorkspace({ embedded = false }: { embedded?: boolean }) {
           )}
           {q.isLoading ? <SkeletonCard rows={4} /> : q.error ? (
             <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />
-          ) : !sources.length && !legacy.length ? (
+          ) : !sources.length ? (
             <EmptyState
               icon={<Sparkles className="h-5 w-5" aria-hidden="true" />} title={tr('还没有登记个人技能源。')}
               description={trLabel(
@@ -484,7 +455,7 @@ export function SkillsWorkspace({ embedded = false }: { embedded?: boolean }) {
               />
               {view === 'enabled' && (
                 <EnabledSkillsPanel
-                  entries={enabledEntries} legacy={legacy} nodes={state.nodes} nodeById={nodeById} driftMap={driftMap}
+                  entries={enabledEntries} nodes={state.nodes} nodeById={nodeById} driftMap={driftMap}
                   sourceCount={sources.length} totalCatalog={catalog.length}
                   search={enabledSearch} onSearchChange={setEnabledSearch} filter={enabledFilter} onFilterChange={setEnabledFilter}
                   onOpenSkill={openSkill} onGoMarket={() => setView('marketplace')}

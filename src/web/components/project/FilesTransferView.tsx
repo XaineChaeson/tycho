@@ -3,7 +3,7 @@ import {
   ArrowLeft, ArrowRight, BookmarkCheck, BookText, CornerLeftUp, Download,
   FileText, Folder, FolderGit2, GitBranch, Plus, RefreshCw, SearchCheck, Trash2, Upload,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FileRef, Project, Topic } from '../../../contracts/api.ts'
 import { fileUrl } from '../../content.ts'
 import { api } from '../../lib/api.ts'
@@ -17,7 +17,7 @@ import {
   Button, Checkbox, Collapsible, Dialog, ErrorState, FolderPickerField, IdChip, LoadingState,
   Lozenge, PageHeader, Select, SettingsGroup, cn, toast,
 } from '../ui/index.ts'
-import { CODE_BLOCK_CLS, Callout, INPUT_CLS, SimpleTable, bytes, useConfirm } from '../settings/shared.tsx'
+import { CODE_BLOCK_CLS, Callout, Field, INPUT_CLS, SimpleTable, bytes, useConfirm } from '../settings/shared.tsx'
 
 type Asset = FileRef & { size: number }
 type RemoteDirReply = { node: string; path: string; parent?: string; entries: RemoteDirEntry[]; truncated?: boolean }
@@ -34,15 +34,6 @@ type TransferRec = {
 type TransferDialog =
   | { kind: 'tx'; topic: Topic; id: string; manifest: Manifest; useCheckpoint?: boolean; node: string; cwd: string; driver: string }
   | { kind: 'hb'; topic: Topic; rec?: TransferRec; extras: string[]; inPlace: boolean; targetFolder: string; staging: string; driver: string; switchTopic: boolean }
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-caption font-medium text-content-secondary">{label}</span>
-      {children}
-    </div>
-  )
-}
 
 export function FilesTransferView({
   project,
@@ -64,12 +55,20 @@ export function FilesTransferView({
   const [uploadStatus, setUploadStatus] = useState('')
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null)
   const [topicId, setTopicId] = useState(topics[0]?.id ?? '')
-  useEffect(() => { if (!topics.some((t) => t.id === topicId)) setTopicId(topics[0]?.id ?? '') }, [project.id, topics.length])
+  const topicIdsKey = topics.map((t) => t.id).join('\0')
+  useEffect(() => {
+    if (!topics.some((t) => t.id === topicId)) setTopicId(topics[0]?.id ?? '')
+  }, [project.id, topicIdsKey, topicId])
 
   const [act, setAct] = useState<ActivityReply | null>(null)
   const [actLoad, setActLoad] = useState(false)
   const [actErr, setActErr] = useState<string | null>(null)
   const [extras, setExtras] = useState<string[]>([])
+  useEffect(() => {
+    setAct(null)
+    setActErr(null)
+    setExtras([])
+  }, [project.id, topicId])
   const [gitBusy, setGitBusy] = useState(false)
   const [dlg, setDlg] = useState<TransferDialog | null>(null)
   const [busy, setBusy] = useState(false)

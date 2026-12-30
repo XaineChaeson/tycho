@@ -171,7 +171,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
   const openHome = () => guardUnsaved(() => { setEditTarget(null); setMode('home'); setPickerOpen(false) })
   const openGraph = (focusPath?: string) => guardUnsaved(() => {
     setEditTarget(null)
-    setGraphFocus(focusPath ? { path: focusPath, scope: 'local' } : { scope: 'global' })
+    setGraphFocus({ path: focusPath, scope: 'global' })
     setMode('graph')
     setPickerOpen(false)
   })
@@ -449,7 +449,7 @@ export function WikiWorkspace({ project, compact, defaultManageOpen, initialVaul
 
                 <main className="min-w-0">
                   {mode === 'graph' ? (
-                    <div className="rounded-card border border-border bg-card p-4 sm:p-5">
+                    <div className="overflow-hidden rounded-card border border-border bg-ground">
                       <Suspense fallback={<LoadingState />}>
                         <WikiGraph
                           pages={pages}

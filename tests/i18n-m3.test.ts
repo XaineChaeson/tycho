@@ -188,7 +188,7 @@ test(
     await wait('Recent chats')
     await assertNoChinese('Overview')
 
-    await click('Inbox')
+    await p.locator('#sidebar').getByRole('button', { name: /^Inbox\b/ }).click()
     await wait('Security action cards')
     await wait('Config proposals')
     await wait('Applied proposals')
@@ -219,6 +219,14 @@ test(
     await wait('Run history')
     await assertNoChinese('Schedules')
 
+    await click('Wiki')
+    await wait('Connect a Git repository to organize project knowledge')
+    await assertNoChinese('Global:Wiki')
+
+    await click('Skill')
+    await wait('No personal skill sources registered yet.')
+    await assertNoChinese('Global:Skills')
+
     // Verify all global Settings Shell destinations in English
     await p.locator('#sidebar').getByRole('button', { name: /^Settings/ }).click()
     for (const [nav, marker] of [
@@ -228,8 +236,6 @@ test(
       ['Nodes & harnesses', 'Nodes'],
       ['Channels', 'WeCom bot settings'],
       ['Webhooks', 'Event sources'],
-      ['Personal skills', 'No personal skill sources registered yet.'],
-      ['Wiki administration', 'Connect a Git repository to organize project knowledge'],
       ['Security', 'Device Admissions (6-Digit)'],
       ['Maintenance', 'Operations & maintenance'],
     ] as const) {

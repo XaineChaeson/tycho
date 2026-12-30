@@ -302,20 +302,6 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
       const name = required(body.name, '目录名称', 180)
       return hub.query(node, 'browse_mkdir', JSON.stringify({ parent, name }))
     }
-    if (pathname === '/api/machines/dir/create') {
-      const node = required(body.node, '机器')
-      store.needMachine(node)
-      return hub.query(node, 'create_dir', JSON.stringify({ parent: body.parent, name: required(body.name, '目录名称') }))
-    }
-    if (pathname === '/api/machines/dir/rename') {
-      const node = required(body.node, '机器')
-      store.needMachine(node)
-      return hub.query(
-        node,
-        'rename_dir',
-        JSON.stringify({ path: required(body.path, '目标目录'), newName: required(body.newName ?? body.name, '新目录名称') }),
-      )
-    }
     if (pathname === '/api/skills/sync') {
       const node = required(body.node, '机器')
       store.needMachine(node)
@@ -391,10 +377,6 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
     )
   }
 
-  if (pathname === '/api/directories') {
-    return hub.query(searchParams.get('node') ?? '', 'directories', searchParams.get('path') ?? '')
-  }
-
   if (pathname === '/api/files') {
     const project = searchParams.get('project')?.trim() || undefined
     if (project) store.needProject(project)
@@ -404,7 +386,10 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
   if (pathname === '/api/search') {
     const term = searchParams.get('q')?.trim()
     if (!term) return []
-    return store.searchEvents(term, 100)
+    const rawLimit = searchParams.get('limit')
+    const parsed = rawLimit !== null && rawLimit.trim() !== '' ? Number(rawLimit) : NaN
+    const limit = Number.isFinite(parsed) ? Math.max(1, Math.min(100, Math.floor(parsed))) : 100
+    return store.searchEvents(term, limit)
   }
 
   if (pathname === '/api/inbox') {

@@ -15,7 +15,7 @@ import { AgentNode } from '../src/node/node.ts'
 import { parseMermaidFlowchart } from '../src/web/content.ts'
 import { trLabel } from '../src/web/i18n.ts'
 import { formatQuotaDetails } from '../src/web/lib/quota.ts'
-import { candidateAssets } from './rig.ts'
+import { candidateAssets, pickSelect } from './rig.ts'
 
 const executablePath = process.env.TYCHO_BROWSER
 
@@ -157,13 +157,7 @@ test(
       nodeId: betaId, user: 'stale-other-user', platform: 'darwin v1.0', accessMode: 'default_paired', verifiedAt: Date.now() - 60_000,
     })
 
-    // Seed D-08 legacy-local skill + migrated 0-file Git skill source
-    host.store.putSkillGrant(JSON.stringify(['legacy-local', 'health-assistant']), {
-      source: 'legacy-local', slug: 'health-assistant', revision: 'legacy', machines: [alphaId],
-    })
-    host.store.putMeta('legacy-skill-registry', 'health-assistant', {
-      slug: 'health-assistant', source: 'legacy-local', enabled: true, quarantined: false, loading: 'on_demand',
-    }, 'legacy-local')
+    // Seed D-08 migrated 0-file Git skill source
     host.store.putSkillSource({
       id: randomUUID(), name: 'MigratedGit', remote: 'https://example.com/skills.git', branch: 'main', subpath: '',
       commit: 'abc123456789', updated: Date.now(), skills: [{ slug: 'unfetched-skill', name: 'unfetched-skill', description: '', bytes: 0, files: 0, revision: 'abc123456789' }],
@@ -332,7 +326,7 @@ test(
     await page.getByRole('switch', { name: '启用免打扰时段' }).click()
     await page.getByLabel('开始时间').fill('23:00')
     await page.getByLabel('结束时间').fill('07:00')
-    await page.getByLabel('时区或 UTC 偏移').fill('Asia/Shanghai')
+    await pickSelect(page, '时区', /Asia\/Shanghai/)
     await page.getByLabel('摘要聚合窗口（分钟）').fill('15')
     await click('保存免打扰设置')
     await wait('已保存免打扰设置')
@@ -342,14 +336,12 @@ test(
     assert.equal(savedDnd?.tz, 'Asia/Shanghai')
     assert.equal(savedDnd?.digestWindowMs, 900000)
 
-    // === D-08 Migrated legacy-local skill + 0-file hint (#settings/skills) ===
-    await click('个人技能')
-    await wait('已迁移的本地技能')
-    await wait('health-assistant')
+    // === D-08 Unfetched 0-file Git skill source hint (global #skills) ===
+    await click('返回工作区')
+    await click('技能')
     await wait('尚未拉取远端，点击刷新同步')
 
     // === D-09 Schedule Timeline + Next-3-Runs Preview + inline modal alert + D-16 localized delivered ===
-    await click('返回工作区')
     await click('定时')
     await wait('已投递')
     const tlChart = page.getByTestId('schedule-timeline-chart')
@@ -416,20 +408,24 @@ test(
     await page.locator('#sidebar').getByRole('button', { name: 'P7只读知识', exact: true }).click()
     await click('项目知识')
     await wait('只读权限')
-    await page.locator('article').getByRole('heading', { name: 'Doc', exact: true }).waitFor()
+    await page.getByRole('button', { name: /Doc/ }).first().click()
+    await page.getByRole('heading', { name: 'Doc', exact: true }).first().waitFor()
+    await wait('Read-only body')
     assert.equal(await page.getByRole('button', { name: '新建页面', exact: true }).count(), 0)
     assert.equal(await page.getByRole('button', { name: '编辑', exact: true }).count(), 0)
 
     await page.locator('#sidebar').getByRole('button', { name: 'P7验证', exact: true }).click()
     await click('项目知识')
-    await page.locator('article').getByRole('heading', { name: 'Doc', exact: true }).waitFor()
-    await click('提交历史')
-    const histDialog = page.getByRole('dialog', { name: '提交历史' })
+    await page.getByRole('button', { name: /Doc/ }).first().click()
+    await page.getByRole('heading', { name: 'Doc', exact: true }).first().waitFor()
+    await page.getByRole('button', { name: '页面更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '版本历史与回退', exact: true }).click()
+    const histDialog = page.getByRole('dialog', { name: '版本历史与回退' })
     const titleBox = histDialog.getByText(/very-long-unspaced-commit-subject/).first()
-    const revertBtn = histDialog.getByRole('button', { name: '回退此提交', exact: true }).first()
+    const viewBtn = histDialog.getByRole('button', { name: '查看', exact: true }).first()
     await titleBox.waitFor()
-    const [infoRect, btnRect] = await Promise.all([titleBox.boundingBox(), revertBtn.boundingBox()])
-    assert.ok(infoRect && btnRect && (infoRect.x + infoRect.width <= btnRect.x + 2 || infoRect.y + infoRect.height <= btnRect.y + 2), `Wiki history title overlapped revert button: ${JSON.stringify({ infoRect, btnRect })}`)
+    const [infoRect, btnRect] = await Promise.all([titleBox.boundingBox(), viewBtn.boundingBox()])
+    assert.ok(infoRect && btnRect && (infoRect.x + infoRect.width <= btnRect.x + 2 || infoRect.y + infoRect.height <= btnRect.y + 2), `Wiki history title overlapped action button: ${JSON.stringify({ infoRect, btnRect })}`)
     await histDialog.getByRole('button', { name: '关闭', exact: true }).first().click()
 
     // === SSOT Turbo stays active when node goes offline (no hidden auto-disarm!) ===

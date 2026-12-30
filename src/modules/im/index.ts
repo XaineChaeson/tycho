@@ -405,7 +405,7 @@ export const route: Route = (req) => {
   if (action === 'source/test') {
     return testSource(req, body)
   }
-  if (action === 'rotate-source' || action === 'source/rotate') {
+  if (action === 'rotate-source') {
     const source = store.needImSource<Source>(required(body.id, '来源编号'))
     const graceMs = body.graceMs === undefined ? DEFAULT_GRACE_MS : Number(body.graceMs)
     ensure(Number.isFinite(graceMs) && graceMs >= 0 && graceMs <= MAX_GRACE_MS, '轮换宽限期无效')

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readdir, realpath, rename, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { BrowseDirAnchor, BrowseDirEntry, BrowseDirsResult } from '../contracts/api.ts'
@@ -246,42 +246,6 @@ export async function browseMkdir(arg: string): Promise<{ path: string; name: st
     throw err
   }
   return { path: await realpath(target), name }
-}
-
-export async function createDir(folders: string[], arg: string): Promise<{ path: string; name: string }> {
-  const payload = JSON.parse(arg) as { parent?: string; name?: string }
-  const roots = await resolveRegisteredRoots(folders)
-  ensure(roots.length > 0, '没有可用的已登记工作目录', 404)
-  const parentRaw = payload.parent || roots[0]
-  const parentReal = await realpath(required(parentRaw, '父目录'))
-  ensure(roots.some((root) => inside(root, parentReal)), '只能在已登记目录内创建子目录', 403)
-  const name = assertSafeDirName(payload.name ?? '')
-  const target = join(parentReal, name)
-  ensure(inside(parentReal, target), '目录路径越界', 403)
-  const exists = await lstat(target).then(() => true, () => false)
-  ensure(!exists, '同名目录或文件已存在', 409)
-  await mkdir(target)
-  return { path: await realpath(target), name }
-}
-
-export async function renameDir(
-  folders: string[],
-  arg: string,
-): Promise<{ oldPath: string; path: string; name: string }> {
-  const payload = JSON.parse(arg) as { path?: string; newName?: string }
-  const sourceReal = await realpath(required(payload.path, '目标目录'))
-  const roots = await resolveRegisteredRoots(folders)
-  const root = roots.find((candidate) => inside(candidate, sourceReal))
-  ensure(root, '只能操作已登记目录内的子目录', 403)
-  ensure(!roots.includes(sourceReal), '禁止重命名已登记根目录', 403)
-  ensure((await lstat(sourceReal)).isDirectory(), '仅支持重命名目录', 400)
-  const newName = assertSafeDirName(payload.newName ?? '')
-  const target = join(dirname(sourceReal), newName)
-  ensure(inside(root, target), '目标路径越界', 403)
-  const exists = await lstat(target).then(() => true, () => false)
-  ensure(!exists, '目标名称已存在', 409)
-  await rename(sourceReal, target)
-  return { oldPath: sourceReal, path: await realpath(target), name: newName }
 }
 
 export async function listDirectories(

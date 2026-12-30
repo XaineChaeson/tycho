@@ -21,8 +21,8 @@ import { codex, codexAdapter } from '../src/drivers/codex.ts'
 import { buildDshManagedEnv, buildDshManagedPatch, headless } from '../src/drivers/dsh-headless.ts'
 import { dsh, dshAdapter } from '../src/drivers/dsh.ts'
 import { scrubSecrets } from '../src/drivers/stdio.ts'
+import { createHost } from '../src/cli/main.ts'
 import { Hub } from '../src/host/hub.ts'
-import { Host } from '../src/host/server.ts'
 import { signOutArgs } from '../src/modules/identity/discover.ts'
 import {
   deleteManagedAccountRefs,
@@ -110,7 +110,7 @@ test('AES-256-GCM at-rest secret encryption, tamper detection & legacy plaintext
   mkdirSync(bootAccountsDir, { recursive: true })
   const bootLegacyFile = join(bootAccountsDir, 'acct_legacy_boot1')
   writeFileSync(bootLegacyFile, 'sk-boot-legacy-plaintext-987654\n', 'utf8')
-  const bootHost = new Host({ data: bootDir, secret: 'host-boot-secret-123456', nodes: {} })
+  const bootHost = createHost({ data: bootDir, secret: 'host-boot-secret-123456', nodes: {} })
   t.after(async () => {
     await bootHost.close().catch(() => {})
     cleanDir(bootDir)

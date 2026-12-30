@@ -4,7 +4,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type {
   Control, Entry, FileRef, NativeCommand, Project, SideQuestionQuote, Topic,
 } from '../../../contracts/api.ts'
-import { MAX_UPLOAD } from '../../../contracts/protocol.ts'
 import { api, isImeEvent, randomId, type ApiError } from '../../lib/api.ts'
 import {
   applyModelChange, describeThreeWayState, eligibleMachines, foldLiveControls,
@@ -15,11 +14,12 @@ import { useLocale } from '../../lib/i18n-react.ts'
 import { navigateProject, navigateSettings } from '../../lib/router.ts'
 import { sessionStore, useSession } from '../../lib/store.ts'
 import { Button, Lozenge, toast } from '../ui/index.ts'
+import { ChatDragOverlay, resolveChatImageUrl, type ChatFileRef } from './ChatAttachments.tsx'
 import {
   buildPassthroughMeta, filterNativeCommands, findCommandTrigger,
   skillKey, textContainsToken, type AttachedSkill,
 } from './CommandPopover.tsx'
-import { ComposerDock } from './ComposerDock.tsx'
+import { ComposerDock, useChatUploadState } from './ComposerDock.tsx'
 import { LocationSheet, type LocationDraft, type PriorHint } from './LocationSheet.tsx'
 import { ModelEffortPopover } from './ModelEffortPopover.tsx'
 import { PermissionPopover } from './PermissionPopover.tsx'
@@ -28,7 +28,7 @@ import { Timeline } from './Timeline.tsx'
 import { parseFileHref, type RemoteFileTarget } from './remote-file-helpers.ts'
 import { extractContextUsage, pathBasename } from './timeline-model.ts'
 
-type StoredDraft = { text: string; files: FileRef[]; clientCreateId?: string }
+type StoredDraft = { text: string; files: ChatFileRef[]; clientCreateId?: string }
 type EntriesEnvelope = { entries: Entry[]; hasMore?: boolean; oldestSeq?: number | null }
 type CachedTopicEntries = { entries: Entry[]; hasMore: boolean; oldestSeq: number | null }
 
@@ -56,10 +56,6 @@ function writeTopicCache(topicId: string, snap: CachedTopicEntries): void {
     if (oldest === undefined) break
     topicEntriesCache.delete(oldest)
   }
-}
-const MIME_EXT: Record<string, string> = {
-  'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
-  'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json',
 }
 
 function parseEntriesResponse(
@@ -96,15 +92,13 @@ function cloneSettings(settings?: Record<string, string>): Record<string, string
 export { foldLiveControls, mergeLiveControls } from '../../lib/capabilities.ts'
 
 export function ChatView({ project, topic, onOpenFile }: { project: Project; topic?: Topic; onOpenFile?: (target: RemoteFileTarget) => void }) {
-  const { tr } = useLocale()
+  const { tr, trLabel } = useLocale()
   const { state, streamOnline } = useSession()
   const qc = useQueryClient()
   const listboxId = useId()
   const draftKey = `tycho.draft.${project.id}.${topic?.id || 'new'}`
 
   const [text, setText] = useState(() => readDraft(draftKey).text)
-  const [files, setFiles] = useState<FileRef[]>(() => readDraft(draftKey).files)
-  const [uploading, setUploading] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
@@ -177,6 +171,13 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
   const parentProject = useMemo(() => state.projects.find((p) => p.id === project.parent), [state.projects, project.parent])
   const isArchived = Boolean(topic?.archived || project.archived || parentProject?.archived)
   const chatDisabled = project.chat === false || parentProject?.chat === false || Boolean(env.node && !eligible.some((n) => n.id === env.node!.id))
+  const uploads = useChatUploadState({ projectId: project.id, initialFiles: () => readDraft(draftKey).files, sending, isArchived })
+  const { files, pendingUploads, previewUrls, uploadBatch, removeFile, clearSentFiles, resetForDraft } = uploads
+  const uploading = pendingUploads.length
+  const chatImageResolver = useMemo(
+    () => (env.node?.id ? (rawSrc: string) => resolveChatImageUrl(rawSrc, { nodeId: env.node!.id, cwd: env.cwd }) : undefined),
+    [env.node?.id, env.cwd],
+  )
 
   const cmdQueryKey = useMemo(
     () => ['driver-commands', env.node?.id ?? '', env.driver?.id ?? '', env.cwd ?? ''] as const,
@@ -234,7 +235,7 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
     historyGenRef.current += 1
     loadingEarlierRef.current = false
     setLoadedTopicId(topic?.id)
-    setText(d.text); setFiles(d.files); createIdRef.current = d.clientCreateId || randomId(); createdRef.current = undefined
+    setText(d.text); resetForDraft(d.files); createIdRef.current = d.clientCreateId || randomId(); createdRef.current = undefined
     setEntries(cachedEntries); setHasMore(cached?.hasMore ?? false); setLoadingEarlier(false); setLoadEarlierError(null)
     setPrependToken(0); setInitialLoaded(!topic || Boolean(cached))
     const initControls = cachedEntries.length ? (foldLiveControls(cachedEntries, []) ?? []) : []
@@ -480,21 +481,13 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
     } finally { mutatingRef.current = false; setSavingSettings(false) }
   }, [topic?.id])
 
-  const uploadBatch = async (incoming: File[]) => {
-    if (sending || isArchived || !incoming.length) return
-    if (incoming.length + uploading + files.length > 12) { toast(tr('最多添加 12 个附件')); return }
-    const limitMb = Math.round(MAX_UPLOAD / (1024 * 1024)), accepted: File[] = []
-    for (const raw of incoming) {
-      if (raw.size > MAX_UPLOAD) { toast(tr('文件过大，单文件上限 {0} MB', limitMb)); continue }
-      accepted.push(raw.name?.trim() ? raw : new File([raw], `paste-${Date.now()}${MIME_EXT[raw.type.toLowerCase()] || '.bin'}`, { type: raw.type || 'application/octet-stream' }))
-    }
-    if (!accepted.length) return
-    setUploading((u) => u + accepted.length)
-    for (const file of accepted) {
-      try { const f = await api<FileRef>(`/api/upload?${new URLSearchParams({ project: project.id, name: file.name })}`, file); setFiles((p) => [...p, f]) }
-      catch (err) { toast(err as Error) } finally { setUploading((u) => Math.max(0, u - 1)) }
-    }
-  }
+  useEffect(() => {
+    if (!dragging) return
+    const reset = () => setDragging(false)
+    window.addEventListener('dragend', reset)
+    window.addEventListener('blur', reset)
+    return () => { window.removeEventListener('dragend', reset); window.removeEventListener('blur', reset) }
+  }, [dragging])
 
   const activeTrigger = useMemo(
     () => (sending || isArchived ? null : findCommandTrigger(text, cursor, commands)),
@@ -584,7 +577,7 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
         topic: target.id, id: randomId(), revision: target.revision ?? ackRevRef.current,
         text: finalText, files, settings: topicSettings, ...passthrough,
       })
-      setText(''); setFiles([]); setQuote(null); setAttachedSkills([]); setSelectedCommand(null)
+      setText(''); clearSentFiles(); setQuote(null); setAttachedSkills([]); setSelectedCommand(null)
       setDismissedTrigger(null); setCursor(0); createIdRef.current = randomId(); createdRef.current = undefined
       sessionStorage.removeItem(draftKey)
       if (!topic) { await sessionStore.refresh(); navigateProject(project.id, target.id, 'chat') }
@@ -691,6 +684,7 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
           onInsertTrigger={!isArchived ? insertComposerTrigger : undefined}
           onOpenSideQuestion={!isArchived ? sideQ.toggle : undefined}
           onOpenFile={onOpenFile ? handleOpenPath : undefined}
+          resolveImageUrl={chatImageResolver}
           onRetryFailed={!isArchived && liveTopic ? (entry) => void retryFailedMessage(entry) : undefined}
         />
 
@@ -704,8 +698,9 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
 
       {!isArchived && (
         <ComposerDock
-          project={project} text={text} files={files} uploading={uploading} dragging={dragging}
-          sending={sending} savingSettings={savingSettings} stopping={stopping} busyTurn={busyTurn}
+          project={project} text={text} files={files} pendingUploads={pendingUploads} previewUrls={previewUrls}
+          uploading={uploading} dragging={dragging} sending={sending} savingSettings={savingSettings}
+          stopping={stopping} busyTurn={busyTurn} modalOpen={locModal.open}
           conflictMsg={conflictMsg} quote={quote} attachedSkills={attachedSkills}
           nodeName={env.node?.name} cwd={env.cwd} driverLabel={env.driver?.label}
           contextUsage={contextUsage} sideQuestionOpen={sideQ.open}
@@ -715,13 +710,14 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
           refreshingCmds={refreshingCmds} bannerSlot={bannerSlot}
           onTextChange={handleTextChange} onCursorChange={setCursor}
           onUploadFiles={(incoming) => void uploadBatch(incoming)}
-          onRemoveFile={(idx) => setFiles((p) => p.filter((_, i) => i !== idx))}
+          onRemoveFile={removeFile}
           onRemoveSkill={removeAttachedSkill} onClearQuote={() => setQuote(null)}
           onOpenLocation={() => setLocModal({ open: true })} onToggleSideQuestion={sideQ.toggle}
-          onStopTurn={async () => {
-            if (!topic || stopping) return
+          onStopTurn={async (source) => {
+            if (!liveTopic || stopping) return
             setStopping(true)
-            try { await api('/api/cancel', { topic: topic.id }) } catch (e) { toast(e as Error) } finally { setStopping(false) }
+            if (source === 'escape') toast(trLabel('Stopping current turn…', '正在停止当前回合…'))
+            try { await api('/api/cancel', { topic: liveTopic.id }) } catch (e) { toast(e as Error) } finally { setStopping(false) }
           }}
           onSend={() => void sendMessage()} onCmdActiveIdxChange={setCmdActiveIdx}
           onSelectCommand={applyCommandSelection} onDismissCommands={() => setDismissedTrigger(triggerSignature)}
@@ -756,6 +752,8 @@ export function ChatView({ project, topic, onOpenFile }: { project: Project; top
           }
         />
       )}
+
+      {dragging && !isArchived && <ChatDragOverlay />}
 
       <LocationSheet
         open={locModal.open} onOpenChange={(o) => setLocModal((p) => ({ ...p, open: o }))}

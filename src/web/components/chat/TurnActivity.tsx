@@ -1,18 +1,19 @@
 import { Collapsible as BaseCollapsible } from '@base-ui/react'
 import {
-  AlertCircle, Bot, Check, ChevronRight, Copy, Eye, FilePenLine, FileText,
+  AlertCircle, AlertTriangle, Ban, Bot, Check, ChevronRight, Copy, Eye, FilePenLine, FilePlus2, FileText,
   ListChecks, Loader2, Minimize2, Search, ShieldCheck, Sparkles, Terminal, Wrench,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocale } from '../../lib/i18n-react.ts'
 import { copyText } from '../../lib/ui-helpers.ts'
-import { Lozenge, cn } from '../ui/primitives.tsx'
-import { parseFileHref } from './remote-file-helpers.ts'
+import { Lozenge, Tooltip, cn } from '../ui/primitives.tsx'
+import { parseFileHref, type TurnFileRef } from './remote-file-helpers.ts'
 import {
   formatElapsed,
   type NormalizedStep,
   type StepKind,
   type TrFn,
+  type TurnCallout,
   type TurnItem,
 } from './timeline-model.ts'
 
@@ -80,10 +81,10 @@ function liveActionText(steps: NormalizedStep[], fallback: string, tr: TrFn): st
   return tgt ? `${last.verb} · ${tgt}` : fallback
 }
 
-function completedSummaryText(turn: TurnItem, tr: TrFn): string {
-  const thinkCount = turn.steps.filter((s) => s.kind === 'think').length
-  const toolCount = turn.steps.length - thinkCount
-  const dur = turn.durationMs != null && turn.durationMs > 0 ? formatElapsed(turn.durationMs) : ''
+function completedSummaryText(steps: NormalizedStep[], turn: TurnItem, withDuration: boolean, tr: TrFn): string {
+  const thinkCount = steps.filter((s) => s.kind === 'think').length
+  const toolCount = steps.length - thinkCount
+  const dur = withDuration && turn.durationMs != null && turn.durationMs > 0 ? formatElapsed(turn.durationMs) : ''
   if (toolCount === 0 && thinkCount > 0) {
     return dur ? tr('已思考 · 用时 {0}', dur) : tr('已思考')
   }
@@ -334,13 +335,81 @@ function ActivityStepRow({ step, onOpenFile }: { step: NormalizedStep; onOpenFil
 
 const RECENT_STEPS_WINDOW = 25
 
-export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?: (href: string) => void }) {
+export function CalloutBanner({ callout, interrupted, timelineKey, className }: {
+  callout: TurnCallout; interrupted?: boolean; timelineKey?: string; className?: string
+}) {
+  const isDanger = callout.tone === 'danger'
+  const Icon = isDanger ? AlertCircle : interrupted ? Ban : AlertTriangle
+  return (
+    <div role={isDanger ? 'alert' : 'status'} data-timeline-key={timelineKey} className={cn(
+      'flex items-start gap-2 rounded-card border px-3 py-2 text-caption',
+      isDanger ? 'border-status-danger-stroke bg-status-danger-bg/80 text-status-danger-fg'
+        : 'border-status-warning-stroke bg-status-warning-bg/70 text-status-warning-fg',
+      className,
+    )}>
+      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <span className="font-medium">{callout.title}</span>
+        {callout.detail && callout.detail !== callout.title && <span className="ml-1.5 opacity-90">{callout.detail}</span>}
+      </div>
+    </div>
+  )
+}
+
+export function TurnFilesStrip({ files, onOpenFile }: { files: TurnFileRef[]; onOpenFile: (href: string) => void }) {
+  const { tr, trLabel } = useLocale()
+  return (
+    <div role="group" aria-label={trLabel('Files in this turn', '本回合关联文件')} className="flex flex-wrap items-center gap-1.5 pt-1">
+      {files.map((file) => {
+        const FileIcon = file.action === 'created' ? FilePlus2 : file.action === 'modified' ? FilePenLine : FileText
+        const lineBadge = !file.lineStart ? null : file.lineEnd && file.lineEnd !== file.lineStart ? `:L${file.lineStart}-L${file.lineEnd}` : `:L${file.lineStart}`
+        const href = !file.lineStart ? file.path : file.lineEnd && file.lineEnd !== file.lineStart ? `${file.path}#L${file.lineStart}-L${file.lineEnd}` : `${file.path}#L${file.lineStart}`
+        const actionBadge = file.action === 'created' ? tr('新建') : file.action === 'modified' ? tr('修改') : null
+        return (
+          <Tooltip
+            key={`${file.path}:${file.lineStart ?? ''}`}
+            className="max-w-[min(460px,90vw)]"
+            content={<span translate="no" className="block break-all font-code text-caption">{file.path}{lineBadge ?? ''}</span>}
+          >
+            <button
+              type="button"
+              onClick={() => onOpenFile(href)}
+              className="inline-flex min-h-[var(--control-sm)] [@media(pointer:coarse)]:min-h-[var(--control-touch)] max-w-[260px] items-center gap-1.5 rounded-control border border-border-subtle bg-card px-2 py-0.5 text-caption text-content hover:border-accent-stroke hover:bg-hover transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-ui cursor-pointer"
+            >
+              <FileIcon className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
+              <span translate="no" className="truncate font-code text-caption text-content">{file.name}</span>
+              {lineBadge && <span translate="no" className="shrink-0 font-code text-micro text-content-tertiary tabular">{lineBadge}</span>}
+              {actionBadge && (
+                <span className={cn('shrink-0 rounded-lozenge border px-1 py-px text-micro font-medium', file.action === 'created'
+                  ? 'border-status-success-stroke bg-status-success-bg text-status-success-fg'
+                  : 'border-status-info-stroke bg-status-info-bg text-status-info-fg')}>{actionBadge}</span>
+              )}
+            </button>
+          </Tooltip>
+        )
+      })}
+    </div>
+  )
+}
+
+export function TurnActivity({
+  turn, stepsOverride, isLiveEdge, showTurnDuration, onOpenFile,
+}: {
+  turn: TurnItem
+  stepsOverride?: NormalizedStep[]
+  isLiveEdge?: boolean
+  showTurnDuration?: boolean
+  onOpenFile?: (href: string) => void
+}) {
   const { tr, trLabel } = useLocale()
   const userToggledRef = useRef(false)
   const panelScrollRef = useRef<HTMLDivElement | null>(null)
   const followTailRef = useRef(true)
-  // Stay collapsed during live runs so long multi-step thinking/tool traces never flood the chat viewport.
-  const autoOpen = turn.busy ? false : turn.defaultOpen
+  const steps = stepsOverride ?? turn.steps
+  const live = isLiveEdge ?? turn.busy
+  const withDuration = showTurnDuration ?? (stepsOverride === undefined)
+  // Stay collapsed during live runs and earlier completed step blocks so interim text stays readable.
+  const autoOpen = live ? false : (stepsOverride !== undefined && !withDuration ? false : turn.defaultOpen)
   const [open, setOpen] = useState(autoOpen)
   const [showAllSteps, setShowAllSteps] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -350,30 +419,30 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
   }, [autoOpen])
 
   useEffect(() => {
-    if (!turn.busy) return
+    if (!live) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [turn.busy])
+  }, [live])
 
   useEffect(() => {
-    if (!open || !turn.busy || !followTailRef.current) return
+    if (!open || !live || !followTailRef.current) return
     const el = panelScrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [open, turn.busy, turn.steps.length])
+  }, [open, live, steps.length])
 
   const uniqueKinds: StepKind[] = []
-  for (const s of turn.steps) {
+  for (const s of steps) {
     if (!uniqueKinds.includes(s.kind)) uniqueKinds.push(s.kind)
     if (uniqueKinds.length >= 3) break
   }
 
   const liveElapsed = formatElapsed(Math.max(0, now - turn.time))
-  const hasSteps = turn.steps.length > 0
-  const hiddenStepsCount = !showAllSteps && turn.steps.length > RECENT_STEPS_WINDOW
-    ? turn.steps.length - RECENT_STEPS_WINDOW
+  const hasSteps = steps.length > 0
+  const hiddenStepsCount = !showAllSteps && steps.length > RECENT_STEPS_WINDOW
+    ? steps.length - RECENT_STEPS_WINDOW
     : 0
-  const visibleSteps = hiddenStepsCount > 0 ? turn.steps.slice(-RECENT_STEPS_WINDOW) : turn.steps
+  const visibleSteps = hiddenStepsCount > 0 ? steps.slice(-RECENT_STEPS_WINDOW) : steps
 
   return (
     <BaseCollapsible.Root
@@ -381,22 +450,22 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
       open={open}
       onOpenChange={(next) => {
         userToggledRef.current = true
-        if (next && turn.busy) followTailRef.current = true
+        if (next && live) followTailRef.current = true
         setOpen(next)
       }}
       className="min-w-0 max-w-full"
     >
-      {turn.busy ? (
+      {live ? (
         <BaseCollapsible.Trigger className="group flex w-full min-h-[36px] [@media(pointer:coarse)]:min-h-[var(--control-touch)] items-center gap-2 rounded-card border border-border-subtle bg-rail/80 px-3 py-1.5 text-left text-caption text-content hover:bg-hover/70 transition-[background-color,border-color] duration-[var(--duration-fast)] ease-ui cursor-pointer select-none">
           <Loader2
             className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none text-accent"
             aria-hidden="true"
           />
           <span className="min-w-0 flex-1 truncate font-medium text-content">
-            {liveActionText(turn.steps, turn.title, tr)}
+            {liveActionText(steps, turn.title, tr)}
           </span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-content-tertiary tabular">
-            {hasSteps && <span>{tr('{0} 步', turn.steps.length)} ·</span>}
+            {hasSteps && <span>{tr('{0} 步', steps.length)} ·</span>}
             <span>{liveElapsed}</span>
           </span>
           {hasSteps && (
@@ -416,7 +485,7 @@ export function TurnActivity({ turn, onOpenFile }: { turn: TurnItem; onOpenFile?
               })}
             </span>
           )}
-          <span className="truncate">{completedSummaryText(turn, tr)}</span>
+          <span className="truncate">{completedSummaryText(steps, turn, withDuration, tr)}</span>
           <ChevronRight
             aria-hidden="true"
             className="h-3.5 w-3.5 shrink-0 text-content-tertiary transition-transform duration-[var(--duration-normal)] ease-ui group-data-[panel-open]:rotate-90"

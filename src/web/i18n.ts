@@ -1970,6 +1970,14 @@ export const english = {
   "双击节点可直接打开阅读": "Double-click any node to open",
   "节点预览": "Node preview",
   "节点筛选": "Filter nodes",
+  "索引连线": "Index links",
+  "适配居中": "Fit view",
+  "筛选": "Filter",
+  "局部图谱": "Local graph",
+  "暂无关联文档": "No linked pages",
+  "在全图中查看": "Open in full graph",
+  "点击跳转：{0}": "Open: {0}",
+  "悬浮查看 · {0} 个关联文档": "Hover to inspect · {0} linked",
 } as const
 
 export const errorMessages: Record<string, string> = {

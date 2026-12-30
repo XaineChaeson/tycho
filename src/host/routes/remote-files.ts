@@ -19,6 +19,7 @@ const DEFAULT_TOKEN_TTL_MS = 2 * 60 * 60 * 1000
 const MAX_PREVIEW_TOKENS = 256
 const DEFAULT_TEXT_MAX_BYTES = 2 * 1024 * 1024
 const FULL_TEXT_MAX_BYTES = 24 * 1024 * 1024
+const MAX_INLINE_IMAGE_BYTES = 25 * 1024 * 1024
 const BINARY_PROBE_BYTES = 8192
 const PREVIEW_PREFIX = '/api/machines/preview/'
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/
@@ -28,6 +29,17 @@ const MARKDOWN_EXTS = extSet('md mdx markdown')
 const HTML_EXTS = extSet('html htm')
 const CSV_EXTS = extSet('csv tsv')
 const IMAGE_EXTS = extSet('png jpg jpeg webp gif bmp ico avif')
+const INLINE_IMAGE_MIMES: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+  svg: 'image/svg+xml',
+}
 const AUDIO_EXTS = extSet('mp3 wav m4a ogg oga flac aac')
 const VIDEO_EXTS = extSet('mp4 webm mov m4v')
 const CODE_EXTS = extSet(
@@ -318,6 +330,98 @@ function waitForDrainOrClose(res: ServerResponse): Promise<void> {
   })
 }
 
+async function streamRemoteChunks(ctx: {
+  res: ServerResponse
+  hub: Hub
+  node: string
+  path: string
+  rootDir?: string
+  start: number
+  byteLength: number
+  writeHeaders: () => void
+}): Promise<void> {
+  const { res, hub, node, path, rootDir, start, byteLength, writeHeaders } = ctx
+  let headersWritten = false
+  let offset = start
+  let remaining = byteLength
+  try {
+    while (remaining > 0) {
+      if (res.destroyed || res.writableEnded) return
+      const want = Math.min(MAX_REMOTE_CHUNK_BYTES, remaining)
+      const arg = JSON.stringify({ path, ...(rootDir ? { rootDir } : {}), offset, length: want })
+      const chunk = await queryRemoteFileNode<RemoteFileChunk>(hub, node, 'read_file_chunk', arg)
+      if (res.destroyed || res.writableEnded) return
+      const buf = chunk.dataBase64 ? Buffer.from(chunk.dataBase64, 'base64') : Buffer.alloc(0)
+      if (!headersWritten) { writeHeaders(); headersWritten = true }
+      if (buf.length === 0) break
+      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf
+      const ok = res.write(slice)
+      offset += slice.length
+      remaining -= slice.length
+      if (!ok && remaining > 0) await waitForDrainOrClose(res)
+      if (chunk.eof) break
+    }
+    if (!headersWritten) writeHeaders()
+    if (res.destroyed || res.writableEnded) return
+    if (remaining > 0) res.destroy()
+    else res.end()
+  } catch (err) {
+    if (res.headersSent) { if (!res.destroyed) res.destroy(); return }
+    throw err
+  }
+}
+
+function extractExtFromPath(filePath: string): string {
+  const base = posix.basename(filePath.replaceAll('\\', '/'))
+  return posix.extname(base).replace(/^\./, '').toLowerCase()
+}
+
+export async function handleRemoteImageRoute(ctx: {
+  res: ServerResponse; url: URL; hub: Hub; store: Store
+}): Promise<void> {
+  const { res, url, hub, store } = ctx
+  const node = required(url.searchParams.get('node'), '机器')
+  store.needMachine(node)
+  ensure(hub.live.has(node), '目标机器离线', 409, 'NODE_OFFLINE')
+  const rawPath = required(url.searchParams.get('path'), '文件路径', 4000)
+  const cwd = url.searchParams.get('cwd')?.trim() || undefined
+
+  const st = await queryRemoteFileNode<RemoteFileStat>(
+    hub,
+    node,
+    'stat_file',
+    JSON.stringify({ path: rawPath, ...(cwd ? { cwd } : {}) }),
+  )
+  ensure(st.kind === 'file', '目标不是图片文件', 415, 'UNSUPPORTED_IMAGE_TYPE')
+  const reqExt = st.ext.replace(/^\./, '').toLowerCase()
+  const realExt = extractExtFromPath(st.realPath)
+  const reqAllowed = IMAGE_EXTS.has(reqExt) || reqExt === 'svg'
+  const realAllowed = IMAGE_EXTS.has(realExt) || realExt === 'svg'
+  ensure(
+    reqAllowed && realAllowed && (reqExt === 'svg') === (realExt === 'svg'),
+    '仅支持内联读取图片文件',
+    415,
+    'UNSUPPORTED_IMAGE_TYPE',
+  )
+  const resolvedMime = INLINE_IMAGE_MIMES[realExt]
+  ensure(resolvedMime, '仅支持内联读取图片文件', 415, 'UNSUPPORTED_IMAGE_TYPE')
+  ensure(st.size <= MAX_INLINE_IMAGE_BYTES, '图片超出内联显示大小限制', 413, 'IMAGE_TOO_LARGE')
+
+  const writeHeaders = () => {
+    res.writeHead(200, {
+      'Content-Type': formatContentType(resolvedMime),
+      'Content-Length': String(st.size),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, max-age=60',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': buildPreviewCsp(resolvedMime, false),
+    })
+  }
+
+  if (st.size === 0) { writeHeaders(); res.end(); return }
+  await streamRemoteChunks({ res, hub, node, path: st.realPath, start: 0, byteLength: st.size, writeHeaders })
+}
+
 export async function handleRemotePreviewRoute(ctx: {
   req: IncomingMessage; res: ServerResponse; url: URL; rawPathname: string
   method: string; hub: Hub; previewTokens: RemotePreviewTokenStore
@@ -373,33 +477,14 @@ export async function handleRemotePreviewRoute(ctx: {
   }
 
   if (method === 'HEAD' || byteLength === 0) { writeHeaders(); res.end(); return }
-
-  let headersWritten = false
-  let offset = range.start
-  let remaining = byteLength
-  try {
-    while (remaining > 0) {
-      if (res.destroyed || res.writableEnded) return
-      const want = Math.min(MAX_REMOTE_CHUNK_BYTES, remaining)
-      const arg = JSON.stringify({ path: relPath, rootDir: record.rootDir, offset, length: want })
-      const chunk = await queryRemoteFileNode<RemoteFileChunk>(hub, record.nodeId, 'read_file_chunk', arg)
-      if (res.destroyed || res.writableEnded) return
-      const buf = chunk.dataBase64 ? Buffer.from(chunk.dataBase64, 'base64') : Buffer.alloc(0)
-      if (!headersWritten) { writeHeaders(); headersWritten = true }
-      if (buf.length === 0) break
-      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf
-      const ok = res.write(slice)
-      offset += slice.length
-      remaining -= slice.length
-      if (!ok && remaining > 0) await waitForDrainOrClose(res)
-      if (chunk.eof) break
-    }
-    if (!headersWritten) writeHeaders()
-    if (res.destroyed || res.writableEnded) return
-    if (remaining > 0) res.destroy()
-    else res.end()
-  } catch (err) {
-    if (res.headersSent) { if (!res.destroyed) res.destroy(); return }
-    throw err
-  }
+  await streamRemoteChunks({
+    res,
+    hub,
+    node: record.nodeId,
+    path: relPath,
+    rootDir: record.rootDir,
+    start: range.start,
+    byteLength,
+    writeHeaders,
+  })
 }

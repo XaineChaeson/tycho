@@ -736,7 +736,6 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
   }
   if (method === 'POST' && path === '/api/wiki/revert') return revertAction(hub, body)
   if (method === 'GET' && path === '/api/wiki/lint') return lint(hub, required(q.get('vault_id'), '知识库编号'), { project: q.get('project') || undefined })
-  if (method === 'GET' && path === '/api/wiki/resident') return residentPages(hub, required(q.get('project'), '项目编号'), { vaultId: q.get('vault_id') || undefined })
   if (method === 'GET' && path === '/api/wiki/history') {
     const project = q.get('project') || undefined, vaultId = required(q.get('vault_id'), '知识库编号'), page = q.get('path') || undefined
     const vault = oneVault(hub, project, vaultId), dir = location(hub, vault.id)

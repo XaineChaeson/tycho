@@ -163,16 +163,6 @@ export type ProjectOrderUpdate = {
   pinned?: boolean
 }
 
-export type ProjectReorderRequest = {
-  groupOrder?: string[]
-  projects?: ProjectOrderUpdate[]
-}
-
-export type ProjectGroupMutationRequest =
-  | { action: 'create'; name: string }
-  | { action: 'rename'; name: string; nextName: string }
-  | { action: 'dissolve'; name: string }
-
 export type BrowseDirAnchor = {
   label: string
   path: string

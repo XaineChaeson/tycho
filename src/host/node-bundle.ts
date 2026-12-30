@@ -155,5 +155,3 @@ export function formatManualNodeUpdateCommand(os?: string, version: string = TYC
     'systemctl --user restart tycho-node.service',
   ].join('\n')
 }
-
-export const manualNodeUpdateCommand = formatManualNodeUpdateCommand

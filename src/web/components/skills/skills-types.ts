@@ -38,17 +38,6 @@ export type Grant = {
   previousRevision?: string
 }
 
-export type LegacySkill = {
-  slug: string
-  source: string
-  machines: string[]
-  projects?: string[]
-  enabled?: boolean
-  quarantined?: boolean
-  loading?: string
-  revision?: string
-}
-
 export type NodeSyncState = {
   syncedAt: number
   revisions: Record<string, string>
@@ -57,7 +46,6 @@ export type NodeSyncState = {
 export type Registry = {
   sources: Source[]
   grants: Grant[]
-  legacySkills?: LegacySkill[]
   nodeSync?: Record<string, NodeSyncState>
 }
 
@@ -256,21 +244,6 @@ export function buildCatalog(
     }
     return a.skill.name.localeCompare(b.skill.name)
   })
-}
-
-export function buildLegacySkills(registry: Registry | undefined): LegacySkill[] {
-  const sources = registry?.sources ?? []
-  const grants = registry?.grants ?? []
-  const sourceIds = new Set(sources.map((s) => s.id))
-  const list: LegacySkill[] = [...(registry?.legacySkills ?? [])]
-  const seen = new Set(list.map((x) => `${x.source}:${x.slug}`))
-  for (const g of grants) {
-    if (!sourceIds.has(g.source) && !seen.has(`${g.source}:${g.slug}`)) {
-      seen.add(`${g.source}:${g.slug}`)
-      list.push({ slug: g.slug, source: g.source, machines: g.machines, enabled: true })
-    }
-  }
-  return list
 }
 
 export function computeFleetDrift(

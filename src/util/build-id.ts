@@ -52,7 +52,7 @@ export function normalizeLfBuffer(raw: Buffer | string): Buffer {
   return Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8')
 }
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value)
   }

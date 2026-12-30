@@ -27,7 +27,6 @@ const InboxView = lazy(() => import('./components/project/InboxView.tsx').then((
 const WorkView = lazy(() => import('./components/project/WorkView.tsx').then((m) => ({ default: m.WorkView })))
 const SchedulesView = lazy(() => import('./components/project/SchedulesView.tsx').then((m) => ({ default: m.SchedulesView })))
 const FilesTransferView = lazy(() => import('./components/project/FilesTransferView.tsx').then((m) => ({ default: m.FilesTransferView })))
-const WikiView = lazy(() => import('./components/project/WikiView.tsx').then((m) => ({ default: m.WikiView })))
 const WikiWorkspace = lazy(() => import('./components/wiki/WikiWorkspace.tsx').then((m) => ({ default: m.WikiWorkspace })))
 const SkillsWorkspace = lazy(() => import('./components/skills/SkillsWorkspace.tsx').then((m) => ({ default: m.SkillsWorkspace })))
 
@@ -265,7 +264,7 @@ function WorkspaceApp() {
                     {companionTab === 'files' && (
                       <FilesTransferView project={activeProject} compact onOpenFile={openRemoteFile} />
                     )}
-                    {companionTab === 'wiki' && <WikiView project={activeProject} compact />}
+                    {companionTab === 'wiki' && <WikiWorkspace project={activeProject} compact />}
                   </CompanionPane>
                 )}
               </div>
@@ -277,7 +276,7 @@ function WorkspaceApp() {
                 {route.tab === 'files' && (
                   <FilesTransferView project={activeProject} onOpenFile={openRemoteFile} />
                 )}
-                {route.tab === 'wiki' && <WikiView project={activeProject} />}
+                {route.tab === 'wiki' && <WikiWorkspace project={activeProject} />}
               </div>
             )}
           </Suspense>

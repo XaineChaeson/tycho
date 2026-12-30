@@ -278,26 +278,13 @@ test('M3 identity: 0o600 managed API-key isolation, time-range tz usage, quota r
   assert.ok(refreshed.items.every((i: any) => typeof i.updatedAt === 'number'))
 })
 
-test('M3 inspector: create_dir / rename_dir root containment & skills sync/rollback wiring', async (t) => {
+test('M3 inspector: skills sync/rollback wiring', async (t) => {
   const r = await rig([], undefined, { routes: [inspectRoute] })
   const skillTargetDir = await mkdtemp(join(tmpdir(), 'tycho-skill-proj-'))
   t.after(async () => {
     await rm(skillTargetDir, { recursive: true, force: true })
     await r.close()
   })
-
-  const root = r.node.config.folders[0]
-  // create_dir inside registered root succeeds; traversal & outside paths blocked
-  const created = await r.api('machines/dir/create', { node: 'local', parent: root, name: 'work-sub' })
-  assert.ok(existsSync(created.path))
-  await assert.rejects(r.api('machines/dir/create', { node: 'local', parent: root, name: '../escape' }))
-  await assert.rejects(r.api('machines/dir/create', { node: 'local', parent: tmpdir(), name: 'outside' }))
-
-  // rename_dir inside root succeeds; renaming registered root itself is forbidden
-  const renamed = await r.api('machines/dir/rename', { node: 'local', path: created.path, newName: 'work-renamed' })
-  assert.ok(existsSync(renamed.path))
-  assert.equal(existsSync(created.path), false)
-  await assert.rejects(r.api('machines/dir/rename', { node: 'local', path: root, newName: 'bad-root' }))
 
   // Skills sync + personal install preservation + rollback over Host -> Node Inspector
   const personalDir = join(skillTargetDir, 'my-personal')
@@ -327,6 +314,28 @@ test('M3 inspector: create_dir / rename_dir root containment & skills sync/rollb
   const rolled = await r.api('skills/rollback', { node: 'local', slug: 'team-skill', targetDirs: [skillTargetDir] })
   assert.equal(rolled.restoredRevision, 'rev1')
   assert.equal(await readFile(join(skillTargetDir, 'team-skill', 'SKILL.md'), 'utf8'), 'v1-content')
+
+  // /api/search respects clamped limit query parameter (1..100, default 100)
+  const searchProj = r.host.hub.project({ name: 'SearchLimitProj', node: 'local', cwd: r.node.config.folders[0] })
+  const searchTopic = r.host.store.putTopic({
+    id: 'topic-search-limit',
+    project: searchProj.id,
+    name: 'SearchLimitTopic',
+    node: 'local',
+    driver: 'mock',
+    cwd: r.node.config.folders[0]!,
+    settings: {},
+    updated: Date.now(),
+  })
+  for (let i = 1; i <= 5; i++) {
+    r.host.hub.record(searchTopic.id, { type: 'user', id: `sl-${i}`, text: `SearchLimitNeedle entry ${i}` })
+  }
+  const limited = await r.api<unknown[]>('search?q=SearchLimitNeedle&limit=2')
+  assert.equal(limited.length, 2)
+  const clampedLow = await r.api<unknown[]>('search?q=SearchLimitNeedle&limit=0')
+  assert.equal(clampedLow.length, 1)
+  const defaultAll = await r.api<unknown[]>('search?q=SearchLimitNeedle')
+  assert.equal(defaultAll.length, 5)
 })
 
 test('P1-3 identity groups: case-insensitive adapter & non-gateway identity normalization merges across machines', () => {

@@ -1,12 +1,16 @@
 import {
-  ArrowUp, ChevronDown, FileText, MessageCircleQuestion, Monitor,
-  Plus, Sparkles, Square, Upload, X,
+  ArrowUp, ChevronDown, MessageCircleQuestion, Monitor, Plus, Sparkles, Square, X,
 } from 'lucide-react'
-import { useEffect, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
-import type { FileRef, NativeCommand, Project, SideQuestionQuote } from '../../../contracts/api.ts'
-import { isImeEvent } from '../../lib/api.ts'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import type { NativeCommand, Project, SideQuestionQuote } from '../../../contracts/api.ts'
+import { MAX_UPLOAD } from '../../../contracts/protocol.ts'
+import { api, isImeEvent, randomId } from '../../lib/api.ts'
 import { useLocale } from '../../lib/i18n-react.ts'
-import { Button, Tooltip, cn } from '../ui/index.ts'
+import { Button, Tooltip, cn, toast } from '../ui/index.ts'
+import { AttachmentLightbox } from './AttachmentLightbox.tsx'
+import {
+  ComposerAttachments, isImageFileRef, type ChatFileRef, type PendingUpload,
+} from './ChatAttachments.tsx'
 import { CommandPopover, skillKey, type AttachedSkill } from './CommandPopover.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
 import { QuoteBanner } from './SideQuestionPanel.tsx'
@@ -15,13 +19,16 @@ import { formatShortLocation, type ContextUsageSnapshot } from './timeline-model
 export type ComposerDockProps = {
   project: Project
   text: string
-  files: FileRef[]
+  files: ChatFileRef[]
+  pendingUploads: PendingUpload[]
+  previewUrls?: ReadonlyMap<string, string>
   uploading: number
   dragging: boolean
   sending: boolean
   savingSettings: boolean
   stopping: boolean
   busyTurn: boolean
+  modalOpen?: boolean
   conflictMsg: string | null
   quote: SideQuestionQuote | null
   attachedSkills: AttachedSkill[]
@@ -51,7 +58,7 @@ export type ComposerDockProps = {
   onClearQuote: () => void
   onOpenLocation: () => void
   onToggleSideQuestion: () => void
-  onStopTurn: () => void
+  onStopTurn: (source?: 'button' | 'escape') => void
   onSend: () => void
   onCmdActiveIdxChange: (index: number) => void
   onSelectCommand: (cmd: NativeCommand) => void
@@ -63,12 +70,15 @@ export function ComposerDock({
   project,
   text,
   files,
+  pendingUploads,
+  previewUrls,
   uploading,
   dragging,
   sending,
   savingSettings,
   stopping,
   busyTurn,
+  modalOpen,
   conflictMsg,
   quote,
   attachedSkills,
@@ -106,6 +116,31 @@ export function ComposerDock({
   onRefreshCommands,
 }: ComposerDockProps) {
   const { tr } = useLocale()
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (files.length === 0 && previewIdx !== null) setPreviewIdx(null)
+  }, [files.length, previewIdx])
+
+  useEffect(() => {
+    if (!busyTurn || stopping || popoverOpen || modalOpen || sideQuestionOpen || previewIdx !== null) return
+    const onEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      if (isImeEvent(e) || composingRef.current || e.keyCode === 229) return
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-testid="selection-toolbar"], [aria-expanded="true"][aria-haspopup]',
+        )
+      ) {
+        return
+      }
+      e.preventDefault()
+      onStopTurn('escape')
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+  }, [busyTurn, stopping, popoverOpen, modalOpen, sideQuestionOpen, previewIdx, composingRef, onStopTurn])
 
   // Progressive enhancement: use CSS `field-sizing: content` natively when supported,
   // falling back to scrollHeight sizing on older engines.
@@ -178,16 +213,9 @@ export function ComposerDock({
             dragging ? 'border-accent bg-accent-soft/30' : 'border-border',
           )}
         >
-        {dragging && (
-          <div className="flex items-center gap-1.5 rounded-control bg-accent-soft/60 px-2.5 py-1 text-caption font-medium text-accent">
-            <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{tr('松开以上传附件')}</span>
-          </div>
-        )}
-
         {quote && <QuoteBanner quote={quote} disabled={sending} onClear={onClearQuote} />}
 
-        {(files.length > 0 || uploading > 0 || attachedSkills.length > 0) && (
+        {(files.length > 0 || pendingUploads.length > 0 || attachedSkills.length > 0) && (
           <div className="flex flex-wrap items-center gap-1.5 px-0.5">
             {attachedSkills.map((skill) => {
               const chip = (
@@ -216,26 +244,14 @@ export function ComposerDock({
               )
             })}
 
-            {files.map((f, i) => (
-              <span
-                key={`${f.path}-${i}`}
-                className="inline-flex max-w-[220px] items-center gap-1 rounded-control border border-border-subtle bg-subtle px-2 py-0.5 text-caption text-content"
-              >
-                <FileText className="h-3.5 w-3.5 shrink-0 text-content-secondary" aria-hidden="true" />
-                <span className="truncate">{f.name}</span>
-                <button
-                  type="button"
-                  aria-label={tr('移除 ') + f.name}
-                  disabled={sending}
-                  onClick={() => onRemoveFile(i)}
-                  className="inline-flex h-4 w-4 [@media(pointer:coarse)]:min-h-[var(--control-touch)] [@media(pointer:coarse)]:min-w-[var(--control-touch)] items-center justify-center rounded-chip text-content-secondary hover:bg-hover hover:text-content cursor-pointer"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-
-            {uploading > 0 && <small className="text-caption text-content-secondary">{tr('正在上传…')}</small>}
+            <ComposerAttachments
+              files={files}
+              pendingUploads={pendingUploads}
+              previewUrls={previewUrls}
+              sending={sending}
+              onRemoveFile={onRemoveFile}
+              onPreviewFile={setPreviewIdx}
+            />
           </div>
         )}
 
@@ -345,9 +361,9 @@ export function ComposerDock({
                 size="icon"
                 variant="danger"
                 aria-label={stopping ? tr('正在停止…') : tr('停止当前回合')}
-                title={stopping ? tr('正在停止…') : tr('停止当前回合')}
+                title={stopping ? tr('正在停止…') : `${tr('停止当前回合')} (Esc)`}
                 disabled={stopping}
-                onClick={onStopTurn}
+                onClick={() => onStopTurn('button')}
                 className="h-8 w-8 rounded-pill"
               >
                 <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -383,7 +399,118 @@ export function ComposerDock({
         refreshing={refreshingCmds}
         onRefresh={onRefreshCommands}
       />
+
+      <AttachmentLightbox
+        files={files.map((f) => ({ ...f, previewSrc: previewUrls?.get(f.path) || f.previewSrc }))}
+        initialIndex={previewIdx ?? 0}
+        open={previewIdx !== null && files.length > 0}
+        onOpenChange={(open) => { if (!open) setPreviewIdx(null) }}
+      />
       </div>
     </div>
   )
+}
+
+const UPLOAD_MIME_EXT: Record<string, string> = {
+  'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
+  'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json',
+}
+
+export function useChatUploadState({
+  projectId, initialFiles, sending, isArchived,
+}: { projectId: string; initialFiles: () => ChatFileRef[]; sending: boolean; isArchived: boolean }) {
+  const { tr } = useLocale()
+  const [files, setFiles] = useState<ChatFileRef[]>(initialFiles)
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
+  const previewUrlsRef = useRef<Map<string, string>>(new Map())
+  const ownedBlobsRef = useRef<Set<string>>(new Set())
+  const genRef = useRef(0)
+  const countRef = useRef({ files: files.length, pending: 0 })
+  countRef.current = { files: files.length, pending: pendingUploads.length }
+
+  const revokeUrl = useCallback((url?: string) => {
+    if (!url || !ownedBlobsRef.current.has(url)) return
+    ownedBlobsRef.current.delete(url)
+    URL.revokeObjectURL(url)
+  }, [])
+
+  const revokeAll = useCallback(() => {
+    for (const url of ownedBlobsRef.current) URL.revokeObjectURL(url)
+    ownedBlobsRef.current.clear()
+    previewUrlsRef.current.clear()
+  }, [])
+
+  useEffect(() => () => revokeAll(), [revokeAll])
+
+  const resetForDraft = useCallback((nextFiles: ChatFileRef[]) => {
+    genRef.current += 1
+    revokeAll()
+    setPendingUploads([])
+    setFiles(nextFiles)
+  }, [revokeAll])
+
+  const removeFile = useCallback((idx: number) => {
+    setFiles((prev) => {
+      const target = prev[idx]
+      if (target) {
+        const blob = previewUrlsRef.current.get(target.path)
+        previewUrlsRef.current.delete(target.path)
+        revokeUrl(blob)
+      }
+      return prev.filter((_, i) => i !== idx)
+    })
+  }, [revokeUrl])
+
+  const clearSentFiles = useCallback(() => {
+    for (const url of previewUrlsRef.current.values()) revokeUrl(url)
+    previewUrlsRef.current.clear()
+    setFiles([])
+  }, [revokeUrl])
+
+  const uploadBatch = useCallback(async (incoming: File[]) => {
+    if (sending || isArchived || !incoming.length) return
+    if (incoming.length + countRef.current.pending + countRef.current.files > 12) {
+      toast(tr('最多添加 12 个附件')); return
+    }
+    const limitMb = Math.round(MAX_UPLOAD / (1024 * 1024))
+    const queue: Array<{ file: File; pending: PendingUpload }> = []
+    for (const raw of incoming) {
+      if (raw.size > MAX_UPLOAD) { toast(tr('文件过大，单文件上限 {0} MB', limitMb)); continue }
+      const file = raw.name?.trim()
+        ? raw
+        : new File([raw], `paste-${Date.now()}${UPLOAD_MIME_EXT[raw.type.toLowerCase()] || '.bin'}`, {
+            type: raw.type || 'application/octet-stream',
+          })
+      const isImage = isImageFileRef({ name: file.name, mime: file.type })
+      const previewUrl = isImage ? URL.createObjectURL(file) : undefined
+      if (previewUrl) ownedBlobsRef.current.add(previewUrl)
+      queue.push({ file, pending: { tempId: randomId(), name: file.name, isImage, previewUrl, size: file.size } })
+    }
+    if (!queue.length) return
+    const gen = genRef.current
+    setPendingUploads((prev) => [...prev, ...queue.map((q) => q.pending)])
+    for (const { file, pending } of queue) {
+      try {
+        const uploaded = await api<ChatFileRef>(
+          `/api/upload?${new URLSearchParams({ project: projectId, name: file.name })}`,
+          file,
+        )
+        if (genRef.current !== gen) { revokeUrl(pending.previewUrl); continue }
+        if (pending.previewUrl) previewUrlsRef.current.set(uploaded.path, pending.previewUrl)
+        setFiles((prev) => [...prev, { ...uploaded, size: uploaded.size ?? pending.size }])
+      } catch (err) {
+        revokeUrl(pending.previewUrl)
+        if (genRef.current === gen) toast(err as Error)
+      } finally {
+        if (genRef.current === gen) {
+          setPendingUploads((prev) => prev.filter((p) => p.tempId !== pending.tempId))
+        }
+      }
+    }
+  }, [sending, isArchived, projectId, tr, revokeUrl])
+
+  return {
+    files, pendingUploads, previewUrls: previewUrlsRef.current,
+    uploadBatch, removeFile, clearSentFiles, resetForDraft,
+  }
 }

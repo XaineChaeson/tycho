@@ -50,8 +50,6 @@ export type InspectOp =
   | 'directories'
   | 'browse_dirs'
   | 'browse_mkdir'
-  | 'create_dir'
-  | 'rename_dir'
   | 'manage_folders'
   | 'stat_file'
   | 'read_file_chunk'
@@ -113,20 +111,11 @@ export type SideQuestionNodePayload = {
   effort?: string
 }
 
-export type SideQuestionCancelPayload = {
-  cancelId: string
-}
-
 export type SideQuestionNodeError = {
   ok: false
   status: number
   code: string
   error: string
-}
-
-export type NodeSelfUpdatePayload = {
-  expectedBuildId: string
-  expectedBundleSha256: string
 }
 
 export type ToNode =

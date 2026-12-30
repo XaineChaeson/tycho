@@ -239,13 +239,20 @@ test(
     await delModal.waitFor({ state: 'hidden' })
     assert.equal(host.store.listProjects().some((x) => x.id === delProj.id), false)
 
-    // 4. 10-Destination Settings Shell + Legacy Hash Redirects + Usage + NodeSheet + Fleet Version Matrix
-    for (const [legacy, target] of [['#machines', '#settings/nodes'], ['#connections', '#settings/channels'], ['#system', '#settings/maintenance'], ['#knowledge', '#settings/skills']] as const) {
+    // 4. 8-Destination Settings Shell + Legacy Hash Redirects + Usage + NodeSheet + Fleet Version Matrix
+    for (const [legacy, target] of [
+      ['#knowledge', '#skills'],
+      ['#settings/skills', '#skills'],
+      ['#settings/wiki', '#wiki'],
+      ['#machines', '#settings/nodes'],
+      ['#connections', '#settings/channels'],
+      ['#system', '#settings/maintenance'],
+    ] as const) {
       await page.evaluate((h) => { location.hash = h }, legacy)
       await page.waitForFunction((exp) => location.hash === exp, target)
     }
     const navButtons = await page.getByRole('navigation', { name: '设置' }).getByRole('button').allTextContents()
-    assert.deepEqual(navButtons, ['常规', '账号', '用量', '节点与工具', '消息渠道', 'Webhooks', '个人技能', '知识库管理', '安全', '系统维护'])
+    assert.deepEqual(navButtons, ['常规', '账号', '用量', '节点与工具', '消息渠道', 'Webhooks', '安全', '系统维护'])
 
     await click('用量')
     await page.getByRole('meter').first().waitFor()
@@ -291,18 +298,20 @@ test(
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Fleet matrix overflowed at 1024px')
     await page.setViewportSize({ width: 1280, height: 900 })
 
-    // 5. Webhooks, Skills, Files & Maintenance destinations
+    // 5. Webhooks, Maintenance & Global Skills destinations
     await click('Webhooks')
     await page.getByRole('tab', { name: /投递日志/ }).waitFor()
     assert.equal(await page.getByRole('tab', { name: '外部队列', exact: true }).count(), 0)
 
-    await click('个人技能')
-    await click('管理技能')
-    await page.getByRole('dialog', { name: 'TeamSkills' }).getByText('review-code').waitFor()
-    await page.getByRole('dialog', { name: 'TeamSkills' }).getByRole('button', { name: '关闭', exact: true }).click()
-
     await click('系统维护')
-    await page.getByRole('tab', { name: /投递日志/ }).waitFor()
+    await page.getByRole('tab', { name: /投递回执/ }).waitFor()
+
+    await click('返回工作区')
+    await click('技能')
+    await click('浏览仓库市场')
+    await page.getByText('TeamSkills', { exact: false }).first().waitFor()
+    await page.getByText('review-code', { exact: true }).first().waitFor()
+    await page.locator('#sidebar').getByRole('button', { name: /^设置/ }).click()
 
     // 6. English i18n zero-CJK check across Settings Shell + mobile 390x844 zero-overflow
     await page.evaluate(() => localStorage.setItem('tycho.language', 'en'))

@@ -9,6 +9,7 @@ import type { AssetManifest, AssetManifestEntry } from './src/contracts/browser.
 
 const ROOT_DIR = import.meta.dirname
 const WEB_DIR = join(ROOT_DIR, 'src', 'web')
+const KATEX_DIST_DIR = join(ROOT_DIR, 'node_modules', 'katex', 'dist')
 const DEFAULT_OUT_DIR = join(ROOT_DIR, 'dist')
 const MANIFEST_NAME = 'asset-manifest.json'
 
@@ -55,6 +56,61 @@ async function writeAtomic(targetPath: string, content: string | Buffer): Promis
   const tmp = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
   await writeFile(tmp, content)
   try { await rename(tmp, targetPath) } catch (err) { await rm(tmp, { force: true }).catch(() => {}); throw err }
+}
+
+export function transformKatexCss(rawCss: string): string {
+  return rawCss.replace(/@font-face\s*\{[^}]*\}/g, (block) =>
+    block.replace(/src\s*:[^;}]+/gi, (srcDecl) => {
+      const woff2Urls = [
+        ...srcDecl.matchAll(
+          /url\(\s*(['"]?)fonts\/([^)'"]+\.woff2)\1\s*\)\s*format\(\s*(['"]?)woff2\3\s*\)/gi,
+        ),
+      ]
+      if (!woff2Urls.length) return srcDecl
+      return `src:${woff2Urls
+        .map((m) => `url(/assets/katex-fonts/${m[2]}) format("woff2")`)
+        .join(',')}`
+    }),
+  )
+}
+
+async function bundleKatexAssets(
+  dir: string,
+  files: Record<string, AssetManifestEntry>,
+): Promise<void> {
+  const assetsDir = join(dir, 'assets')
+  const fontsOutDir = join(assetsDir, 'katex-fonts')
+  await mkdir(fontsOutDir, { recursive: true })
+
+  const fontsSrcDir = join(KATEX_DIST_DIR, 'fonts')
+  const srcEntries = await readdir(fontsSrcDir, { withFileTypes: true })
+  const woff2Names = srcEntries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.woff2'))
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const woff2Set = new Set(woff2Names)
+
+  const staleFonts = await readdir(fontsOutDir, { withFileTypes: true }).catch(() => [])
+  await Promise.all(
+    staleFonts
+      .filter((entry) => entry.isFile() && !woff2Set.has(entry.name))
+      .map((entry) => rm(join(fontsOutDir, entry.name), { force: true })),
+  )
+
+  await Promise.all(
+    woff2Names.map(async (name) => {
+      const bytes = await readFile(join(fontsSrcDir, name))
+      await writeAtomic(join(fontsOutDir, name), bytes)
+    }),
+  )
+  for (const name of woff2Names) {
+    addEntry(files, `assets/katex-fonts/${name}`, true)
+  }
+
+  const rawKatexCss = await readFile(join(KATEX_DIST_DIR, 'katex.min.css'), 'utf8')
+  const katexCss = transformKatexCss(rawKatexCss)
+  await writeAtomic(join(assetsDir, 'katex.css'), katexCss)
+  addEntry(files, 'assets/katex.css', false)
 }
 
 export async function compileTailwindCss(
@@ -117,6 +173,7 @@ export async function buildWeb(dir: string = DEFAULT_OUT_DIR): Promise<AssetMani
   addMetafile(files, dir, appBuild)
   addMetafile(files, dir, swBuild)
   addEntry(files, 'app.css', false)
+  await bundleKatexAssets(dir, files)
 
   const hashTargets = new Set<string>(['app.js', 'app.css'])
   for (const entry of Object.values(files)) {

@@ -22,6 +22,7 @@ import {
   resolveWikiTarget, splitLockedSections, wt,
   type FullPage, type PageSummary, type Revision, type TocItem, type Vault,
 } from './wiki-helpers.ts'
+import { WikiLocalGraph } from './WikiLocalGraph.tsx'
 
 const GitDiffViewer = lazy(() => import('../ui/GitDiffViewer.tsx'))
 const ICO = 'h-3.5 w-3.5'
@@ -204,7 +205,7 @@ export function WikiPageReader(props: WikiPageReaderProps) {
       },
     })
 
-  const showRightRail = !compact && (tocItems.length > 0 || page.backlinks.length > 0)
+  const showRightRail = !compact
 
   return (
     <div className="flex items-start justify-center gap-6">
@@ -418,9 +419,15 @@ export function WikiPageReader(props: WikiPageReaderProps) {
         </div>
       </div>
 
-      {/* Right Rail: TOC + Backlinks */}
+      {/* Right Rail: Local Graph + TOC + Backlinks */}
       {showRightRail && (
         <aside aria-label={tr('本页目录')} className={RIGHT_RAIL_CLS}>
+          <WikiLocalGraph
+            page={page}
+            allPages={allPages}
+            onSelectPath={onSelectPath}
+            onOpenGraph={onOpenGraph}
+          />
           {tocItems.length > 0 && (
             <div className="flex flex-col gap-2.5 rounded-card border border-border-subtle bg-rail/50 p-3.5">
               <div className="flex items-center gap-1.5 text-caption font-semibold text-content">

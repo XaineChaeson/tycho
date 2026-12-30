@@ -286,6 +286,7 @@ export function InboxView() {
       accounts: 'accounts',
       machines: 'nodes',
       connections: 'channels',
+      webhooks: 'webhooks',
       security: 'security',
       maintenance: 'maintenance',
       system: 'maintenance',

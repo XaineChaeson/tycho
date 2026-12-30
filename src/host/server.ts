@@ -6,7 +6,6 @@ import type { State } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { handleManagedAccountsRoute } from '../modules/identity/managed.ts'
-import { encryptLegacyAccountSecrets } from '../modules/identity/secrets.ts'
 import { redeemImLoginToken } from '../modules/im/core.ts'
 import { Store, type StoredFile } from '../store/store.ts'
 import { DEFAULT_APP_ROOT, resolveHostBuildInfo } from '../util/build-id.ts'
@@ -34,7 +33,7 @@ import {
   signOutMachineDriver,
   updateMachineNode,
 } from './routes/inspect.ts'
-import { handleRemoteFileApiRoute, handleRemotePreviewRoute, RemotePreviewTokenStore } from './routes/remote-files.ts'
+import { handleRemoteFileApiRoute, handleRemoteImageRoute, handleRemotePreviewRoute, RemotePreviewTokenStore } from './routes/remote-files.ts'
 import { SseBroker } from './sse.ts'
 
 export type Request = {
@@ -122,7 +121,6 @@ export class Host {
       throw err
     }
     this.hub = new Hub(this.store, { dataDir: this.config.data })
-    encryptLegacyAccountSecrets(this.config.data)
     this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub, { appRoot: this.appRoot })
     this.hub.onTopicsDeleted = (topicIds) => this.nodeLink.evictGrants(topicIds)
     this.hub.onNodeRemoved = (nodeId, evictedGrantTopics) => {
@@ -569,6 +567,10 @@ export class Host {
       }
       if (!isPost && !isPut && !isDelete && (path === '/api/machines/file' || path === '/api/machines/files')) {
         return json(res, await handleRemoteFileApiRoute({ url, hub, store, login, previewTokens: this.previewTokens }))
+      }
+      if (!isPost && !isPut && !isDelete && path === '/api/machines/image') {
+        await handleRemoteImageRoute({ res, url, hub, store })
+        return
       }
       if (!isPost && !isPut && !isDelete && path === '/api/machines/remove-impact') {
         const nodeId = required(url.searchParams.get('id') ?? url.searchParams.get('node'), '机器')

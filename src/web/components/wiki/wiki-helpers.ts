@@ -128,11 +128,6 @@ export function resolveWikiTarget(
   return null
 }
 
-export function stripFrontmatter(raw: string): string {
-  const m = FRONT_RE.exec(raw)
-  return m && m.index === 0 ? raw.slice(m[0].length) : raw
-}
-
 export function normalizeTags(raw: unknown): string[] {
   if (Array.isArray(raw)) return [...new Set(raw.map((x) => String(x ?? '').trim()).filter(Boolean))]
   if (typeof raw === 'string' && raw.trim()) {
